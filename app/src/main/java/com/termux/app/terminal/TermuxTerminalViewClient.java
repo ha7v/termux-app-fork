@@ -8,7 +8,6 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.media.AudioManager;
 import android.os.Environment;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -46,6 +45,8 @@ import com.termux.shared.view.ViewUtils;
 import com.termux.terminal.KeyHandler;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
+import com.termux.view.ClipboardShortcut;
+import com.termux.view.TerminalView;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -287,15 +288,38 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
 
 
+    /**
+     * Handle the desktop clipboard shortcuts while text is selected, instead of letting the terminal
+     * send the raw control character (e.g. `SIGINT` for `Ctrl+C`). Called before {@link TerminalView}
+     * clears the selection, which is why it cannot be done in
+     * {@link #onKeyDown(int, KeyEvent, TerminalSession)}.
+     */
+    @Override
+    public boolean onKeyDownWhileSelectingText(int keyCode, KeyEvent e) {
+        if (mActivity.getProperties().areHardwareKeyboardShortcutsDisabled()) return false;
+        return performClipboardAction(resolveClipboardShortcut(
+            e.getUnicodeChar(0), e.isCtrlPressed(), e.isShiftPressed(), e.isAltPressed()));
+    }
+
+    @Override
+    public boolean onTextInputWhileSelectingText(CharSequence text, boolean controlDown) {
+        // Text input cannot carry the modifier keys, so only the Ctrl latched on the extra keys bar
+        // can be checked. Peek Shift first so non-clipboard chords never consume a latched Shift.
+        if (!controlDown || text.length() != 1) return false;
+        return handleVirtualClipboardShortcut(text.charAt(0), controlDown);
+    }
+
     @SuppressLint("RtlHardcoded")
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent e, TerminalSession currentSession) {
         if (handleVirtualKeys(keyCode, e, true)) return true;
 
+        final boolean hardwareShortcutsEnabled = !mActivity.getProperties().areHardwareKeyboardShortcutsDisabled();
+
         if (keyCode == KeyEvent.KEYCODE_ENTER && !currentSession.isRunning()) {
             mTermuxTerminalSessionActivityClient.removeFinishedSession(currentSession);
             return true;
-        } else if (!mActivity.getProperties().areHardwareKeyboardShortcutsDisabled() &&
+        } else if (hardwareShortcutsEnabled &&
             e.isCtrlPressed() && e.isAltPressed()) {
             // Get the unmodified code point:
             int unicodeChar = e.getUnicodeChar(0);
@@ -332,6 +356,16 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             } else {
                 return false;
             }
+            return true;
+        }
+
+        // Paste on `Ctrl+Shift+V`, and on bare `Ctrl+V` when the preference allows it, instead of
+        // letting the terminal send `SYN`. `Ctrl+Alt+V` is handled above. Copy is handled by
+        // `onKeyDownWhileSelectingText()` before the selection is cleared. This runs before the key
+        // is mapped to a control character below.
+        if (hardwareShortcutsEnabled &&
+            resolveClipboardShortcut(e.getUnicodeChar(0), e.isCtrlPressed(), e.isShiftPressed(), e.isAltPressed()) == ClipboardShortcut.Action.PASTE) {
+            doPaste();
             return true;
         }
 
@@ -394,8 +428,16 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     }
 
     public boolean readExtraKeysSpecialButton(SpecialButton specialButton) {
+        return readExtraKeysSpecialButton(specialButton, true);
+    }
+
+    private boolean peekExtraKeysSpecialButton(SpecialButton specialButton) {
+        return readExtraKeysSpecialButton(specialButton, false);
+    }
+
+    private boolean readExtraKeysSpecialButton(SpecialButton specialButton, boolean autoSetInActive) {
         if (mActivity.getExtraKeysView() == null) return false;
-        Boolean state = mActivity.getExtraKeysView().readSpecialButton(specialButton, true);
+        Boolean state = mActivity.getExtraKeysView().readSpecialButton(specialButton, autoSetInActive);
         if (state == null) {
             Logger.logError(LOG_TAG,"Failed to read an unregistered " + specialButton + " special button value from extra keys.");
             return false;
@@ -412,6 +454,11 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     @Override
     public boolean onCodePoint(final int codePoint, boolean ctrlDown, TerminalSession session) {
+        // The extra keys bar delivers the character of a key instead of a `KeyEvent`, so the clipboard
+        // shortcuts are resolved here for it without speculatively consuming sticky `Shift`.
+        if (handleVirtualClipboardShortcut(codePoint, ctrlDown))
+            return true;
+
         if (mVirtualFnKeyDown) {
             int resultingKeyCode = -1;
             int resultingCodePoint = -1;
@@ -938,12 +985,83 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     public void doPaste() {
         TerminalSession session = mActivity.getCurrentSession();
-        if (session == null) return;
-        if (!session.isRunning()) return;
+        if (session == null || !session.isRunning()) return;
+        TerminalEmulator emulator = session.getEmulator();
+        if (emulator == null) return;
 
         String text = ShareUtils.getTextStringFromClipboardIfSet(mActivity, true);
         if (text != null)
-            session.getEmulator().paste(text);
+            emulator.paste(text);
+    }
+
+    /**
+     * Resolve and execute a clipboard shortcut coming from virtual input (soft keyboard or extra
+     * keys bar). Peeks sticky {@code SHIFT} before resolving and consumes it only if a clipboard
+     * action actually runs, avoiding speculative modifier loss on non-matching chords.
+     */
+    private boolean handleVirtualClipboardShortcut(int codePoint, boolean ctrlDown) {
+        if (!ctrlDown || (codePoint != 'c' && codePoint != 'C' && codePoint != 'v' && codePoint != 'V')) {
+            return false;
+        }
+        boolean shiftFromBar = peekExtraKeysSpecialButton(SpecialButton.SHIFT);
+        ClipboardShortcut.Action action = resolveClipboardShortcut(
+            codePoint, ctrlDown, Character.isUpperCase(codePoint) || shiftFromBar, false);
+        if (!performClipboardAction(action)) {
+            return false;
+        }
+        if (shiftFromBar) {
+            readShiftKey();
+        }
+        return true;
+    }
+
+    /**
+     * Resolve what the given key means for the clipboard, using the current selection, the current
+     * session's bracketed paste mode and the {@code Ctrl+V Paste} preference. Centralising the
+     * decision here keeps the hardware keyboard, the extra keys bar and the soft keyboard consistent.
+     */
+    private ClipboardShortcut.Action resolveClipboardShortcut(int codePoint, boolean ctrl, boolean shift, boolean alt) {
+        // Avoid gathering selection/session/preference state for the vast majority of keys.
+        if (!ctrl || alt) return ClipboardShortcut.Action.NONE;
+        TerminalView view = mActivity.getTerminalView();
+        boolean hasSelection = view != null && view.isSelectingText();
+        TerminalSession session = mActivity.getCurrentSession();
+        boolean bracketedPaste = session != null && session.getEmulator() != null &&
+            session.getEmulator().isBracketedPasteEnabled();
+        return ClipboardShortcut.resolve(codePoint, ctrl, shift, alt, hasSelection, bracketedPaste, getBareCtrlVPasteMode());
+    }
+
+    /** Map the {@link TermuxPreferenceConstants.TERMUX_APP#KEY_CTRL_V_PASTE} preference to the resolver's mode. */
+    private int getBareCtrlVPasteMode() {
+        TermuxAppSharedPreferences preferences = mActivity.getPreferences();
+        String mode = preferences != null
+            ? preferences.getCtrlVPasteMode()
+            : TermuxPreferenceConstants.TERMUX_APP.DEFAULT_VALUE_KEY_CTRL_V_PASTE;
+        switch (mode) {
+            case TermuxPreferenceConstants.TERMUX_APP.VALUE_CTRL_V_PASTE_ALWAYS:
+                return ClipboardShortcut.BARE_CTRL_V_ALWAYS;
+            case TermuxPreferenceConstants.TERMUX_APP.VALUE_CTRL_V_PASTE_BRACKETED:
+                return ClipboardShortcut.BARE_CTRL_V_BRACKETED;
+            default:
+                return ClipboardShortcut.BARE_CTRL_V_OFF;
+        }
+    }
+
+    /**
+     * Perform a resolved clipboard action.
+     *
+     * @return {@code true} if the key was consumed.
+     */
+    private boolean performClipboardAction(ClipboardShortcut.Action action) {
+        switch (action) {
+            case COPY:
+                return mActivity.getTerminalView().copySelectionToClipboard();
+            case PASTE:
+                doPaste();
+                return true;
+            default:
+                return false;
+        }
     }
 
 }

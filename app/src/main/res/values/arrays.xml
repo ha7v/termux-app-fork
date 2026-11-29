@@ -13,6 +13,19 @@
         <item>secure</item>
     </string-array>
 
+    <!-- What bare `Ctrl+V` does, see `TermuxPreferenceConstants.TERMUX_APP#KEY_CTRL_V_PASTE`. -->
+    <string-array name="ctrl_v_paste_entries">
+        <item>Off</item>
+        <item>Bracketed paste only</item>
+        <item>Always</item>
+    </string-array>
+
+    <string-array name="ctrl_v_paste_entry_values">
+        <item>off</item>
+        <item>bracketed</item>
+        <item>always</item>
+    </string-array>
+
     <!-- The width in dp of the left and right screen edges excluded from system back gestures. -->
     <string-array name="drawer_gesture_exclusion_width_entries">
         <item>Off</item>

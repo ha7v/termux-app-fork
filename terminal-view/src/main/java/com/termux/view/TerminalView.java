@@ -449,6 +449,13 @@ public final class TerminalView extends View {
             }
 
             void sendTextToTerminal(CharSequence text) {
+                // Ctrl may be latched on the extra keys bar, and reading it clears it, so it is read
+                // once here and passed on to inputCodePoint() below.
+                final boolean controlDown = mClient.readControlKey();
+                // The client may want to act on the selected text, like copying it on Ctrl+C, and it
+                // has to get the chance before the selection is cleared below. Key events get the
+                // same chance in onKeyDown().
+                if (isSelectingText() && mClient.onTextInputWhileSelectingText(text, controlDown)) return;
                 stopTextSelectionMode();
                 final int textLengthInChars = text.length();
                 for (int i = 0; i < textLengthInChars; i++) {
@@ -500,7 +507,7 @@ public final class TerminalView extends View {
                         }
                     }
 
-                    inputCodePoint(KEY_EVENT_SOURCE_SOFT_KEYBOARD, codePoint, ctrlHeld, false);
+                    inputCodePoint(KEY_EVENT_SOURCE_SOFT_KEYBOARD, codePoint, ctrlHeld || controlDown, false);
                 }
             }
 
@@ -947,7 +954,17 @@ public final class TerminalView extends View {
         // double consonant would commit the syllable in progress.
         if (!KeyEvent.isModifierKey(keyCode)) finalizeComposingIfActive();
         if (isSelectingText()) {
-            stopTextSelectionMode();
+            // The client gets the key before the selection is cleared below, so that it can act on
+            // the selected text, like copying it on Ctrl+C.
+            if (mClient.onKeyDownWhileSelectingText(keyCode, event)) {
+                invalidate();
+                return true;
+            }
+            // Modifier keys do not produce input, so they must not clear the selection. Otherwise
+            // the Ctrl of a hardware Ctrl+C (whose keydown arrives before the C keydown) would clear
+            // the selection before the C key could copy it.
+            if (SelectionKeyPolicy.shouldClearSelection(keyCode, KeyEvent.isModifierKey(keyCode), event.getUnicodeChar(0)))
+                stopTextSelectionMode();
         }
 
         if (mClient.onKeyDown(keyCode, event, mTermSession)) {
@@ -1583,6 +1600,19 @@ public final class TerminalView extends View {
             return mTextSelectionCursorController.getSelectedText();
         else
             return null;
+    }
+
+    /**
+     * Copy the selected text to the clipboard and stop selecting, like the Copy action of the
+     * selection menu does.
+     *
+     * @return {@code true} if text was selected, otherwise {@code false}.
+     */
+    public boolean copySelectionToClipboard() {
+        if (!isSelectingText()) return false;
+        mTermSession.onCopyTextToClipboard(getSelectedText());
+        stopTextSelectionMode();
+        return true;
     }
 
     /** Get the selected text stored before "MORE" button was pressed on the context menu. */

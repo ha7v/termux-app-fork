@@ -288,6 +288,14 @@ public class TermuxAppSharedPreferences extends AppSharedPreferences {
         return mSharedPreferences != null && mSharedPreferences.contains(TERMUX_APP.KEY_KEYBOARD_MODE);
     }
 
+    public String getCtrlVPasteMode() {
+        return SharedPreferenceUtils.getString(mSharedPreferences, TERMUX_APP.KEY_CTRL_V_PASTE, TERMUX_APP.DEFAULT_VALUE_KEY_CTRL_V_PASTE, true);
+    }
+
+    public void setCtrlVPasteMode(String value) {
+        SharedPreferenceUtils.setString(mSharedPreferences, TERMUX_APP.KEY_CTRL_V_PASTE, value, false);
+    }
+
     /** The width in dp excluded from system edge-back gestures along both lower screen edges. */
     public int getDrawerGestureExclusionWidth() {
         return SharedPreferenceUtils.getIntStoredAsString(mSharedPreferences, TERMUX_APP.KEY_DRAWER_GESTURE_EXCLUSION_WIDTH, TERMUX_APP.DEFAULT_VALUE_KEY_DRAWER_GESTURE_EXCLUSION_WIDTH);

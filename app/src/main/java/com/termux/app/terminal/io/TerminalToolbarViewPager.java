@@ -14,6 +14,7 @@ import com.termux.app.TermuxActivity;
 import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.view.KeyboardUtils;
+import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 
 public class TerminalToolbarViewPager {
@@ -75,8 +76,19 @@ public class TerminalToolbarViewPager {
                     if (session != null) {
                         if (session.isRunning()) {
                             String textToSend = editText.getText().toString();
-                            if (textToSend.length() == 0) textToSend = "\r";
-                            session.write(textToSend);
+                            if (textToSend.length() == 0) {
+                                // The empty input is the enter key.
+                                session.write("\r");
+                            } else {
+                                // Send the text as a paste like the other paste paths do, so that
+                                // programs that enabled bracketed paste mode receive it in one go.
+                                TerminalEmulator emulator = session.getEmulator();
+                                if (emulator != null) {
+                                    emulator.paste(textToSend);
+                                } else {
+                                    session.write(textToSend);
+                                }
+                            }
                         } else {
                             mActivity.getTermuxTerminalSessionClient().removeFinishedSession(session);
                         }

@@ -91,6 +91,11 @@ class TerminalIOPreferencesDataStore extends PreferenceDataStore {
                     mPreferences.setKeyboardMode(value);
                 }
                 break;
+            case "ctrl_v_paste":
+                if (value != null) {
+                    mPreferences.setCtrlVPasteMode(value);
+                }
+                break;
             default:
                 break;
         }
@@ -106,6 +111,8 @@ class TerminalIOPreferencesDataStore extends PreferenceDataStore {
                 TermuxAppSharedProperties properties = TermuxAppSharedProperties.getProperties();
                 return mPreferences.getKeyboardMode(properties != null && properties.isEnforcingCharBasedInput());
             }
+            case "ctrl_v_paste":
+                return mPreferences.getCtrlVPasteMode();
             default:
                 return defValue;
         }
