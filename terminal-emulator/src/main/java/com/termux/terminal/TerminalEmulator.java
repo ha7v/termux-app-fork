@@ -222,6 +222,10 @@ public final class TerminalEmulator {
     private static final int DECSET_BIT_RECTANGULAR_CHANGEATTRIBUTE = 1 << 12;
     /** DECSET 1003 - report mouse motion even when no button is pressed. */
     private static final int DECSET_BIT_MOUSE_TRACKING_ANY_EVENT = 1 << 13;
+    /** DECSET 80 (DECSDM) - disable sixel scrolling when set. */
+    private static final int DECSET_BIT_SIXEL_DISPLAY_MODE = 1 << 14;
+    /** DECSET 8452 - leave cursor to the right of the sixel graphic instead of advancing to the next line. */
+    private static final int DECSET_BIT_SIXEL_CURSOR_RIGHT = 1 << 15;
 
     private static final int MOUSE_TRACKING_BITS =
         DECSET_BIT_MOUSE_TRACKING_PRESS_RELEASE |
@@ -381,6 +385,9 @@ public final class TerminalEmulator {
     /** The {@link ITermImage} if an iTerm image command is being processed. */
     private ITermImage mITermImage;
 
+    /** Monotonic code-point counter used to amortize periodic bitmap GC checks inside streaming output. */
+    private int mBitmapGcTick;
+
 
 
     /**
@@ -506,6 +513,8 @@ public final class TerminalEmulator {
                 return DECSET_BIT_APPLICATION_KEYPAD;
             case 69:
                 return DECSET_BIT_LEFTRIGHT_MARGIN_MODE;
+            case 80:
+                return DECSET_BIT_SIXEL_DISPLAY_MODE;
             case 1000:
                 return DECSET_BIT_MOUSE_TRACKING_PRESS_RELEASE;
             case 1002:
@@ -518,6 +527,8 @@ public final class TerminalEmulator {
                 return DECSET_BIT_MOUSE_PROTOCOL_SGR;
             case 2004:
                 return DECSET_BIT_BRACKETED_PASTE_MODE;
+            case 8452:
+                return DECSET_BIT_SIXEL_CURSOR_RIGHT;
             default:
                 return -1;
             // throw new IllegalArgumentException("Unsupported decset: " + decsetBit);
@@ -769,6 +780,8 @@ public final class TerminalEmulator {
     public void append(byte[] buffer, int length) {
         for (int i = 0; i < length; i++)
             processByte(buffer[i]);
+        if (length > 0)
+            mScreen.maybeGCBitmaps(5000);
     }
 
     private void processByte(byte byteToProcess) {
@@ -837,9 +850,17 @@ public final class TerminalEmulator {
     }
 
     public void processCodePoint(int b) {
-        mScreen.doTerminalBitmapsGC(300000);
+        if ((++mBitmapGcTick & 0xfff) == 0) {
+            mScreen.maybeGCBitmaps(5000);
+        }
 
         if (mEscapeState == ESC_OSC && mIsFastPathOsc) {
+            if (b == 24 || b == 26) { // CAN or SUB cancels sequence immediately.
+                mEscapeState = ESC_NONE;
+                clearTerminalControlArgs();
+                clearOscTypeVariables();
+                return;
+            }
             mContinueSequence = false;
             receiveOsc(b);
             if (!mContinueSequence) mEscapeState = ESC_NONE;
@@ -847,6 +868,12 @@ public final class TerminalEmulator {
         }
 
         if (mEscapeState == ESC_DCS && mIsFastPathDcs) {
+            if (b == 24 || b == 26) { // CAN or SUB cancels sequence immediately.
+                mEscapeState = ESC_NONE;
+                clearTerminalControlArgs();
+                clearDcsTypeVariables();
+                return;
+            }
             if (b == 27) { // ESC
                 ESC_DCS__ESC = true;
                 return;
@@ -929,6 +956,9 @@ public final class TerminalEmulator {
                 // Cancel any escape sequence in progress. Nothing is printed, as in xterm.
                 if (mEscapeState != ESC_NONE) {
                     mEscapeState = ESC_NONE;
+                    clearTerminalControlArgs();
+                    clearOscTypeVariables();
+                    clearDcsTypeVariables();
                 }
                 break;
             case 27: // ESC
@@ -1040,10 +1070,15 @@ public final class TerminalEmulator {
                                     int bottom = Math.min(getArg(argIndex++, mRows, true) + effectiveTopMargin, effectiveBottomMargin);
                                     int right = Math.min(getArg(argIndex, mColumns, true) + effectiveLeftMargin, effectiveRightMargin);
                                     long style = getStyle();
-                                    for (int row = top - 1; row < bottom; row++)
-                                        for (int col = left - 1; col < right; col++)
-                                            if (!selective || (TextStyle.decodeEffect(mScreen.getStyleAt(row, col)) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) == 0)
-                                                mScreen.setChar(col, row, fillChar, keepVisualAttributes ? mScreen.getStyleAt(row, col) : style);
+                                    for (int row = top - 1; row < bottom; row++) {
+                                        for (int col = left - 1; col < right; col++) {
+                                            long cellStyle = mScreen.getStyleAt(row, col);
+                                            if (!selective || (TextStyle.decodeEffect(cellStyle) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) == 0) {
+                                                mScreen.setChar(col, row, fillChar,
+                                                    (keepVisualAttributes && !TextStyle.isTerminalBitmap(cellStyle)) ? cellStyle : style);
+                                            }
+                                        }
+                                    }
                                 }
                                 break;
                             case 'r': // "${CSI}${TOP}${LEFT}${BOTTOM}${RIGHT}${ATTRIBUTES}$r"
@@ -1369,17 +1404,31 @@ public final class TerminalEmulator {
                     }
 
                     if (ESC_DCS__ESC && b == '\\') {
-                        int n = mScreen.sixelEnd(mCursorCol, mCursorRow, mCellWidthPixels, mCellHeightPixels);
-                        for(; n > 0; n--) {
-                            doLinefeed();
+                        boolean sixelScrollingDisabled = isDecsetInternalBitSet(DECSET_BIT_SIXEL_DISPLAY_MODE);
+                        boolean sixelCursorRight = isDecsetInternalBitSet(DECSET_BIT_SIXEL_CURSOR_RIGHT);
+                        int startCol = sixelScrollingDisabled ? 0 : mCursorCol;
+                        int startRow = sixelScrollingDisabled ? 0 : mCursorRow;
+                        boolean canScroll = !sixelScrollingDisabled && startCol >= mLeftMargin && startCol < mRightMargin;
+                        int rightLimit = canScroll ? mRightMargin : mColumns;
+                        TerminalBitmap bitmap = mScreen.sixelEnd(
+                            startCol, startRow, mCellWidthPixels, mCellHeightPixels,
+                            canScroll, this::scrollDownOneLine, mBottomMargin, rightLimit);
+                        if (bitmap != null && !sixelScrollingDisabled) {
+                            if (sixelCursorRight) {
+                                int rightCol = Math.min(rightLimit - 1, startCol + bitmap.getCellColumns());
+                                setCursorRowCol(bitmap.getLastRow(), rightCol);
+                            } else {
+                                setCursorRowCol(bitmap.getLastRow(), startCol);
+                                doLinefeed();
+                            }
                         }
 
                         // Clear DCS args buffer and variables and finish sequence.
                     } else {
                         ESC_DCS__ESC = false;
 
-                        // Clear DCS args buffer to receive further new input in empty buffer.
-                        clearTerminalControlArgs();
+                        // Reuse the backing char[] across chunks of the same Sixel DCS until ST.
+                        mTerminalControlArgs.setLength(0);
 
                         // Increase capacity to expected capacity if `Raster Attributes` command
                         // was sent with image width and height, or to default
@@ -1510,67 +1559,181 @@ public final class TerminalEmulator {
         int color;
         boolean isValidDcs = true;
 
-        // FIXME: Use `StringUtils.truncateLogStringWithSnippet()` when its added for logging `dcs` input
-        //  in errors as it may be truncated from end before index if error length is greater than
-        //  `Logger.LOGGER_ENTRY_MAX_SAFE_PAYLOAD`.
-        while (index < dcs.length()) {
-            ch = dcs.charAt(index);
+        // Hold the TerminalBuffer monitor once per DCS chunk instead of locking on every Sixel character.
+        synchronized (mScreen) {
+            TerminalSixel sixel = mScreen.getActiveSixel();
 
-            if (
-                // Sixel data characters in the range of `?` (0x3F) to `~` (0x7E).
-                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.2.1
-                (ch >= '?' && ch <= '~')
-                // Graphics Carriage Return `$`.
-                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.4
-                || ch == '$'
-                // Graphics New Line `-`.
-                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.5
-                || ch == '-'
-            ) {
-                mScreen.sixelReadData(ch, repeat);
-                index++;
-                repeat = 1;
-            }
-            // Color Introducer `#`
-            // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.3
-            else if (ch == '#') {
-                index++; // Consume '#'.
+            // FIXME: Use `StringUtils.truncateLogStringWithSnippet()` when its added for logging `dcs` input
+            //  in errors as it may be truncated from end before index if error length is greater than
+            //  `Logger.LOGGER_ENTRY_MAX_SAFE_PAYLOAD`.
+            while (index < dcs.length()) {
+                ch = dcs.charAt(index);
 
-                color = 0;
-                while (index < dcs.length()) {
-                    ch = dcs.charAt(index);
-                    if (ch >= '0' && ch <= '9') {
-                        color = color * 10 + ch - '0';
-                        if (color < 0) { // Overflow.
-                            Logger.logError(mClient, LOG_TAG, "The sixel color command Pc value overflow at index " + index + " of sixel input: " + dcs);
+                if (
+                    // Sixel data characters in the range of `?` (0x3F) to `~` (0x7E).
+                    // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.2.1
+                    (ch >= '?' && ch <= '~')
+                    // Graphics Carriage Return `$`.
+                    // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.4
+                    || ch == '$'
+                    // Graphics New Line `-`.
+                    // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.5
+                    || ch == '-'
+                ) {
+                    if (sixel != null && !sixel.readData(ch, repeat)) {
+                        mScreen.sixelIgnore();
+                        sixel = null;
+                    }
+                    index++;
+                    repeat = 1;
+                }
+                // Color Introducer `#`
+                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.3
+                else if (ch == '#') {
+                    index++; // Consume '#'.
+
+                    color = 0;
+                    while (index < dcs.length()) {
+                        ch = dcs.charAt(index);
+                        if (ch >= '0' && ch <= '9') {
+                            color = color * 10 + ch - '0';
+                            if (color < 0) { // Overflow.
+                                Logger.logError(mClient, LOG_TAG, "The sixel color command Pc value overflow at index " + index + " of sixel input: " + dcs);
+                                isValidDcs = false;
+                                break;
+                            }
+                            index++;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    if (color > 255) {
+                        Logger.logError(mClient, LOG_TAG, "The sixel color command Pc value " + color + " is not between 0-255 at index " + index + " of sixel input: " + dcs);
+                        isValidDcs = false;
+                        break;
+                    }
+
+                    if (!isValidDcs) {
+                        break;
+                    }
+
+                    // Basic Colors `# Pc`
+                    // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.3.1
+                    if (index == dcs.length() || dcs.charAt(index) != ';') {
+                        if (sixel != null) sixel.setColor(color);
+                    }
+                    // HLS or RGB Colors `# Pc; Pu; Px; Py; Pz`
+                    // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.3.2
+                    else if (dcs.charAt(index) == ';') {
+                        index++; // Consume ';'.
+
+                        int[] args = {0, 0, 0, 0};
+                        int arg = 0; boolean incArg = false;
+                        while (index < dcs.length()) {
+                            ch = dcs.charAt(index);
+                            if (ch >= '0' && ch <= '9') {
+                                if (incArg) { arg++; incArg = false; }
+                                args[arg] = args[arg] * 10 + ch - '0';
+                                if (args[arg] < 0) { // Overflow.
+                                    String argName = "";
+                                    switch (arg) { case 0: argName = "Pu"; break; case 1: argName = "pX"; break; case 2: argName = "pY"; break; case 3: argName = "pZ"; break; }
+                                    Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command " + argName + " value overflow at index " + index + " of sixel input: " + dcs);
+                                    isValidDcs = false;
+                                    break;
+                                }
+                            } else if (ch == ';') {
+                                if (arg == 3) { // Pz must not end with a ';'.
+                                    Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command Pz value " + args[3] + " must not end with a semicolon ';' at index " + index + " of sixel input: " + dcs);
+                                    isValidDcs = false;
+                                    break;
+                                }
+
+                                incArg = true;
+                            } else {
+                                break;
+                            }
+                            index++;
+                        }
+
+                        if (!isValidDcs) {
+                            break;
+                        }
+
+                        for (int i = 0; i < args.length; i++) {
+                            if (i == 0) { // Pu must equal 1 or 2.
+                                if ((args[i] != 1 && args[i] != 2)) {
+                                    Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command Pu value " + args[i] + " is not 1 or 2 at index " + index + " of sixel input: " + dcs);
+                                    isValidDcs = false;
+                                    break;
+                                }
+                            } else {
+                                int limit = 100;
+                                if (args[0] == 1 && i == 1) limit = 360;
+                                if (args[i] < 0 || args[i] > limit) {
+                                    String argName = "";
+                                    switch (i) { case 1: argName = "pX"; break; case 2: argName = "pY"; break; case 3: argName = "pZ"; break; }
+                                    Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command " + argName + " value " + args[i] + " is not between 0-" + limit + " at index " + index + " of sixel input: " + dcs);
+                                    isValidDcs = false;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (isValidDcs && arg == 3) { // If complete spec is received and is valid.
+                            if (args[0] == 2) { // Only RGB is supported.
+                                if (sixel != null) sixel.setRGBColor(color, args[1], args[2], args[3]);
+                            } else if (args[0] == 1) { // HLS is not supported.
+                                Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command Pu value " + args[0] + " is not supported at index " + index + " of sixel input: " + dcs);
+                                mScreen.sixelIgnore();
+                                sixel = null;
+                                break;
+                            }
+                        } else {
+                            if (isValidDcs)
+                                Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command expected 4 arguments at index " + index + " of sixel input: " + dcs);
                             isValidDcs = false;
                             break;
                         }
-                        index++;
-                    } else {
+                    }
+                }
+                // Graphics Repeat Introducer `! Pn character`.
+                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.1
+                else if (ch == '!') {
+                    index++; // Consume '!'.
+
+                    repeat = 0;
+                    while (index < dcs.length()) {
+                        ch = dcs.charAt(index);
+                        if (ch >= '0' && ch <= '9') {
+                            repeat = repeat * 10 + ch - '0';
+                            if (repeat < 0) { // Overflow.
+                                Logger.logError(mClient, LOG_TAG, "The sixel repeat command Pn value overflow at index " + index + " of sixel input: " + dcs);
+                                isValidDcs = false;
+                                break;
+                            }
+                            index++;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    if (repeat > TerminalSixel.SIXEL__MAX_REPEAT) {
+                        Logger.logError(mClient, LOG_TAG, "The sixel repeat command Pn value " + repeat + " is greater than max repeat value " +
+                            TerminalSixel.SIXEL__MAX_REPEAT + " at index " + index + " of sixel input: " + dcs);
+                        mScreen.sixelIgnore();
+                        sixel = null;
+                        break;
+                    }
+
+                    if (!isValidDcs) {
                         break;
                     }
                 }
-
-                if (color > 255) {
-                    Logger.logError(mClient, LOG_TAG, "The sixel color command Pc value " + color + " is not between 0-255 at index " + index + " of sixel input: " + dcs);
-                    isValidDcs = false;
-                    break;
-                }
-
-                if (!isValidDcs) {
-                    break;
-                }
-
-                // Basic Colors `# Pc`
-                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.3.1
-                if (index == dcs.length() || dcs.charAt(index) != ';') {
-                    mScreen.sixelSetColor(color);
-                }
-                // HLS or RGB Colors `# Pc; Pu; Px; Py; Pz`
-                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.3.2
-                else if (dcs.charAt(index) == ';') {
-                    index++; // Consume ';'.
+                // Raster Attributes `" Pan; Pad; Ph; Pv`
+                // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.2
+                else if (ch == '"') {
+                    index++; // Consume '"'.
 
                     int[] args = {0, 0, 0, 0};
                     int arg = 0; boolean incArg = false;
@@ -1581,18 +1744,17 @@ public final class TerminalEmulator {
                             args[arg] = args[arg] * 10 + ch - '0';
                             if (args[arg] < 0) { // Overflow.
                                 String argName = "";
-                                switch (arg) { case 0: argName = "Pu"; break; case 1: argName = "pX"; break; case 2: argName = "pY"; break; case 3: argName = "pZ"; break; }
-                                Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command " + argName + " value overflow at index " + index + " of sixel input: " + dcs);
+                                switch (arg) { case 0: argName = "Pan"; break; case 1: argName = "Pad"; break; case 2: argName = "pH"; break; case 3: argName = "pV"; break; }
+                                Logger.logError(mClient, LOG_TAG, "The sixel raster command " + argName + " value overflow at index " + index + " of sixel input: " + dcs);
                                 isValidDcs = false;
                                 break;
                             }
                         } else if (ch == ';') {
-                            if (arg == 3) { // Pz must not end with a ';'.
-                                Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command Pz value " + args[3] + " must not end with a semicolon ';' at index " + index + " of sixel input: " + dcs);
+                            if (arg == 3) { // Pv must not end with a ';'.
+                                Logger.logError(mClient, LOG_TAG, "The sixel raster command Pv value " + args[3] + " must not end with a semicolon ';' at index " + index + " of sixel input: " + dcs);
                                 isValidDcs = false;
                                 break;
                             }
-
                             incArg = true;
                         } else {
                             break;
@@ -1600,151 +1762,52 @@ public final class TerminalEmulator {
                         index++;
                     }
 
-                    if (!isValidDcs) {
-                        break;
-                    }
-
-                    for (int i = 0; i < args.length; i++) {
-                        if (i == 0) { // Pu must equal 1 or 2.
-                            if ((args[i] != 1 && args[i] != 2)) {
-                                Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command Pu value " + args[i] + " is not 1 or 2 at index " + index + " of sixel input: " + dcs);
-                                isValidDcs = false;
-                                break;
-                            }
-                        } else {
-                            int limit = 100;
-                            if (args[0] == 1 && i == 1) limit = 360;
-                            if (args[i] < 0 || args[i] > limit) {
-                                String argName = "";
-                                switch (i) { case 1: argName = "pX"; break; case 2: argName = "pY"; break; case 3: argName = "pZ"; break; }
-                                Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command " + argName + " value " + args[i] + " is not between 0-" + limit + " at index " + index + " of sixel input: " + dcs);
-                                isValidDcs = false;
-                                break;
-                            }
-                        }
-                    }
-
                     if (isValidDcs && arg == 3) { // If complete spec is received and is valid.
-                        if (args[0] == 2) { // Only RGB is supported.
-                            mScreen.sixelSetRGBColor(color, args[1], args[2], args[3]);
-                        } else if (args[0] == 1) { // HLS is not supported.
-                            Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command Pu value " + args[0] + " is not supported at index " + index + " of sixel input: " + dcs);
-                            mScreen.sixelIgnore();
-                            break;
+                        // Raster pixel aspect ratio is not supported currently.
+                        // Raster "rough" horizontal and vertical size of image may be sent at start of
+                        // sixel data string, like done by `img2sixel`, so increase sixel commands args
+                        // buffer capacity (`mTerminalControlArgs`) and resize sixel bitmap in
+                        // `TerminalSixel` at start, instead of having to keep resizing buffer/bitmap
+                        // as more sixel data is received, which has a performance hit due to
+                        // memory reallocations and copying.
+                        int sixelWidth = args[2]; // `Ph`
+                        int sixelHeight = args[3]; // `Pv`
+                        if (sixelWidth > 0 && sixelHeight > 0 && sixel != null) {
+                            if (sixel.resize(sixelWidth, sixelHeight)) {
+                                // 2% extra for sixel commands/parameters in addition to image data.
+                                long sixelArgsExpectedLength = (long) ((double) sixelWidth * sixelHeight * 1.02);
+                                // If sixel commands are too long, they are divided into parts, and if a
+                                // new command starts near `mTerminalControlArgsMaxLength / 2`, it could
+                                // contain image data for 1 pixel line of image width, so add that.
+                                long sixelArgsPartsExpectedLength = (long) ((((double) mTerminalControlArgsMaxLength / 2) + sixelWidth) * 1.02);
+                                long sixelArgsExpectedCapacity = Math.min(mTerminalControlArgsMaxLength,
+                                    Math.min(sixelArgsPartsExpectedLength, sixelArgsExpectedLength));
+                                if (sixelArgsExpectedCapacity > SIXEL_ARGS__INITIAL_CAPACITY) {
+                                    mSixelArgsCapacity = (int) sixelArgsExpectedCapacity;
+                                }
+                            } else {
+                                mScreen.sixelIgnore();
+                                sixel = null;
+                            }
                         }
                     } else {
                         if (isValidDcs)
-                            Logger.logError(mClient, LOG_TAG, "The sixel non-basic color command expected 4 arguments at index " + index + " of sixel input: " + dcs);
+                            Logger.logError(mClient, LOG_TAG, "The sixel raster command expected 4 arguments at index " + index + " of sixel input: " + dcs);
                         isValidDcs = false;
                         break;
                     }
                 }
-            }
-            // Graphics Repeat Introducer `! Pn character`.
-            // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.1
-            else if (ch == '!') {
-                index++; // Consume '!'.
-
-                repeat = 0;
-                while (index < dcs.length()) {
-                    ch = dcs.charAt(index);
-                    if (ch >= '0' && ch <= '9') {
-                        repeat = repeat * 10 + ch - '0';
-                        if (repeat < 0) { // Overflow.
-                            Logger.logError(mClient, LOG_TAG, "The sixel repeat command Pn value overflow at index " + index + " of sixel input: " + dcs);
-                            isValidDcs = false;
-                            break;
-                        }
-                        index++;
-                    } else {
-                        break;
-                    }
-                }
-
-                if (repeat > TerminalSixel.SIXEL__MAX_REPEAT) {
-                    Logger.logError(mClient, LOG_TAG, "The sixel repeat command Pn value " + repeat + " is greater than max repeat value " +
-                        TerminalSixel.SIXEL__MAX_REPEAT + " at index " + index + " of sixel input: " + dcs);
-                    mScreen.sixelIgnore();
-                    break;
-                }
-
-                if (!isValidDcs) {
-                    break;
-                }
-            }
-            // Raster Attributes `" Pan; Pad; Ph; Pv`
-            // - https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.2
-            else if (ch == '"') {
-                index++; // Consume '"'.
-
-                int[] args = {0, 0, 0, 0};
-                int arg = 0; boolean incArg = false;
-                while (index < dcs.length()) {
-                    ch = dcs.charAt(index);
-                    if (ch >= '0' && ch <= '9') {
-                        if (incArg) { arg++; incArg = false; }
-                        args[arg] = args[arg] * 10 + ch - '0';
-                        if (args[arg] < 0) { // Overflow.
-                            String argName = "";
-                            switch (arg) { case 0: argName = "Pan"; break; case 1: argName = "Pad"; break; case 2: argName = "pH"; break; case 3: argName = "pV"; break; }
-                            Logger.logError(mClient, LOG_TAG, "The sixel raster command " + argName + " value overflow at index " + index + " of sixel input: " + dcs);
-                            isValidDcs = false;
-                            break;
-                        }
-                    } else if (ch == ';') {
-                        if (arg == 3) { // Pv must not end with a ';'.
-                            Logger.logError(mClient, LOG_TAG, "The sixel raster command Pv value " + args[3] + " must not end with a semicolon ';' at index " + index + " of sixel input: " + dcs);
-                            isValidDcs = false;
-                            break;
-                        }
-                        incArg = true;
-                    } else {
-                        break;
-                    }
+                else if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r') {
                     index++;
-                }
-
-                if (isValidDcs && arg == 3) { // If complete spec is received and is valid.
-                    // Raster pixel aspect ratio is not supported currently.
-                    // Raster "rough" horizontal and vertical size of image may be sent at start of
-                    // sixel data string, like done by `img2sixel`, so increase sixel commands args
-                    // buffer capacity (`mTerminalControlArgs`) and resize sixel bitmap in
-                    // `TerminalSixel` at start, instead of having to keep resizing buffer/bitmap
-                    // as more sixel data is received, which has a performance hit due to
-                    // memory reallocations and copying.
-                    int sixelWidth = args[2]; // `Ph`
-                    int sixelHeight = args[3]; // `Pv`
-                    if (sixelWidth > 0 && sixelHeight > 0) {
-                        // 2% extra for sixel commands/parameters in addition to image data.
-                        int sixelArgsExpectedLength = (int) (sixelWidth * sixelHeight * 1.02);
-                        // If sixel commands are too long, they are divided into parts, and if a
-                        // new command starts near `mTerminalControlArgsMaxLength / 2`, it could
-                        // contain image data for 1 pixel line of image width, so add that.
-                        int sixelArgsPartsExpectedLength = (int) ((((double) mTerminalControlArgsMaxLength / 2) + sixelWidth) * 1.02);
-                        int sixelArgsExpectedCapacity = Math.min(sixelArgsPartsExpectedLength, sixelArgsExpectedLength);
-                        if (sixelArgsExpectedCapacity > SIXEL_ARGS__INITIAL_CAPACITY) {
-                            mSixelArgsCapacity = sixelArgsExpectedCapacity;
-                        }
-
-                        mScreen.sixelResize(sixelWidth, sixelHeight);
-                    }
                 } else {
-                    if (isValidDcs)
-                        Logger.logError(mClient, LOG_TAG, "The sixel raster command expected 4 arguments at index " + index + " of sixel input: " + dcs);
+                    // Invalid character.
+                    Logger.logError(mClient, LOG_TAG, "Invalid character '" + ch + "' (" + (byte) ch + ") at index " + index + " of sixel input: " + dcs);
                     isValidDcs = false;
                     break;
                 }
             }
-            else if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r') {
-                index++;
-            } else {
-                // Invalid character.
-                Logger.logError(mClient, LOG_TAG, "Invalid character '" + ch + "' (" + (byte) ch + ") at index " + index + " of sixel input: " + dcs);
-                isValidDcs = false;
-                break;
-            }
         }
-        
+
         return isValidDcs;
     }
 
@@ -1933,6 +1996,8 @@ public final class TerminalEmulator {
                     mRightMargin = mColumns;
                 }
                 break;
+            case 80: // Sixel Display Mode (DECSDM) - handled via DECSET_BIT_SIXEL_DISPLAY_MODE.
+                break;
             case 1000:
             case 1001:
             case 1002:
@@ -1971,9 +2036,11 @@ public final class TerminalEmulator {
                     }
                     // Check if buffer size needs to be updated:
                     if (resized) resizeScreen();
-                    // Clear new screen if alt buffer:
+                    // Clear new screen if alt buffer, and release any bitmaps retained in alt buffer on entry/exit:
                     if (newScreen == mAltBuffer)
                         newScreen.blockSet(0, 0, mColumns, mRows, ' ', getStyle());
+                    mAltBuffer.clearTerminalBitmaps();
+                    mAltBuffer.sixelClear();
                     // Reset alternate-screen Kitty keyboard stack on entry/exit so crashed TUIs cannot leak state:
                     mKeyboardProtocol.clearAltScreenState();
                     mCurrentHyperlinkId = 0;
@@ -1982,6 +2049,9 @@ public final class TerminalEmulator {
             }
             case 2004:
                 // Bracketed paste mode - setting bit is enough.
+                break;
+            case 8452:
+                // Sixel cursor-right mode - handled via DECSET_BIT_SIXEL_CURSOR_RIGHT.
                 break;
             default:
                 unknownParameter(externalBit);
@@ -2193,6 +2263,10 @@ public final class TerminalEmulator {
             case 'c': // RIS - Reset to Initial State (http://vt100.net/docs/vt510-rm/RIS).
                 reset();
                 mMainBuffer.clearTranscript();
+                mMainBuffer.clearTerminalBitmaps();
+                mMainBuffer.sixelClear();
+                mAltBuffer.clearTerminalBitmaps();
+                mAltBuffer.sixelClear();
                 blockClear(0, 0, mColumns, mRows);
                 setCursorPosition(0, 0);
                 break;
@@ -2892,12 +2966,12 @@ public final class TerminalEmulator {
                     break;
             }
 
-            if (terminalControlArgsCapacity != null) {
-                ensureTerminalControlArgsCapacity(terminalControlArgsCapacity);
-            }
-
             if (terminalControlArgsMaxLength != null) {
                 setTerminalControlArgsMaxLength(terminalControlArgsMaxLength);
+            }
+
+            if (terminalControlArgsCapacity != null) {
+                ensureTerminalControlArgsCapacity(terminalControlArgsCapacity);
             }
         }
     }
@@ -3168,21 +3242,27 @@ public final class TerminalEmulator {
                     if (iTermImage != null && iTermImage.isImageDecoded()) {
                         // Display image as inline in Terminal.
                         if (iTermImage.isInline()) {
-                            int[] cursorDelta = mScreen.addTerminalBitmapForImage(iTermImage.getDecodedImage(),
-                                mCursorCol, mCursorRow, mCellWidthPixels, mCellHeightPixels,
+                            int startCol = mCursorCol;
+                            boolean withinHorizMargins = startCol >= mLeftMargin && startCol < mRightMargin;
+                            int rightLimit = withinHorizMargins ? mRightMargin : mColumns;
+                            TerminalBitmap bitmap = mScreen.addTerminalBitmapForImage(
+                                iTermImage.getDecodedImage(),
+                                startCol, mCursorRow, mCellWidthPixels, mCellHeightPixels,
                                 iTermImage.getWidth(), iTermImage.getHeight(),
-                                iTermImage.shouldPreserveAspectRatio());
+                                iTermImage.shouldPreserveAspectRatio(),
+                                withinHorizMargins ? this::scrollDownOneLine : null,
+                                withinHorizMargins ? mBottomMargin : mRows,
+                                rightLimit);
 
-                            int col = cursorDelta[1] + mCursorCol;
-                            if (col < mColumns - 1) {
-                                cursorDelta[0] -= 1;
-                            } else {
-                                col = 0;
+                            if (bitmap != null) {
+                                int nextCol = startCol + bitmap.getCellColumns();
+                                if (nextCol < rightLimit) {
+                                    setCursorRowCol(bitmap.getLastRow(), nextCol);
+                                } else {
+                                    setCursorRowCol(bitmap.getLastRow(), startCol >= mLeftMargin ? mLeftMargin : 0);
+                                    if (withinHorizMargins) doLinefeed();
+                                }
                             }
-                            for (; cursorDelta[0] > 0; cursorDelta[0]--) {
-                                doLinefeed();
-                            }
-                            mCursorCol = col;
                         }
                         // Saving files in downloads folder is not supported currently.
                         else {}
@@ -3384,6 +3464,8 @@ public final class TerminalEmulator {
         }
 
         clearTerminalControlArgs();
+        clearOscTypeVariables();
+        clearDcsTypeVariables();
         finishSequence();
         return false;
     }
@@ -3427,7 +3509,13 @@ public final class TerminalEmulator {
      * @param capacity The new capacity.
      */
     private void ensureTerminalControlArgsCapacity(int capacity) {
-        mTerminalControlArgs.ensureCapacity(capacity);
+        if (capacity <= 0) return;
+        try {
+            mTerminalControlArgs.ensureCapacity(Math.min(capacity, mTerminalControlArgsMaxLength));
+        } catch (Throwable t) {
+            if (t instanceof OutOfMemoryError) System.gc();
+            Logger.logError(mClient, LOG_TAG, "Terminal control args ensureCapacity(" + capacity + ") failed: " + t.getMessage());
+        }
     }
 
     /**
@@ -3751,6 +3839,7 @@ public final class TerminalEmulator {
 
         clearTerminalControlArgs();
         clearOscTypeVariables();
+        clearDcsTypeVariables();
         mITermImage = null;
         mKeyboardProtocol.reset();
         mCurrentHyperlinkId = 0;
