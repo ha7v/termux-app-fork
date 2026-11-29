@@ -152,6 +152,10 @@ public final class TerminalBuffer {
             if (rowLineWrap && x2 == columns) {
                 // If the line was wrapped, we shouldn't lose trailing space:
                 lastPrintingCharIndex = x2Index - 1;
+                // Unless the wrap was caused by a wide character that did not fit in the last column
+                // and was moved to the next row, which leaves a blank that is not part of the text.
+                if (isLineWrapBeforeWideChar(row) && isBlankCell(lineObject, columns - 1))
+                    lastPrintingCharIndex = lineObject.findStartOfColumn(columns - 1) - 1;
             } else {
                 for (i = x1Index; i < x2Index; ++i) {
                     char c = line[i];
@@ -170,7 +174,18 @@ public final class TerminalBuffer {
         return builder.toString();
     }
 
+    private boolean rowJoinsNext(int row) {
+        TerminalRow lineObject = mLines[externalToInternalRow(row)];
+        if (lineObject == null) return false;
+        if (getLineWrap(row)) return true;
+        int spaceUsed = lineObject.getSpaceUsed();
+        return spaceUsed > 0 && lineObject.mText[spaceUsed - 1] != ' ';
+    }
+
     public String getWordAtLocation(int x, int y) {
+        if (x < 0 || x >= mColumns || y < -mActiveTranscriptRows || y >= mScreenRows) {
+            return "";
+        }
         // Set y1 and y2 to the lines where the wrapped line starts and ends.
         // I.e. if a line that is wrapped to 3 lines starts at line 4, and this
         // is called with y=5, then y1 would be set to 4 and y2 would be set to 6.
@@ -178,24 +193,56 @@ public final class TerminalBuffer {
         int y2 = y;
         // y1 may expand into transcript rows (negative external rows) so that
         // tapping the visible tail of a wrapped line still finds its head.
-        while (y1 > -getActiveTranscriptRows() && !getSelectedText(0, y1 - 1, mColumns, y, true, true).contains("\n")) {
+        while (y1 > -mActiveTranscriptRows && rowJoinsNext(y1 - 1)) {
             y1--;
         }
-        while (y2 < mScreenRows && !getSelectedText(0, y, mColumns, y2 + 1, true, true).contains("\n")) {
+        while (y2 < mScreenRows - 1 && rowJoinsNext(y2)) {
             y2++;
         }
 
-        // Get the text for the whole wrapped line
-        String text = getSelectedText(0, y1, mColumns, y2, true, true);
-        // The index of x in text
-        int textOffset = (y - y1) * mColumns + x;
+        // Join the wrapped rows while computing the exact char index of column x
+        // (accounting for wide/CJK characters, surrogate pairs, combining marks,
+        // and wide-char wrap blanks that make char indices differ from column indices).
+        final StringBuilder builder = new StringBuilder();
+        int textOffset = -1;
+        for (int row = y1; row <= y2; row++) {
+            TerminalRow lineObject = mLines[externalToInternalRow(row)];
+            if (lineObject == null) {
+                if (row == y) return "";
+                continue;
+            }
+            char[] line = lineObject.mText;
+            int spaceUsed = lineObject.getSpaceUsed();
+            int lastPrintingCharIndex = -1;
+            if (getLineWrap(row)) {
+                lastPrintingCharIndex = spaceUsed - 1;
+                if (isLineWrapBeforeWideChar(row) && isBlankCell(lineObject, mColumns - 1)) {
+                    lastPrintingCharIndex = lineObject.findStartOfColumn(mColumns - 1) - 1;
+                }
+            } else {
+                for (int i = 0; i < spaceUsed; i++) {
+                    if (line[i] != ' ') lastPrintingCharIndex = i;
+                }
+            }
 
-        if (textOffset >= text.length()) {
-          // The click was to the right of the last word on the line, so
-          // there's no word to return
-          return "";
+            int len = lastPrintingCharIndex + 1;
+            if (row == y) {
+                int colCharIndex = lineObject.findStartOfColumn(x);
+                if (colCharIndex >= len) {
+                    return "";
+                }
+                textOffset = builder.length() + colCharIndex;
+            }
+            if (len > 0) {
+                builder.append(line, 0, len);
+            }
         }
 
+        if (textOffset < 0 || textOffset >= builder.length()) {
+            return "";
+        }
+
+        String text = builder.toString();
         // Set x1 and x2 to the indices of the last space before x and the
         // first space after x in text respectively
         int x1 = text.lastIndexOf(' ', textOffset);
@@ -205,8 +252,8 @@ public final class TerminalBuffer {
         }
 
         if (x1 == x2) {
-          // The click was on a space, so there's no word to return
-          return "";
+            // The click was on a space, so there's no word to return
+            return "";
         }
         return text.substring(x1 + 1, x2);
     }
@@ -247,16 +294,37 @@ public final class TerminalBuffer {
         return (internalRow < 0) ? (mTotalRows + internalRow) : (internalRow % mTotalRows);
     }
 
-    public void setLineWrap(int row) {
-        mLines[externalToInternalRow(row)].mLineWrap = true;
+    /**
+     * Mark the row as line wrapped.
+     *
+     * @param row a row in the external coordinate system.
+     * @param beforeWideChar Whether the wrap happened because a wide character did not fit in the last
+     *                       column and was moved to the next row.
+     */
+    public void setLineWrap(int row, boolean beforeWideChar) {
+        TerminalRow line = mLines[externalToInternalRow(row)];
+        line.mLineWrap = true;
+        line.mLineWrapBeforeWideChar = beforeWideChar;
     }
 
     public boolean getLineWrap(int row) {
         return mLines[externalToInternalRow(row)].mLineWrap;
     }
 
+    /** Whether the row was line wrapped because a wide character did not fit in the last column. */
+    private boolean isLineWrapBeforeWideChar(int row) {
+        return mLines[externalToInternalRow(row)].mLineWrapBeforeWideChar;
+    }
+
+    private static boolean isBlankCell(TerminalRow line, int column) {
+        int index = line.findStartOfColumn(column);
+        return index >= line.getSpaceUsed() || line.mText[index] == ' ';
+    }
+
     public void clearLineWrap(int row) {
-        mLines[externalToInternalRow(row)].mLineWrap = false;
+        TerminalRow line = mLines[externalToInternalRow(row)];
+        line.mLineWrap = false;
+        line.mLineWrapBeforeWideChar = false;
     }
 
     /**
@@ -375,7 +443,7 @@ public final class TerminalBuffer {
 
                     // Line wrap as necessary:
                     if (currentOutputExternalColumn + displayWidth > mColumns) {
-                        setLineWrap(currentOutputExternalRow);
+                        setLineWrap(currentOutputExternalRow, currentOutputExternalColumn == mColumns - 1 && displayWidth == 2);
                         if (currentOutputExternalRow == mScreenRows - 1) {
                             if (newCursorPlaced) newCursorRow--;
                             scrollDownOneLine(0, mScreenRows, currentStyle);
