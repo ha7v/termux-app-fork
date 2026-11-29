@@ -118,6 +118,7 @@ public final class TerminalView extends View {
 
     private int mLastHoverCol = -1, mLastHoverRow = -1;
     private int mLastDragCol = -1, mLastDragRow = -1;
+
     private final Runnable mHoldStage1Runnable = this::onHoldStage1Timeout;
     private final Runnable mHoldStage2Runnable = this::onHoldStage2Timeout;
     private final Runnable mMouseStage1Runnable = this::onMouseStage1Timeout;
@@ -1440,7 +1441,7 @@ public final class TerminalView extends View {
                     }
                     ClipboardManager clipboardManager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
                     ClipData clipData = clipboardManager != null ? clipboardManager.getPrimaryClip() : null;
-                    if (clipData != null) {
+                    if (clipData != null && clipData.getItemCount() > 0) {
                         ClipData.Item clipItem = clipData.getItemAt(0);
                         if (clipItem != null) {
                             CharSequence text = clipItem.coerceToText(getContext());
@@ -1817,6 +1818,34 @@ public final class TerminalView extends View {
         }
 
        return false;
+    }
+
+    /**
+     * Scroll the viewport to the previous or next {@code OSC 133;A} semantic shell prompt in the
+     * main buffer transcript. Returns {@code false} when the alternate screen is active or when no
+     * target prompt exists so TUI applications keep receiving the key combination unchanged.
+     */
+    public boolean jumpToPrompt(boolean previous) {
+        if (mEmulator == null || mEmulator.isAlternateBufferActive()) return false;
+        int rowsInHistory = mEmulator.getScreen().getActiveTranscriptRows();
+        if (rowsInHistory <= 0) return false;
+
+        if (previous) {
+            Integer promptRow = mEmulator.getScreen().findPromptRow(mTopRow, true);
+            if (promptRow == null) return false;
+            int clamped = Math.max(-rowsInHistory, Math.min(0, promptRow));
+            if (clamped == mTopRow) return false;
+            setTopRow(clamped);
+            if (!awakenScrollBars()) invalidate();
+            return true;
+        } else {
+            if (mTopRow >= 0) return false;
+            Integer promptRow = mEmulator.getScreen().findPromptRow(mTopRow, false);
+            int target = (promptRow == null || promptRow > 0) ? 0 : Math.max(-rowsInHistory, promptRow);
+            setTopRow(target);
+            if (!awakenScrollBars()) invalidate();
+            return true;
+        }
     }
 
     /**
