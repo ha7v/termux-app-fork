@@ -1,6 +1,7 @@
 package com.termux.app.terminal;
 
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -33,6 +34,8 @@ import com.termux.shared.models.ReportInfo;
 import com.termux.app.models.UserAction;
 import com.termux.app.terminal.io.KeyboardShortcut;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
+import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
+import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants;
 import com.termux.shared.data.DataUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.markdown.MarkdownUtils;
@@ -68,6 +71,9 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     private boolean mShowSoftKeyboardWithDelayOnce;
 
     private boolean mTerminalCursorBlinkerStateAlreadySet;
+
+    private static final int KEYBOARD_MODE_UNSET = -1;
+    private int mLastKeyboardMode = KEYBOARD_MODE_UNSET;
 
     private List<KeyboardShortcut> mSessionShortcuts;
 
@@ -123,6 +129,10 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             setTerminalCursorBlinkerState(true);
             mTerminalCursorBlinkerStateAlreadySet = true;
         }
+
+        // Restart the input connection only when the effective keyboard mode changed (e.g. in
+        // settings), so resuming from another app does not reset an in-progress IME composition.
+        restartInputIfKeyboardModeChanged();
     }
 
     /**
@@ -138,6 +148,20 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
      */
     public void onReloadProperties() {
         setSessionShortcuts();
+        restartInputIfKeyboardModeChanged();
+    }
+
+    private void restartInputIfKeyboardModeChanged() {
+        if (shouldRestartInputForKeyboardMode(getKeyboardMode())) {
+            TerminalView terminalView = mActivity.getTerminalView();
+            if (terminalView != null) terminalView.restartInput();
+        }
+    }
+
+    boolean shouldRestartInputForKeyboardMode(int currentKeyboardMode) {
+        boolean changed = mLastKeyboardMode != KEYBOARD_MODE_UNSET && mLastKeyboardMode != currentKeyboardMode;
+        mLastKeyboardMode = currentKeyboardMode;
+        return changed;
     }
 
     /**
@@ -199,7 +223,10 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         }
 
         if (!term.isMouseTrackingActive() && !e.isFromSource(InputDevice.SOURCE_MOUSE)) {
-            if (!KeyboardUtils.areDisableSoftKeyboardFlagsSet(mActivity))
+            if (shouldShowSoftKeyboardOnSingleTap(
+                KeyboardUtils.areDisableSoftKeyboardFlagsSet(mActivity),
+                getKeyboardMode() == KEYBOARD_MODE_IME,
+                isSoftKeyboardDisabledByConfig()))
                 KeyboardUtils.showSoftKeyboard(mActivity, mActivity.getTerminalView());
             else
                 Logger.logVerbose(LOG_TAG, "Not showing soft keyboard onSingleTapUp since its disabled");
@@ -214,6 +241,27 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     @Override
     public boolean shouldEnforceCharBasedInput() {
         return mActivity.getProperties().isEnforcingCharBasedInput();
+    }
+
+    @Override
+    public int getKeyboardMode() {
+        TermuxAppSharedPreferences preferences = mActivity.getPreferences();
+
+        // An explicitly set preference wins, so that the mode shown in the settings is the mode that
+        // is actually used. The `enforce-char-based-input` property is only used as the fallback for
+        // users that have set it and have not touched the preference.
+        boolean enforceCharBasedInput = mActivity.getProperties() != null && shouldEnforceCharBasedInput();
+        String keyboardMode = preferences != null
+            ? preferences.getKeyboardMode(enforceCharBasedInput)
+            : (enforceCharBasedInput
+                ? TermuxPreferenceConstants.TERMUX_APP.VALUE_KEYBOARD_MODE_SECURE
+                : TermuxPreferenceConstants.TERMUX_APP.VALUE_KEYBOARD_MODE_STANDARD);
+
+        if (TermuxPreferenceConstants.TERMUX_APP.VALUE_KEYBOARD_MODE_IME.equals(keyboardMode))
+            return KEYBOARD_MODE_IME;
+        if (TermuxPreferenceConstants.TERMUX_APP.VALUE_KEYBOARD_MODE_SECURE.equals(keyboardMode))
+            return KEYBOARD_MODE_SECURE;
+        return KEYBOARD_MODE_STANDARD;
     }
 
     @Override
@@ -530,13 +578,20 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
      * drawer or extra keys, or with ctrl+alt+k hardware keyboard shortcut.
      */
     public void onToggleSoftKeyboardRequest() {
+        final boolean imeKeyboardMode = getKeyboardMode() == KEYBOARD_MODE_IME;
         // If soft keyboard toggle behaviour is enable/disabled
         if (mActivity.getProperties().shouldEnableDisableSoftKeyboardOnToggle()) {
-            // If soft keyboard is visible
-            if (!KeyboardUtils.areDisableSoftKeyboardFlagsSet(mActivity)) {
+            boolean isCurrentlyDisabled = imeKeyboardMode
+                ? isSoftKeyboardDisabledByConfig()
+                : KeyboardUtils.areDisableSoftKeyboardFlagsSet(mActivity);
+            if (!isCurrentlyDisabled) {
                 Logger.logVerbose(LOG_TAG, "Disabling soft keyboard on toggle");
                 mActivity.getPreferences().setSoftKeyboardEnabled(false);
-                KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
+                if (imeKeyboardMode) {
+                    KeyboardUtils.hideSoftKeyboard(mActivity, mActivity.getTerminalView());
+                } else {
+                    KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
+                }
             } else {
                 // Show with a delay, otherwise pressing keyboard toggle won't show the keyboard after
                 // switching back from another app if keyboard was previously disabled by user.
@@ -545,12 +600,13 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 Logger.logVerbose(LOG_TAG, "Enabling soft keyboard on toggle");
                 mActivity.getPreferences().setSoftKeyboardEnabled(true);
                 KeyboardUtils.clearDisableSoftKeyboardFlags(mActivity);
-                if(mShowSoftKeyboardWithDelayOnce) {
+                if (mShowSoftKeyboardWithDelayOnce) {
                     mShowSoftKeyboardWithDelayOnce = false;
                     mActivity.getTerminalView().postDelayed(getShowSoftKeyboardRunnable(), 500);
                     mActivity.getTerminalView().requestFocus();
-                } else
+                } else {
                     KeyboardUtils.showSoftKeyboard(mActivity, mActivity.getTerminalView());
+                }
             }
         }
         // If soft keyboard toggle behaviour is show/hide
@@ -558,13 +614,30 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             // If soft keyboard is disabled by user for Termux
             if (!mActivity.getPreferences().isSoftKeyboardEnabled()) {
                 Logger.logVerbose(LOG_TAG, "Maintaining disabled soft keyboard on toggle");
-                KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
+                if (imeKeyboardMode) {
+                    KeyboardUtils.hideSoftKeyboard(mActivity, mActivity.getTerminalView());
+                } else {
+                    KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
+                }
             } else {
                 Logger.logVerbose(LOG_TAG, "Showing/Hiding soft keyboard on toggle");
                 KeyboardUtils.clearDisableSoftKeyboardFlags(mActivity);
                 KeyboardUtils.toggleSoftKeyboard(mActivity);
             }
         }
+    }
+
+    private boolean isSoftKeyboardDisabledByConfig() {
+        TermuxAppSharedPreferences preferences = mActivity.getPreferences();
+        return preferences != null && KeyboardUtils.shouldSoftKeyboardBeDisabled(mActivity,
+            preferences.isSoftKeyboardEnabled(),
+            preferences.isSoftKeyboardEnabledOnlyIfNoHardware());
+    }
+
+    static boolean shouldShowSoftKeyboardOnSingleTap(boolean disableFlagsSet,
+                                                     boolean imeKeyboardMode,
+                                                     boolean softKeyboardDisabledByConfig) {
+        return !disableFlagsSet && !(imeKeyboardMode && softKeyboardDisabledByConfig);
     }
 
     public void setSoftKeyboardState(boolean isStartup, boolean isReloadTermuxProperties) {
@@ -577,10 +650,16 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         // theme. For android 8.+, the "defaultFocusHighlightEnabled" attribute is also set to false
         // in TerminalView layout to fix the issue.
 
+        final boolean textInputViewSelected = mActivity.isTerminalToolbarTextInputViewSelected();
+        final boolean imeKeyboardMode = getKeyboardMode() == KEYBOARD_MODE_IME;
+        final boolean softKeyboardDisabledByConfig = isSoftKeyboardDisabledByConfig();
+
+        // The terminal view must not be made non IME focusable if the toolbar text input view is
+        // selected or if the keyboard mode is `ime`, since the IME must be able to attach to the
+        // terminal view for text to be committed to it.
+
         // If soft keyboard is disabled by user for Termux (check function docs for Termux behaviour info)
-        if (KeyboardUtils.shouldSoftKeyboardBeDisabled(mActivity,
-            mActivity.getPreferences().isSoftKeyboardEnabled(),
-            mActivity.getPreferences().isSoftKeyboardEnabledOnlyIfNoHardware())) {
+        if (!textInputViewSelected && !imeKeyboardMode && softKeyboardDisabledByConfig) {
             Logger.logVerbose(LOG_TAG, "Maintaining disabled soft keyboard");
             KeyboardUtils.disableSoftKeyboard(mActivity, mActivity.getTerminalView());
             mActivity.getTerminalView().requestFocus();
@@ -597,14 +676,23 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             // Clear any previous flags to disable soft keyboard in case setting updated
             KeyboardUtils.clearDisableSoftKeyboardFlags(mActivity);
 
+            // The flags that disable the soft keyboard cannot be set in `ime` keyboard mode, since
+            // that would also make the terminal view non IME focusable. Hide the soft keyboard
+            // instead if the user does not want it shown.
+            if (!textInputViewSelected && imeKeyboardMode && softKeyboardDisabledByConfig) {
+                Logger.logVerbose(LOG_TAG, "Hiding soft keyboard for ime keyboard mode");
+                KeyboardUtils.hideSoftKeyboard(mActivity, mActivity.getTerminalView());
+                mActivity.getTerminalView().requestFocus();
+                noShowKeyboard = true;
+            }
             // If soft keyboard is to be hidden on startup
-            if (isStartup && mActivity.getProperties().shouldSoftKeyboardBeHiddenOnStartup()) {
+            else if (isStartup && mActivity.getProperties().shouldSoftKeyboardBeHiddenOnStartup()) {
                 Logger.logVerbose(LOG_TAG, "Hiding soft keyboard on startup");
                 // Required to keep keyboard hidden when Termux app is switched back from another app
                 KeyboardUtils.setSoftKeyboardAlwaysHiddenFlags(mActivity);
 
                 KeyboardUtils.hideSoftKeyboard(mActivity, mActivity.getTerminalView());
-                mActivity.getTerminalView().requestFocus();
+                if (!textInputViewSelected) mActivity.getTerminalView().requestFocus();
                 noShowKeyboard = true;
                 // Required to keep keyboard hidden on app startup
                 mShowSoftKeyboardIgnoreOnce = true;
@@ -620,7 +708,19 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 final EditText textInputView =  mActivity.findViewById(R.id.terminal_toolbar_text_input);
                 if (textInputView != null) textInputViewHasFocus = textInputView.hasFocus();
 
-                if (hasFocus || textInputViewHasFocus) {
+                // Do not request the soft keyboard while it is disabled for the window, otherwise an
+                // empty IME window may be created and left behind as a blurred overlay. This is the
+                // same check that `onSingleTapUp()` uses before showing the soft keyboard. Also keep
+                // the soft keyboard hidden when the terminal view regains focus in `ime` mode while
+                // soft keyboard is disabled.
+                final boolean shouldShow = shouldShowSoftKeyboardOnFocusChange(
+                    hasFocus,
+                    textInputViewHasFocus,
+                    KeyboardUtils.areDisableSoftKeyboardFlagsSet(mActivity),
+                    getKeyboardMode() == KEYBOARD_MODE_IME,
+                    isSoftKeyboardDisabledByConfig());
+
+                if (shouldShow) {
                     if (mShowSoftKeyboardIgnoreOnce) {
                         mShowSoftKeyboardIgnoreOnce = false; return;
                     }
@@ -629,7 +729,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                     Logger.logVerbose(LOG_TAG, "Hiding soft keyboard on focus change");
                 }
 
-                KeyboardUtils.setSoftKeyboardVisibility(getShowSoftKeyboardRunnable(), mActivity, mActivity.getTerminalView(), hasFocus || textInputViewHasFocus);
+                KeyboardUtils.setSoftKeyboardVisibility(getShowSoftKeyboardRunnable(), mActivity, mActivity.getTerminalView(), shouldShow);
             }
         });
 
@@ -645,6 +745,48 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             mActivity.getTerminalView().requestFocus();
             mActivity.getTerminalView().postDelayed(getShowSoftKeyboardRunnable(), 300);
         }
+    }
+
+    static boolean shouldShowSoftKeyboardOnFocusChange(boolean terminalViewHasFocus,
+                                                       boolean textInputViewHasFocus,
+                                                       boolean disableFlagsSet,
+                                                       boolean imeKeyboardMode,
+                                                       boolean softKeyboardDisabledByConfig) {
+        if (textInputViewHasFocus) {
+            return !disableFlagsSet;
+        }
+        return terminalViewHasFocus && !disableFlagsSet && !(imeKeyboardMode && softKeyboardDisabledByConfig);
+    }
+
+    /**
+     * Called when the terminal toolbar switches back from the text input page to the extra keys
+     * page. Re-applies the soft keyboard disabled state before returning focus to the terminal
+     * view, since selecting the text input page clears {@code FLAG_ALT_FOCUSABLE_IM}.
+     */
+    public void onTerminalViewSelected() {
+        TerminalView terminalView = mActivity.getTerminalView();
+        if (terminalView == null) return;
+
+        restoreSoftKeyboardStateForTerminalView(mActivity, terminalView, getShowSoftKeyboardRunnable(),
+            getKeyboardMode(), isSoftKeyboardDisabledByConfig());
+    }
+
+    static void restoreSoftKeyboardStateForTerminalView(Activity activity, View terminalView,
+                                                        Runnable showSoftKeyboardRunnable,
+                                                        int keyboardMode, boolean shouldDisable) {
+        if (shouldDisable) {
+            if (showSoftKeyboardRunnable != null) {
+                terminalView.removeCallbacks(showSoftKeyboardRunnable);
+            }
+            if (keyboardMode == KEYBOARD_MODE_IME) {
+                Logger.logVerbose(LOG_TAG, "Hiding soft keyboard on returning to terminal view for ime keyboard mode");
+                KeyboardUtils.hideSoftKeyboard(activity, terminalView);
+            } else {
+                Logger.logVerbose(LOG_TAG, "Restoring disabled soft keyboard on returning to terminal view");
+                KeyboardUtils.disableSoftKeyboard(activity, terminalView);
+            }
+        }
+        terminalView.requestFocus();
     }
 
     private Runnable getShowSoftKeyboardRunnable() {

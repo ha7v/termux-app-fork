@@ -4,12 +4,14 @@ import android.content.Context;
 import android.os.Bundle;
 
 import androidx.annotation.Keep;
+import androidx.annotation.Nullable;
 import androidx.preference.PreferenceDataStore;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceManager;
 
 import com.termux.R;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
+import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 
 @Keep
 public class TerminalIOPreferencesFragment extends PreferenceFragmentCompat {
@@ -29,14 +31,13 @@ public class TerminalIOPreferencesFragment extends PreferenceFragmentCompat {
 
 class TerminalIOPreferencesDataStore extends PreferenceDataStore {
 
-    private final Context mContext;
     private final TermuxAppSharedPreferences mPreferences;
 
     private static TerminalIOPreferencesDataStore mInstance;
 
     private TerminalIOPreferencesDataStore(Context context) {
-        mContext = context;
-        mPreferences = TermuxAppSharedPreferences.build(context, true);
+        Context appContext = context.getApplicationContext();
+        mPreferences = TermuxAppSharedPreferences.build(appContext != null ? appContext : context, true);
     }
 
     public static synchronized TerminalIOPreferencesDataStore getInstance(Context context) {
@@ -67,7 +68,7 @@ class TerminalIOPreferencesDataStore extends PreferenceDataStore {
 
     @Override
     public boolean getBoolean(String key, boolean defValue) {
-        if (mPreferences == null) return false;
+        if (mPreferences == null || key == null) return false;
 
         switch (key) {
             case "soft_keyboard_enabled":
@@ -76,6 +77,37 @@ class TerminalIOPreferencesDataStore extends PreferenceDataStore {
                 return mPreferences.isSoftKeyboardEnabledOnlyIfNoHardware();
             default:
                 return false;
+        }
+    }
+
+    @Override
+    public void putString(String key, @Nullable String value) {
+        if (mPreferences == null) return;
+        if (key == null) return;
+
+        switch (key) {
+            case "keyboard_mode":
+                if (value != null) {
+                    mPreferences.setKeyboardMode(value);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    @Nullable
+    @Override
+    public String getString(String key, @Nullable String defValue) {
+        if (mPreferences == null || key == null) return defValue;
+
+        switch (key) {
+            case "keyboard_mode": {
+                TermuxAppSharedProperties properties = TermuxAppSharedProperties.getProperties();
+                return mPreferences.getKeyboardMode(properties != null && properties.isEnforcingCharBasedInput());
+            }
+            default:
+                return defValue;
         }
     }
 
