@@ -12,4 +12,23 @@
         <item>ime</item>
         <item>secure</item>
     </string-array>
+
+    <!-- The width in dp of the left and right screen edges excluded from system back gestures. -->
+    <string-array name="drawer_gesture_exclusion_width_entries">
+        <item>Off</item>
+        <item>10 dp</item>
+        <item>20 dp</item>
+        <item>30 dp</item>
+        <item>40 dp</item>
+        <item>50 dp</item>
+    </string-array>
+
+    <string-array name="drawer_gesture_exclusion_width_entry_values">
+        <item>0</item>
+        <item>10</item>
+        <item>20</item>
+        <item>30</item>
+        <item>40</item>
+        <item>50</item>
+    </string-array>
 </resources>

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Bundle;
 
 import androidx.annotation.Keep;
+import androidx.annotation.Nullable;
 import androidx.preference.PreferenceDataStore;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceManager;
@@ -29,14 +30,13 @@ public class TerminalViewPreferencesFragment extends PreferenceFragmentCompat {
 
 class TerminalViewPreferencesDataStore extends PreferenceDataStore {
 
-    private final Context mContext;
     private final TermuxAppSharedPreferences mPreferences;
 
     private static TerminalViewPreferencesDataStore mInstance;
 
     private TerminalViewPreferencesDataStore(Context context) {
-        mContext = context;
-        mPreferences = TermuxAppSharedPreferences.build(context, true);
+        Context appContext = context.getApplicationContext();
+        mPreferences = TermuxAppSharedPreferences.build(appContext != null ? appContext : context, true);
     }
 
     public static synchronized TerminalViewPreferencesDataStore getInstance(Context context) {
@@ -55,7 +55,7 @@ class TerminalViewPreferencesDataStore extends PreferenceDataStore {
 
         switch (key) {
             case "terminal_margin_adjustment":
-                    mPreferences.setTerminalMarginAdjustment(value);
+                mPreferences.setTerminalMarginAdjustment(value);
                 break;
             default:
                 break;
@@ -64,13 +64,45 @@ class TerminalViewPreferencesDataStore extends PreferenceDataStore {
 
     @Override
     public boolean getBoolean(String key, boolean defValue) {
-        if (mPreferences == null) return false;
+        if (mPreferences == null || key == null) return false;
 
         switch (key) {
             case "terminal_margin_adjustment":
                 return mPreferences.isTerminalMarginAdjustmentEnabled();
             default:
                 return false;
+        }
+    }
+
+    @Override
+    public void putString(String key, @Nullable String value) {
+        if (mPreferences == null) return;
+        if (key == null) return;
+
+        switch (key) {
+            case "drawer_gesture_exclusion_width":
+                if (value != null) {
+                    try {
+                        mPreferences.setDrawerGestureExclusionWidth(Integer.parseInt(value));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    @Nullable
+    @Override
+    public String getString(String key, @Nullable String defValue) {
+        if (mPreferences == null || key == null) return defValue;
+
+        switch (key) {
+            case "drawer_gesture_exclusion_width":
+                return Integer.toString(mPreferences.getDrawerGestureExclusionWidth());
+            default:
+                return defValue;
         }
     }
 

@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
+import android.content.res.ColorStateList;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -20,6 +22,7 @@ import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ListView;
@@ -62,10 +65,13 @@ import com.termux.view.TerminalViewClient;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
+import androidx.core.view.ViewCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.viewpager.widget.ViewPager;
 
 import java.util.Arrays;
+import java.util.Collections;
 
 /**
  * A terminal emulator activity.
@@ -155,6 +161,18 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private boolean mIsVisible;
 
     /**
+     * Whether {@link #mTermuxActivityBroadcastReceiver} is currently registered.
+     */
+    private boolean mIsBroadcastReceiverRegistered = false;
+
+    /**
+     * Pending {@link TERMUX_ACTIVITY#ACTION_RELOAD_STYLE} received while the activity was stopped,
+     * applied once the activity returns to the foreground in {@link #onStart()}.
+     */
+    private boolean mPendingReloadStyle = false;
+    private boolean mPendingReloadStyleRecreate = false;
+
+    /**
      * If onResume() was called after onCreate().
      */
     private boolean mIsOnResumeAfterOnCreate = false;
@@ -181,6 +199,15 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
      */
     private int mTerminalToolbarTextColor;
 
+    private boolean mHasDrawerColors;
+    private int mLastDrawerBackgroundColor;
+    private int mLastDrawerTextColor;
+
+    private boolean mHasEdgeGestureExclusion;
+    private int mLastEdgeExclusionRootWidth;
+    @Nullable
+    private int[] mLastEdgeExclusionBounds;
+
 
     private static final int CONTEXT_MENU_SELECT_URL_ID = 0;
     private static final int CONTEXT_MENU_SHARE_TRANSCRIPT_ID = 1;
@@ -199,6 +226,13 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private static final String ARG_ACTIVITY_RECREATED = "activity_recreated";
 
     private static final String LOG_TAG = "TermuxActivity";
+
+    /**
+     * The maximum total height of the system gesture exclusion rects that the system honours, in dp.
+     * Rects that are taller than this are ignored as a whole, see
+     * https://developer.android.com/develop/ui/views/touch-and-input/gestures/gesturenav
+     */
+    private static final int SYSTEM_GESTURE_EXCLUSION_MAX_HEIGHT_DP = 200;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -236,6 +270,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mTermuxActivityRootView.setActivity(this);
         mTermuxActivityBottomSpaceView = findViewById(R.id.activity_termux_bottom_space_view);
         mTermuxActivityRootView.setOnApplyWindowInsetsListener(new TermuxActivityRootView.WindowInsetsListener());
+
+        setEdgeGestureExclusion();
 
         View content = findViewById(android.R.id.content);
         content.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -280,6 +316,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             return;
         }
 
+        // Register for the full activity lifetime so broadcasts like termux-reload-settings sent
+        // while Termux is in the background are queued and applied on return to foreground.
+        registerTermuxActivityBroadcastReceiver();
+
         // Send the {@link TermuxConstants#BROADCAST_TERMUX_OPENED} broadcast to notify apps that Termux
         // app has been opened.
         TermuxUtils.sendTermuxOpenedBroadcast(this);
@@ -304,7 +344,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mPreferences.isTerminalMarginAdjustmentEnabled())
             addTermuxActivityRootViewGlobalLayoutListener();
 
-        registerTermuxActivityBroadcastReceiver();
+        if (mPendingReloadStyle) {
+            boolean recreate = mPendingReloadStyleRecreate;
+            mPendingReloadStyle = false;
+            mPendingReloadStyleRecreate = false;
+            reloadActivityStyling(recreate);
+        }
     }
 
     @Override
@@ -320,6 +365,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mTermuxTerminalViewClient != null)
             mTermuxTerminalViewClient.onResume();
+
+        // The edge gesture exclusion width may have been changed in the settings.
+        updateEdgeGestureExclusion();
 
         // Check if a crash happened on last run of the app or if a plugin crashed and show a
         // notification with the crash details if it did
@@ -346,7 +394,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         removeTermuxActivityRootViewGlobalLayoutListener();
 
-        unregisterTermuxActivityBroadcastReceiver();
         getDrawer().closeDrawers();
     }
 
@@ -356,11 +403,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         Logger.logDebug(LOG_TAG, "onDestroy");
 
+        unregisterTermuxActivityBroadcastReceiver();
+
         if (mIsInvalidState) return;
 
         if (mTermuxService != null) {
-            // Do not leave service and session clients with references to activity.
-            mTermuxService.unsetTermuxTerminalSessionClient();
+            // Do not leave service and session clients with references to activity, without
+            // clobbering a newer TermuxActivity that connected before our deferred onDestroy().
+            mTermuxService.unsetTermuxTerminalSessionClient(mTermuxTerminalSessionActivityClient);
             mTermuxService = null;
         }
 
@@ -539,7 +589,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         ViewGroup.LayoutParams layoutParams = terminalToolbarViewPager.getLayoutParams();
         layoutParams.height = Math.round(mTerminalToolbarDefaultHeight *
-            (mTermuxTerminalExtraKeys.getExtraKeysInfo() == null ? 0 : mTermuxTerminalExtraKeys.getExtraKeysInfo().getMatrix().length) *
+            (mTermuxTerminalExtraKeys == null || mTermuxTerminalExtraKeys.getExtraKeysInfo() == null ? 0 : mTermuxTerminalExtraKeys.getExtraKeysInfo().getMatrix().length) *
             mProperties.getTerminalToolbarHeightScaleFactor());
         terminalToolbarViewPager.setLayoutParams(layoutParams);
     }
@@ -555,6 +605,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             // Focus the text input view if just revealed.
             findViewById(R.id.terminal_toolbar_text_input).requestFocus();
         }
+        updateEdgeGestureExclusion();
     }
 
     private void saveTerminalToolbarTextInput(Bundle savedInstanceState) {
@@ -843,6 +894,86 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         return (DrawerLayout) findViewById(R.id.drawer_layout);
     }
 
+    /**
+     * Exclude the bottom 200dp band on both the left and right edges of the full-width root view
+     * from system edge-back gestures. Since Android 10 caps gesture exclusion to 200dp vertically
+     * per side, anchoring the rects to the visible content bottom on {@link #mTermuxActivityRootView}
+     * avoids the horizontal margin gap around {@link DrawerLayout} and keeps the entire extra-keys
+     * toolbar (plus the lower drawer drag zone) protected whether or not the soft keyboard is open.
+     */
+    private void setEdgeGestureExclusion() {
+        if (mTermuxActivityRootView == null) return;
+
+        // Recompute whenever the root view bounds or insets padding change (initial layout,
+        // rotation, soft keyboard resize/padding, or margin changes).
+        mTermuxActivityRootView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+            updateEdgeGestureExclusion());
+        updateEdgeGestureExclusion();
+    }
+
+    /**
+     * Computes left/right edge exclusion bounds {@code [leftEndX, rightStartX, topY, bottomY]} in
+     * root-view coordinates, or {@code null} when exclusion should be cleared.
+     */
+    @Nullable
+    static int[] computeEdgeGestureExclusionBounds(int rootWidth, int rootHeight,
+                                                   int paddingTop, int paddingBottom,
+                                                   int exclusionWidthPx, int exclusionMaxHeightPx) {
+        if (rootWidth <= 0 || rootHeight <= 0 || exclusionWidthPx <= 0 || exclusionMaxHeightPx <= 0) {
+            return null;
+        }
+        int clampedWidth = Math.min(rootWidth / 2, exclusionWidthPx);
+        if (clampedWidth <= 0) {
+            return null;
+        }
+        int contentBottom = Math.max(0, Math.min(rootHeight, rootHeight - Math.max(0, paddingBottom)));
+        int contentTop = Math.max(0, Math.min(contentBottom, paddingTop));
+        int exclusionTop = Math.max(contentTop, contentBottom - exclusionMaxHeightPx);
+        if (contentBottom <= exclusionTop) {
+            return null;
+        }
+        return new int[]{clampedWidth, rootWidth - clampedWidth, exclusionTop, contentBottom};
+    }
+
+    /**
+     * Exclude the configured width of the bottom 200dp along both screen edges from system back
+     * gestures. Also called on resume and reload so preference or layout changes apply immediately.
+     */
+    private void updateEdgeGestureExclusion() {
+        if (mPreferences == null || mTermuxActivityRootView == null) return;
+
+        final float density = getResources().getDisplayMetrics().density;
+        final int exclusionWidthPx = (int) (mPreferences.getDrawerGestureExclusionWidth() * density);
+        final int exclusionMaxHeightPx = (int) (SYSTEM_GESTURE_EXCLUSION_MAX_HEIGHT_DP * density);
+        final int rootWidth = mTermuxActivityRootView.getWidth();
+
+        int[] bounds = computeEdgeGestureExclusionBounds(
+            rootWidth,
+            mTermuxActivityRootView.getHeight(),
+            mTermuxActivityRootView.getPaddingTop(),
+            mTermuxActivityRootView.getPaddingBottom(),
+            exclusionWidthPx,
+            exclusionMaxHeightPx);
+
+        if (mHasEdgeGestureExclusion
+            && mLastEdgeExclusionRootWidth == rootWidth
+            && Arrays.equals(mLastEdgeExclusionBounds, bounds)) {
+            return;
+        }
+        mHasEdgeGestureExclusion = true;
+        mLastEdgeExclusionRootWidth = rootWidth;
+        mLastEdgeExclusionBounds = bounds;
+
+        if (bounds == null) {
+            ViewCompat.setSystemGestureExclusionRects(mTermuxActivityRootView, Collections.emptyList());
+            return;
+        }
+
+        ViewCompat.setSystemGestureExclusionRects(mTermuxActivityRootView, Arrays.asList(
+            new Rect(0, bounds[2], bounds[0], bounds[3]),
+            new Rect(bounds[1], bounds[2], rootWidth, bounds[3])));
+    }
+
 
     public ViewPager getTerminalToolbarViewPager() {
         return (ViewPager) findViewById(R.id.terminal_toolbar_view_pager);
@@ -873,6 +1004,38 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         EditText textInput = findViewById(R.id.terminal_toolbar_text_input);
         if (textInput != null)
             textInput.setTextColor(textColor);
+    }
+
+    /**
+     * Use the terminal background and foreground colors for the session drawer, so that it matches
+     * the terminal color scheme instead of the app day/night theme. The rows of the session list are
+     * transparent, so that the terminal background color shows through everywhere in the drawer.
+     */
+    public void updateTerminalDrawerColors(int backgroundColor, int textColor) {
+        if (mHasDrawerColors && mLastDrawerBackgroundColor == backgroundColor && mLastDrawerTextColor == textColor) {
+            return;
+        }
+        mHasDrawerColors = true;
+        mLastDrawerBackgroundColor = backgroundColor;
+        mLastDrawerTextColor = textColor;
+
+        View drawer = findViewById(R.id.left_drawer);
+        if (drawer != null) drawer.setBackgroundColor(backgroundColor);
+
+        ImageButton settingsButton = findViewById(R.id.settings_button);
+        if (settingsButton != null)
+            settingsButton.setImageTintList(ColorStateList.valueOf(textColor));
+
+        Button toggleKeyboardButton = findViewById(R.id.toggle_keyboard_button);
+        if (toggleKeyboardButton != null)
+            toggleKeyboardButton.setTextColor(textColor);
+
+        Button newSessionButton = findViewById(R.id.new_session_button);
+        if (newSessionButton != null)
+            newSessionButton.setTextColor(textColor);
+
+        if (mTermuxSessionListViewController != null)
+            mTermuxSessionListViewController.setTextColor(textColor);
     }
 
     public boolean isTerminalViewSelected() {
@@ -940,21 +1103,28 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     public static void updateTermuxActivityStyling(Context context, boolean recreateActivity) {
         // Make sure that terminal styling is always applied.
         Intent stylingIntent = new Intent(TERMUX_ACTIVITY.ACTION_RELOAD_STYLE);
+        stylingIntent.setPackage(context.getPackageName());
         stylingIntent.putExtra(TERMUX_ACTIVITY.EXTRA_RECREATE_ACTIVITY, recreateActivity);
         context.sendBroadcast(stylingIntent);
     }
 
     private void registerTermuxActivityBroadcastReceiver() {
+        if (mIsBroadcastReceiverRegistered) return;
+
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(TERMUX_ACTIVITY.ACTION_NOTIFY_APP_CRASH);
         intentFilter.addAction(TERMUX_ACTIVITY.ACTION_RELOAD_STYLE);
         intentFilter.addAction(TERMUX_ACTIVITY.ACTION_REQUEST_PERMISSIONS);
 
-        registerReceiver(mTermuxActivityBroadcastReceiver, intentFilter);
+        ContextCompat.registerReceiver(this, mTermuxActivityBroadcastReceiver, intentFilter, ContextCompat.RECEIVER_EXPORTED);
+        mIsBroadcastReceiverRegistered = true;
     }
 
     private void unregisterTermuxActivityBroadcastReceiver() {
+        if (!mIsBroadcastReceiverRegistered) return;
+
         unregisterReceiver(mTermuxActivityBroadcastReceiver);
+        mIsBroadcastReceiverRegistered = false;
     }
 
     private void fixTermuxActivityBroadcastReceiverIntent(Intent intent) {
@@ -972,17 +1142,27 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
 
-            if (mIsVisible) {
-                fixTermuxActivityBroadcastReceiverIntent(intent);
+            fixTermuxActivityBroadcastReceiverIntent(intent);
+            String action = intent.getAction();
+            if (action == null) return;
 
-                switch (intent.getAction()) {
+            if (TERMUX_ACTIVITY.ACTION_RELOAD_STYLE.equals(action)) {
+                boolean recreate = intent.getBooleanExtra(TERMUX_ACTIVITY.EXTRA_RECREATE_ACTIVITY, true);
+                Logger.logDebug(LOG_TAG, "Received intent to reload styling (visible=" + mIsVisible + ", recreate=" + recreate + ")");
+                if (mIsVisible) {
+                    reloadActivityStyling(recreate);
+                } else {
+                    mPendingReloadStyle = true;
+                    mPendingReloadStyleRecreate |= recreate;
+                }
+                return;
+            }
+
+            if (mIsVisible) {
+                switch (action) {
                     case TERMUX_ACTIVITY.ACTION_NOTIFY_APP_CRASH:
                         Logger.logDebug(LOG_TAG, "Received intent to notify app crash");
                         TermuxCrashUtils.notifyAppCrashFromCrashLogFile(context, LOG_TAG);
-                        return;
-                    case TERMUX_ACTIVITY.ACTION_RELOAD_STYLE:
-                        Logger.logDebug(LOG_TAG, "Received intent to reload styling");
-                        reloadActivityStyling(intent.getBooleanExtra(TERMUX_ACTIVITY.EXTRA_RECREATE_ACTIVITY, true));
                         return;
                     case TERMUX_ACTIVITY.ACTION_REQUEST_PERMISSIONS:
                         Logger.logDebug(LOG_TAG, "Received intent to request storage permissions");
@@ -998,17 +1178,25 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mProperties != null) {
             reloadProperties();
 
-            if (mExtraKeysView != null) {
-                mExtraKeysView.setButtonTextAllCaps(mProperties.shouldExtraKeysTextBeAllCaps());
-                mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(), mTerminalToolbarDefaultHeight);
-            }
-
             // Update NightMode.APP_NIGHT_MODE
             TermuxThemeUtils.setAppNightMode(mProperties.getNightMode());
         }
 
         setMargins();
         setTerminalToolbarHeight();
+
+        if (mExtraKeysView != null && mTermuxTerminalExtraKeys != null) {
+            if (mProperties != null) {
+                mExtraKeysView.setButtonTextAllCaps(mProperties.shouldExtraKeysTextBeAllCaps());
+            }
+            if (mTerminalToolbarTextColor != 0) {
+                mExtraKeysView.setButtonTextColor(mTerminalToolbarTextColor);
+            }
+            mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(), mTerminalToolbarDefaultHeight);
+            mExtraKeysView.requestLayout();
+        }
+
+        updateEdgeGestureExclusion();
 
         FileReceiverActivity.updateFileReceiverActivityComponentsState(this);
 

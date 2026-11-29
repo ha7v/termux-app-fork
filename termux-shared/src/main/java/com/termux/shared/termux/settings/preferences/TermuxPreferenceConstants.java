@@ -126,6 +126,12 @@ public final class TermuxPreferenceConstants {
         public static final String VALUE_KEYBOARD_MODE_SECURE = "secure";
         public static final String DEFAULT_VALUE_KEY_KEYBOARD_MODE = VALUE_KEYBOARD_MODE_STANDARD;
 
+        /**
+         * Defines the key for the width in dp of the left and right screen edges (bottom 200dp)
+         * excluded from system back gestures. A value of 0 disables it.
+         */
+        public static final String KEY_DRAWER_GESTURE_EXCLUSION_WIDTH = "drawer_gesture_exclusion_width";
+        public static final int DEFAULT_VALUE_KEY_DRAWER_GESTURE_EXCLUSION_WIDTH = 30;
 
         /**
          * Defines the key for whether to always keep screen on.

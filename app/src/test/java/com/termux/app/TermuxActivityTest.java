@@ -29,4 +29,24 @@ public class TermuxActivityTest {
             "https://example.com/#bar", "https://example.com/foo#bar");
     }
 
+    @Test
+    public void testComputeEdgeGestureExclusionBounds() {
+        // Standard portrait window (1080x2400) with 90px exclusion width, 600px max height, 72px status bar, 800px IME padding.
+        int[] bounds = TermuxActivity.computeEdgeGestureExclusionBounds(1080, 2400, 72, 800, 90, 600);
+        Assert.assertArrayEquals(new int[]{90, 990, 1000, 1600}, bounds);
+
+        // Short visible content clamps exclusion top to paddingTop.
+        int[] clampedTop = TermuxActivity.computeEdgeGestureExclusionBounds(1080, 1000, 100, 600, 90, 600);
+        Assert.assertArrayEquals(new int[]{90, 990, 100, 400}, clampedTop);
+
+        // Exclusion width wider than half the screen clamps cleanly to rootWidth / 2.
+        int[] clampedWidth = TermuxActivity.computeEdgeGestureExclusionBounds(200, 1000, 0, 0, 150, 400);
+        Assert.assertArrayEquals(new int[]{100, 100, 600, 1000}, clampedWidth);
+
+        // Disabled (0px) or empty bounds return null so exclusion rects are cleared.
+        Assert.assertNull(TermuxActivity.computeEdgeGestureExclusionBounds(1080, 2400, 0, 0, 0, 600));
+        Assert.assertNull(TermuxActivity.computeEdgeGestureExclusionBounds(0, 2400, 0, 0, 90, 600));
+        Assert.assertNull(TermuxActivity.computeEdgeGestureExclusionBounds(1080, 400, 400, 0, 90, 600));
+    }
+
 }
