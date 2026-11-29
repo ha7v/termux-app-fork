@@ -277,6 +277,8 @@ public abstract class TermuxSharedProperties {
             /* float */
             case TermuxPropertyConstants.KEY_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR:
                 return (float) getTerminalToolbarHeightScaleFactorInternalPropertyValueFromValue(value);
+            case TermuxPropertyConstants.KEY_EXTRA_KEYS_CORNER_SPREAD:
+                return (float) getExtraKeysCornerSpreadInternalPropertyValueFromValue(value);
 
             /* Integer (may be null) */
             case TermuxPropertyConstants.KEY_SHORTCUT_CREATE_SESSION:
@@ -453,6 +455,19 @@ public abstract class TermuxSharedProperties {
             TermuxPropertyConstants.DEFAULT_IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR,
             TermuxPropertyConstants.IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR_MIN,
             TermuxPropertyConstants.IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR_MAX,
+            true, true, LOG_TAG);
+    }
+
+    /**
+     * Returns the float for {@link TermuxPropertyConstants#KEY_EXTRA_KEYS_CORNER_SPREAD} if it is
+     * within {@code [0.0, 1.0]}, otherwise returns the default ({@code 0.75}).
+     */
+    public static float getExtraKeysCornerSpreadInternalPropertyValueFromValue(String value) {
+        return SharedProperties.getDefaultIfNotInRange(TermuxPropertyConstants.KEY_EXTRA_KEYS_CORNER_SPREAD,
+            DataUtils.getFloatFromString(value, TermuxPropertyConstants.DEFAULT_IVALUE_EXTRA_KEYS_CORNER_SPREAD),
+            TermuxPropertyConstants.DEFAULT_IVALUE_EXTRA_KEYS_CORNER_SPREAD,
+            TermuxPropertyConstants.IVALUE_EXTRA_KEYS_CORNER_SPREAD_MIN,
+            TermuxPropertyConstants.IVALUE_EXTRA_KEYS_CORNER_SPREAD_MAX,
             true, true, LOG_TAG);
     }
 
@@ -656,6 +671,10 @@ public abstract class TermuxSharedProperties {
 
     public float getTerminalToolbarHeightScaleFactor() {
         return (float) getInternalPropertyValue(TermuxPropertyConstants.KEY_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR, true);
+    }
+
+    public float getExtraKeysCornerSpread() {
+        return (float) getInternalPropertyValue(TermuxPropertyConstants.KEY_EXTRA_KEYS_CORNER_SPREAD, true);
     }
 
     public boolean isBackKeyTheEscapeKey() {

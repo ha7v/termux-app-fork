@@ -7,6 +7,7 @@ import com.termux.shared.file.FileUtils;
 import com.termux.shared.file.filesystem.FileType;
 import com.termux.shared.settings.properties.SharedProperties;
 import com.termux.shared.termux.TermuxConstants;
+import com.termux.shared.termux.extrakeys.ExtraKeySubLabelLayout;
 import com.termux.shared.logger.Logger;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.view.TerminalView;
@@ -265,6 +266,12 @@ public final class TermuxPropertyConstants {
     public static final float IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR_MAX = 3;
     public static final float DEFAULT_IVALUE_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR = 1;
 
+    /** Defines the key for extra-keys directional corner sub-label spread ({@code 0.0} compact .. {@code 1.0} edge-hugging). */
+    public static final String KEY_EXTRA_KEYS_CORNER_SPREAD = "extra-keys-corner-spread";
+    public static final float IVALUE_EXTRA_KEYS_CORNER_SPREAD_MIN = ExtraKeySubLabelLayout.Spec.MIN_CORNER_SPREAD;
+    public static final float IVALUE_EXTRA_KEYS_CORNER_SPREAD_MAX = ExtraKeySubLabelLayout.Spec.MAX_CORNER_SPREAD;
+    public static final float DEFAULT_IVALUE_EXTRA_KEYS_CORNER_SPREAD = ExtraKeySubLabelLayout.Spec.DEFAULT_CORNER_SPREAD;
+
 
 
 
@@ -416,6 +423,7 @@ public final class TermuxPropertyConstants {
 
         /* float */
         KEY_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR,
+        KEY_EXTRA_KEYS_CORNER_SPREAD,
 
         /* Integer */
         KEY_SHORTCUT_CREATE_SESSION,

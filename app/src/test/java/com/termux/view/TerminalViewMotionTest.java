@@ -1,10 +1,12 @@
 package com.termux.view;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.app.Application;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.SystemClock;
 import android.view.KeyEvent;
@@ -12,6 +14,11 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 
+import com.termux.shared.termux.extrakeys.ExtraKeyButtonView;
+import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
+import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
+import com.termux.shared.termux.extrakeys.ExtraKeysView;
+import com.termux.shared.termux.extrakeys.SpecialButton;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalOutput;
 import com.termux.terminal.TerminalSession;
@@ -129,5 +136,36 @@ public class TerminalViewMotionTest {
         MotionEvent up = MotionEvent.obtain(t0, t0 + 800, MotionEvent.ACTION_UP, 200f, 5f, 0);
         view.onTouchEvent(up);
         up.recycle();
+    }
+
+    @Test
+    public void extraKeysInPlaceColorUpdatePreservesViewsAndSpecialStates() throws Exception {
+        Activity activity = Robolectric.buildActivity(Activity.class).create().start().resume().visible().get();
+        ExtraKeysView extraKeysView = new ExtraKeysView(activity, null);
+        ExtraKeysInfo info = new ExtraKeysInfo(
+            "[[\"ESC\",\"CTRL\",\"KILL_SESSION\"]]",
+            "default",
+            ExtraKeysConstants.CONTROL_CHARS_ALIASES);
+        extraKeysView.setButtonColors(Color.WHITE, Color.CYAN, Color.BLACK, Color.DKGRAY);
+        extraKeysView.reload(info, 40f);
+
+        assertEquals(3, extraKeysView.getChildCount());
+        ExtraKeyButtonView escView = (ExtraKeyButtonView) extraKeysView.getChildAt(0);
+        ExtraKeyButtonView ctrlView = (ExtraKeyButtonView) extraKeysView.getChildAt(1);
+        ExtraKeyButtonView killView = (ExtraKeyButtonView) extraKeysView.getChildAt(2);
+
+        // Latch CTRL active and arm KILL_SESSION in danger red.
+        extraKeysView.readSpecialButton(SpecialButton.CTRL, false); // ensure initialized
+        extraKeysView.setDangerKey("KILL_SESSION");
+        assertEquals(ExtraKeyButtonView.DANGER_TEXT_COLOR, killView.getCurrentTextColor());
+
+        // In-place recolor must NOT rebuild child views and must preserve danger red.
+        extraKeysView.updateButtonTextColorInPlace(Color.YELLOW);
+        assertSame("In-place recolor must reuse existing button views", escView, extraKeysView.getChildAt(0));
+        assertSame(ctrlView, extraKeysView.getChildAt(1));
+        assertSame(killView, extraKeysView.getChildAt(2));
+        assertEquals(Color.YELLOW, extraKeysView.getButtonTextColor());
+        assertEquals(Color.YELLOW, escView.getCurrentTextColor());
+        assertEquals(ExtraKeyButtonView.DANGER_TEXT_COLOR, killView.getCurrentTextColor());
     }
 }

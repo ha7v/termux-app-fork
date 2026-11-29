@@ -410,6 +410,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mIsInvalidState) return;
 
+        if (mTermuxTerminalExtraKeys != null) {
+            mTermuxTerminalExtraKeys.disarmKillSession();
+        }
+
         if (mTermuxService != null) {
             // Do not leave service and session clients with references to activity, without
             // clobbering a newer TermuxActivity that connected before our deferred onDestroy().
@@ -506,6 +510,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mTermuxTerminalViewClient != null)
             mTermuxTerminalViewClient.onReloadProperties();
+
+        if (mTermuxTerminalExtraKeys != null)
+            mTermuxTerminalExtraKeys.onReloadProperties();
     }
 
 
@@ -904,6 +911,20 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mExtraKeysView = extraKeysView;
     }
 
+    /** Apply current toolbar styling properties and reload {@code extraKeysView}. */
+    public void configureAndReloadExtraKeysView(@NonNull ExtraKeysView extraKeysView) {
+        if (mProperties != null) {
+            extraKeysView.setButtonTextAllCaps(mProperties.shouldExtraKeysTextBeAllCaps());
+            extraKeysView.setSubLabelCornerSpread(mProperties.getExtraKeysCornerSpread());
+        }
+        if (mTerminalToolbarTextColor != 0) {
+            extraKeysView.setButtonTextColor(mTerminalToolbarTextColor);
+        }
+        if (mTermuxTerminalExtraKeys != null) {
+            extraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(), mTerminalToolbarDefaultHeight);
+        }
+    }
+
     public DrawerLayout getDrawer() {
         return (DrawerLayout) findViewById(R.id.drawer_layout);
     }
@@ -1010,9 +1031,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mTerminalToolbarTextColor == textColor) return;
         mTerminalToolbarTextColor = textColor;
 
-        if (mExtraKeysView != null && mTermuxTerminalExtraKeys != null) {
-            mExtraKeysView.setButtonTextColor(textColor);
-            mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(), mTerminalToolbarDefaultHeight);
+        if (mExtraKeysView != null) {
+            mExtraKeysView.updateButtonTextColorInPlace(textColor);
         }
 
         EditText textInput = findViewById(R.id.terminal_toolbar_text_input);
@@ -1199,14 +1219,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         setMargins();
         setTerminalToolbarHeight();
 
-        if (mExtraKeysView != null && mTermuxTerminalExtraKeys != null) {
-            if (mProperties != null) {
-                mExtraKeysView.setButtonTextAllCaps(mProperties.shouldExtraKeysTextBeAllCaps());
-            }
-            if (mTerminalToolbarTextColor != 0) {
-                mExtraKeysView.setButtonTextColor(mTerminalToolbarTextColor);
-            }
-            mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(), mTerminalToolbarDefaultHeight);
+        if (mExtraKeysView != null) {
+            configureAndReloadExtraKeysView(mExtraKeysView);
             mExtraKeysView.requestLayout();
         }
 
