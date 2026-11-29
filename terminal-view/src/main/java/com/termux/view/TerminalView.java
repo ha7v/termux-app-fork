@@ -115,6 +115,8 @@ public final class TerminalView extends View {
     /** Whether {@code onUp} already consumed a tap (e.g. Ctrl+Tap on URL or mouse left click). */
     boolean mConsumedTapInOnUp;
 
+    private int mLastHoverCol = -1, mLastHoverRow = -1;
+    private int mLastDragCol = -1, mLastDragRow = -1;
     private final Runnable mHoldStage1Runnable = this::onHoldStage1Timeout;
     private final Runnable mHoldStage2Runnable = this::onHoldStage2Timeout;
     private final Runnable mMouseStage1Runnable = this::onMouseStage1Timeout;
@@ -432,6 +434,10 @@ public final class TerminalView extends View {
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
         stopTextSelectionMode();
+        if (mEmulator != null) {
+            mEmulator.reportFocusChange(false);
+        }
+        resetMouseMotionState();
         mHasLastCursorAnchorInfo = false;
 
         mTermSession = session;
@@ -850,12 +856,36 @@ public final class TerminalView extends View {
                 mMouseScrollStartY = y;
             }
         }
-        mEmulator.sendMouseEvent(button, x, y, pressed);
+        dispatchMouseEventAtCell(button, x, y, pressed);
     }
 
     /** Send a single mouse event at a view-relative pixel position. */
     void sendMouseEventCodeAt(int button, float x, float y, boolean pressed) {
-        mEmulator.sendMouseEvent(button, pixelToCol(x) + 1, pixelToRow(y, false) + 1, pressed);
+        dispatchMouseEventAtCell(button, pixelToCol(x) + 1, pixelToRow(y, false) + 1, pressed);
+    }
+
+    /** Like xterm, only report left button drag motion when the pointer moves to a different cell. */
+    private void dispatchMouseEventAtCell(int button, int column, int row, boolean pressed) {
+        int clampedCol = Math.max(1, Math.min(mEmulator.mColumns, column));
+        int clampedRow = Math.max(1, Math.min(mEmulator.mRows, row));
+        if (button == TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED) {
+            if (clampedCol == mLastDragCol && clampedRow == mLastDragRow) {
+                return;
+            }
+            mLastDragCol = clampedCol;
+            mLastDragRow = clampedRow;
+        } else if (button == TerminalEmulator.MOUSE_LEFT_BUTTON) {
+            mLastDragCol = pressed ? clampedCol : -1;
+            mLastDragRow = pressed ? clampedRow : -1;
+        }
+        mEmulator.sendMouseEvent(button, clampedCol, clampedRow, pressed);
+    }
+
+    private void resetMouseMotionState() {
+        mLastHoverCol = -1;
+        mLastHoverRow = -1;
+        mLastDragCol = -1;
+        mLastDragRow = -1;
     }
 
     /**
@@ -1322,11 +1352,24 @@ public final class TerminalView extends View {
     /** Overriding {@link View#onGenericMotionEvent(MotionEvent)}. */
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
-        if (mEmulator != null && event.isFromSource(InputDevice.SOURCE_MOUSE) && event.getAction() == MotionEvent.ACTION_SCROLL) {
-            // Handle mouse wheel scrolling.
-            boolean up = event.getAxisValue(MotionEvent.AXIS_VSCROLL) > 0.0f;
-            doScroll(event, up ? -3 : 3);
-            return true;
+        if (mEmulator != null && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_SCROLL) {
+                // Handle mouse wheel scrolling.
+                boolean up = event.getAxisValue(MotionEvent.AXIS_VSCROLL) > 0.0f;
+                doScroll(event, up ? -3 : 3);
+                return true;
+            } else if (action == MotionEvent.ACTION_HOVER_MOVE && mEmulator.isMouseTrackingAnyEvent()) {
+                // DECSET 1003: report hover motion, once per cell change.
+                int col = Math.max(1, Math.min(mEmulator.mColumns, pixelToCol(event.getX()) + 1));
+                int row = Math.max(1, Math.min(mEmulator.mRows, pixelToRow(event.getY(), false) + 1));
+                if (col != mLastHoverCol || row != mLastHoverRow) {
+                    mLastHoverCol = col;
+                    mLastHoverRow = row;
+                    mEmulator.sendMouseEvent(TerminalEmulator.MOUSE_MOTION_NO_BUTTON, col, row, true);
+                }
+                return true;
+            }
         }
         return false;
     }
@@ -1748,6 +1791,15 @@ public final class TerminalView extends View {
         return true;
     }
 
+    /** Report window focus changes to the terminal for DECSET 1004 focus events. */
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (mEmulator != null) {
+            mEmulator.reportFocusChange(hasWindowFocus);
+        }
+    }
+
     /**
      * This is called during layout when the size of this view has changed. If you were just added to the view
      * hierarchy, you're called with the old values of 0.
@@ -1781,6 +1833,7 @@ public final class TerminalView extends View {
             // maintained after opening/closing soft keyboard.
             int topRow = 0;
             if (mEmulator != null) {
+                mEmulator.reportFocusChange(hasWindowFocus());
                 int rowsInHistory = mEmulator.getScreen().getActiveTranscriptRows();
                 int cachedTopRow = mEmulator.getTopRow();
                 if (cachedTopRow >= -rowsInHistory) {
@@ -2264,6 +2317,7 @@ public final class TerminalView extends View {
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
         stopDragAutoScroll();
+        resetMouseMotionState();
         releaseForwardedButton();
         mMultiFingerTapDetector.onCancel();
         mMultiFingerSwipeDetector.onCancel();
