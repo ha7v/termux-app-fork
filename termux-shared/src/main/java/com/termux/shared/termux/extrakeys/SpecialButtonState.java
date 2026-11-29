@@ -1,5 +1,7 @@
 package com.termux.shared.termux.extrakeys;
 
+import android.graphics.Paint;
+
 import com.google.android.material.button.MaterialButton;
 
 import java.util.ArrayList;
@@ -17,6 +19,7 @@ public class SpecialButtonState {
     boolean isLocked = false;
 
     List<MaterialButton> buttons = new ArrayList<>();
+    List<ExtraKeyButtonView> subLabelButtons = new ArrayList<>();
 
     ExtraKeysView mExtraKeysView;
 
@@ -38,14 +41,37 @@ public class SpecialButtonState {
     /** Set {@link #isActive}. */
     public void setIsActive(boolean value) {
         isActive = value;
-        for (MaterialButton button : buttons) {
-            button.setTextColor(value ? mExtraKeysView.getButtonActiveTextColor() : mExtraKeysView.getButtonTextColor());
-        }
+        updateButtonStyles();
     }
 
     /** Set {@link #isLocked}. */
     public void setIsLocked(boolean value) {
         isLocked = value;
+        updateButtonStyles();
+    }
+
+    /** Atomically update both active and lock flags with a single button style pass. */
+    void setState(boolean active, boolean locked) {
+        isActive = active;
+        isLocked = locked;
+        updateButtonStyles();
+    }
+
+    private void updateButtonStyles() {
+        boolean lockedActive = isActive && isLocked;
+        int textColor = isActive ? mExtraKeysView.getButtonActiveTextColor() : mExtraKeysView.getButtonTextColor();
+        for (MaterialButton button : buttons) {
+            button.setTextColor(textColor);
+            int flags = button.getPaintFlags();
+            if (lockedActive) {
+                button.setPaintFlags(flags | Paint.UNDERLINE_TEXT_FLAG);
+            } else {
+                button.setPaintFlags(flags & ~Paint.UNDERLINE_TEXT_FLAG);
+            }
+        }
+        for (ExtraKeyButtonView hostButton : subLabelButtons) {
+            hostButton.invalidate();
+        }
     }
 
 }

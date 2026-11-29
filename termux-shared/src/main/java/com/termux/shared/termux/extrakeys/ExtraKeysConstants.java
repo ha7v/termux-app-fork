@@ -122,8 +122,8 @@ public class ExtraKeysConstants {
         }};
 
         public static final ExtraKeyDisplayMap NICER_LOOKING_DISPLAY = new ExtraKeyDisplayMap() {{
-            // nicer looking for most cases
-            put("-", "―"); // U+2015 ― HORIZONTAL BAR
+            // Keep '-' as standard ASCII '-' instead of U+2015 HORIZONTAL BAR ("―"), which
+            // East Asian font fallback renders as a full-width CJK dash ("——").
         }};
 
         /**

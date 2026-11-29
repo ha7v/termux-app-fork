@@ -2,6 +2,7 @@ package com.termux.shared.termux.extrakeys;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.Paint;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,8 +12,6 @@ import android.util.AttributeSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ScheduledExecutorService;
 
 import java.util.Map;
@@ -25,6 +24,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.GridLayout;
 import android.widget.PopupWindow;
 
@@ -109,6 +109,8 @@ public final class ExtraKeysView extends GridLayout {
     }
 
 
+    private static final ExtraKeyDirection[] DIRECTIONS = ExtraKeyDirection.values();
+
     /** Defines the default value for {@link #mButtonTextColor} defined by current theme. */
     public static final int ATTR_BUTTON_TEXT_COLOR = R.attr.extraKeysButtonTextColor;
     /** Defines the default value for {@link #mButtonActiveTextColor} defined by current theme. */
@@ -142,6 +144,11 @@ public final class ExtraKeysView extends GridLayout {
     public static final int MAX_LONG_PRESS__REPEAT_DELAY = 2000;
     /** Defines the default duration in milliseconds for {@link #mLongPressRepeatDelay}. */
     public static final int DEFAULT_LONG_PRESS_REPEAT_DELAY = 80;
+
+    /** Defines the minimum allowed duration in milliseconds for {@link #mSpecialButtonLockTimeout}. */
+    public static final int MIN_SPECIAL_BUTTON_LOCK_DURATION = 100;
+    /** Defines the default duration in milliseconds to hold a modifier special button to lock it. */
+    public static final int DEFAULT_SPECIAL_BUTTON_LOCK_TIMEOUT = 220;
 
 
 
@@ -180,6 +187,10 @@ public final class ExtraKeysView extends GridLayout {
     /** Defines whether text for the extra keys button should be all capitalized automatically. */
     protected boolean mButtonTextAllCaps = true;
 
+    /** Layout spec controlling directional corner sub-label convergence. */
+    @NonNull
+    protected ExtraKeySubLabelLayout.Spec mSubLabelLayoutSpec = ExtraKeySubLabelLayout.Spec.DEFAULT;
+
 
     /**
      * Defines the duration in milliseconds before a press turns into a long press. The default
@@ -198,15 +209,37 @@ public final class ExtraKeysView extends GridLayout {
      */
     protected int mLongPressRepeatDelay;
 
+    /**
+     * Defines the duration in milliseconds to hold a modifier {@link SpecialButton} before it
+     * locks active. Kept shorter than {@link #mLongPressTimeout} so locking feels snappy without
+     * affecting auto-repeat delay on repetitive keys.
+     */
+    protected int mSpecialButtonLockTimeout;
 
-    /** The popup window shown if {@link ExtraKeyButton#getPopup()} returns a {@code non-null} value
-     * and a swipe up action is done on an extra key. */
+
+    /** Manhattan distance (in dp) from touch-down required to activate a directional swipe key. */
+    public static final float SWIPE_ENTER_DISTANCE_DP = 16f;
+    /** Manhattan distance (in dp) below which an active swipe returns to the center key (hysteresis). */
+    public static final float SWIPE_EXIT_DISTANCE_DP = 10f;
+
+
+    /** The popup window shown when a directional swipe key is active. */
     protected PopupWindow mPopupWindow;
+    protected MaterialButton mPopupButton;
+    @Nullable
+    private View mPopupAnchorView;
+    @Nullable
+    private ExtraKeyButton mPopupExtraButton;
 
     protected ScheduledExecutorService mScheduledExecutor;
     protected Handler mHandler;
     protected SpecialButtonsLongHoldRunnable mSpecialButtonsLongHoldRunnable;
     protected int mLongPressCount;
+
+    private final List<ButtonPressSession> mButtonSessions = new ArrayList<>();
+
+    @Nullable
+    private String mDangerKey;
 
 
     public ExtraKeysView(Context context, AttributeSet attrs) {
@@ -223,6 +256,7 @@ public final class ExtraKeysView extends GridLayout {
 
         setLongPressTimeout(ViewConfiguration.getLongPressTimeout());
         setLongPressRepeatDelay(DEFAULT_LONG_PRESS_REPEAT_DELAY);
+        setSpecialButtonLockTimeout(DEFAULT_SPECIAL_BUTTON_LOCK_TIMEOUT);
     }
 
 
@@ -294,6 +328,33 @@ public final class ExtraKeysView extends GridLayout {
         mButtonTextColor = buttonTextColor;
     }
 
+    /**
+     * Update {@link #mButtonTextColor} and recolor existing button views and any visible preview
+     * popup in place without rebuilding the grid or interrupting active touch/press sessions.
+     */
+    public void updateButtonTextColorInPlace(int buttonTextColor) {
+        mButtonTextColor = buttonTextColor;
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            ButtonPressSession session = mButtonSessions.get(i);
+            ExtraKeyButton info = session.primaryButtonInfo;
+            ExtraKeyButtonView view = session.buttonView;
+            view.setSubLabelColors(mButtonTextColor, mButtonActiveTextColor);
+            if (isSpecialButton(info)) {
+                SpecialButtonState state = getSpecialButtonStateByName(info.getKey());
+                if (state == null || !state.isActive) {
+                    view.setTextColor(mButtonTextColor);
+                }
+            } else {
+                view.setTextColor(isDangerKeyByName(info.getKey())
+                    ? ExtraKeyButtonView.DANGER_TEXT_COLOR
+                    : mButtonTextColor);
+            }
+        }
+        if (mPopupButton != null && mPopupExtraButton != null) {
+            applyPopupButtonStyle(mPopupButton, mPopupExtraButton);
+        }
+    }
+
 
     /** Get {@link #mButtonActiveTextColor}. */
     public int getButtonActiveTextColor() {
@@ -332,6 +393,17 @@ public final class ExtraKeysView extends GridLayout {
         mButtonTextAllCaps = buttonTextAllCaps;
     }
 
+    /**
+     * Configure directional corner sub-label spread ({@code 0.0} compact .. {@code 1.0}
+     * edge-hugging, default {@code 0.75}) and update any currently mounted buttons.
+     */
+    public void setSubLabelCornerSpread(float spread) {
+        mSubLabelLayoutSpec = ExtraKeySubLabelLayout.Spec.fromSpread(spread);
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            mButtonSessions.get(i).buttonView.setSubLabelLayoutSpec(mSubLabelLayoutSpec);
+        }
+    }
+
 
     /** Get {@link #mLongPressTimeout}. */
     public int getLongPressTimeout() {
@@ -354,10 +426,24 @@ public final class ExtraKeysView extends GridLayout {
 
     /** Set {@link #mLongPressRepeatDelay}. */
     public void setLongPressRepeatDelay(int longPressRepeatDelay) {
-        if (mLongPressRepeatDelay >= MIN_LONG_PRESS__REPEAT_DELAY && mLongPressRepeatDelay <= MAX_LONG_PRESS__REPEAT_DELAY) {
+        if (longPressRepeatDelay >= MIN_LONG_PRESS__REPEAT_DELAY && longPressRepeatDelay <= MAX_LONG_PRESS__REPEAT_DELAY) {
             mLongPressRepeatDelay = longPressRepeatDelay;
         } else {
             mLongPressRepeatDelay = DEFAULT_LONG_PRESS_REPEAT_DELAY;
+        }
+    }
+
+    /** Get {@link #mSpecialButtonLockTimeout}. */
+    public int getSpecialButtonLockTimeout() {
+        return mSpecialButtonLockTimeout;
+    }
+
+    /** Set {@link #mSpecialButtonLockTimeout}. */
+    public void setSpecialButtonLockTimeout(int lockTimeout) {
+        if (lockTimeout >= MIN_SPECIAL_BUTTON_LOCK_DURATION && lockTimeout <= MAX_LONG_PRESS_DURATION) {
+            mSpecialButtonLockTimeout = lockTimeout;
+        } else {
+            mSpecialButtonLockTimeout = DEFAULT_SPECIAL_BUTTON_LOCK_TIMEOUT;
         }
     }
 
@@ -387,8 +473,14 @@ public final class ExtraKeysView extends GridLayout {
         if (extraKeysInfo == null)
             return;
 
-        for(SpecialButtonState state : mSpecialButtons.values())
+        releaseAllButtonSessions();
+        mButtonSessions.clear();
+
+        for (SpecialButtonState state : mSpecialButtons.values()) {
+            state.setIsCreated(false);
             state.buttons = new ArrayList<>();
+            state.subLabelButtons = new ArrayList<>();
+        }
 
         removeAllViews();
 
@@ -397,82 +489,58 @@ public final class ExtraKeysView extends GridLayout {
         setRowCount(buttons.length);
         setColumnCount(maximumLength(buttons));
 
+        float density = getResources().getDisplayMetrics().density;
+        float swipeEnterPx = SWIPE_ENTER_DISTANCE_DP * density;
+        float swipeExitPx = SWIPE_EXIT_DISTANCE_DP * density;
+
         for (int row = 0; row < buttons.length; row++) {
             for (int col = 0; col < buttons[row].length; col++) {
                 final ExtraKeyButton buttonInfo = buttons[row][col];
 
-                MaterialButton button;
+                final ExtraKeyButtonView button;
                 if (isSpecialButton(buttonInfo)) {
-                    button = createSpecialButton(buttonInfo.getKey(), true);
-                    if (button == null) return;
+                    MaterialButton special = createSpecialButton(buttonInfo.getKey(), true);
+                    if (special == null) return;
+                    button = (ExtraKeyButtonView) special;
                 } else {
-                    button = new MaterialButton(getContext(), null, android.R.attr.buttonBarButtonStyle);
+                    button = new ExtraKeyButtonView(getContext(), null, android.R.attr.buttonBarButtonStyle);
                 }
 
+                registerSwipeSpecialButtons(buttonInfo, button);
+
+                boolean hasUpOnlyVertical = buttonInfo.getSwipeKey(ExtraKeyDirection.UP) != null
+                    && buttonInfo.getSwipeKey(ExtraKeyDirection.SOUTH_WEST) == null
+                    && buttonInfo.getSwipeKey(ExtraKeyDirection.SOUTH_EAST) == null;
+
                 button.setText(buttonInfo.getDisplay());
-                button.setTextColor(mButtonTextColor);
+                button.setTextColor(isSpecialButton(buttonInfo)
+                    ? button.getCurrentTextColor()
+                    : (isDangerKeyByName(buttonInfo.getKey()) ? ExtraKeyButtonView.DANGER_TEXT_COLOR : mButtonTextColor));
                 button.setAllCaps(mButtonTextAllCaps);
-                button.setPadding(0, 0, 0, 0);
+                button.setPadding(0, hasUpOnlyVertical ? Math.round(3f * density) : 0, 0, 0);
+                button.setExtraKeyButtonInfo(buttonInfo);
+                button.setSubLabelColors(mButtonTextColor, mButtonActiveTextColor);
+                button.setSubLabelAllCaps(mButtonTextAllCaps);
+                button.setSubLabelLayoutSpec(mSubLabelLayoutSpec);
+                button.setActiveSpecialKeyChecker(this::isSpecialKeyActiveByName);
+                button.setLockedSpecialKeyChecker(this::isSpecialKeyLockedByName);
+                button.setDangerKeyChecker(this::isDangerKeyByName);
 
                 button.setOnClickListener(view -> {
                     performExtraKeyButtonHapticFeedback(view, buttonInfo, button);
                     onAnyExtraKeyButtonClick(view, buttonInfo, button);
                 });
 
-                button.setOnTouchListener((view, event) -> {
-                    switch (event.getAction()) {
-                        case MotionEvent.ACTION_DOWN:
-                            view.setBackgroundColor(mButtonActiveBackgroundColor);
-                            // Start long press scheduled executors which will be stopped in next MotionEvent
-                            startScheduledExecutors(view, buttonInfo, button);
-                            return true;
+                final ButtonPressSession session = new ButtonPressSession(
+                    button, buttonInfo, new ExtraKeySwipeTracker(swipeEnterPx, swipeExitPx));
+                mButtonSessions.add(session);
 
-                        case MotionEvent.ACTION_MOVE:
-                            if (buttonInfo.getPopup() != null) {
-                                // Show popup on swipe up
-                                if (mPopupWindow == null && event.getY() < 0) {
-                                    stopScheduledExecutors();
-                                    view.setBackgroundColor(mButtonBackgroundColor);
-                                    showPopup(view, buttonInfo.getPopup());
-                                }
-                                if (mPopupWindow != null && event.getY() > 0) {
-                                    view.setBackgroundColor(mButtonActiveBackgroundColor);
-                                    dismissPopup();
-                                }
-                            }
-                            return true;
-
-                        case MotionEvent.ACTION_CANCEL:
-                            view.setBackgroundColor(mButtonBackgroundColor);
-                            stopScheduledExecutors();
-                            return true;
-
-                        case MotionEvent.ACTION_UP:
-                            view.setBackgroundColor(mButtonBackgroundColor);
-                            stopScheduledExecutors();
-                            // If ACTION_UP up was not from a repetitive key or was with a key with a popup button
-                            if (mLongPressCount == 0 || mPopupWindow != null) {
-                                // Trigger popup button click if swipe up complete
-                                if (mPopupWindow != null) {
-                                    dismissPopup();
-                                    if (buttonInfo.getPopup() != null) {
-                                        onAnyExtraKeyButtonClick(view, buttonInfo.getPopup(), button);
-                                    }
-                                } else {
-                                    view.performClick();
-                                }
-                            }
-                            return true;
-
-                        default:
-                            return true;
-                    }
-                });
+                button.setOnTouchListener((view, event) -> handleButtonTouch(session, view, event));
 
                 LayoutParams param = new GridLayout.LayoutParams();
                 param.width = 0;
-                if(Build.VERSION.SDK_INT == Build.VERSION_CODES.LOLLIPOP) {
-                   param.height = (int)(heightPx + 0.5);
+                if (Build.VERSION.SDK_INT == Build.VERSION_CODES.LOLLIPOP) {
+                    param.height = (int) (heightPx + 0.5);
                 } else {
                     param.height = 0;
                 }
@@ -483,6 +551,158 @@ public final class ExtraKeysView extends GridLayout {
 
                 addView(button);
             }
+        }
+    }
+
+    private void registerSwipeSpecialButtons(@NonNull ExtraKeyButton buttonInfo,
+                                             @NonNull ExtraKeyButtonView hostButton) {
+        if (!buttonInfo.hasAnySwipeKey()) return;
+        for (ExtraKeyDirection dir : DIRECTIONS) {
+            ExtraKeyButton sub = buttonInfo.getSwipeKey(dir);
+            if (sub != null && isSpecialButton(sub)) {
+                SpecialButtonState state = mSpecialButtons.get(SpecialButton.valueOf(sub.getKey()));
+                if (state != null) {
+                    state.setIsCreated(true);
+                    if (!state.subLabelButtons.contains(hostButton)) {
+                        state.subLabelButtons.add(hostButton);
+                    }
+                }
+            }
+        }
+    }
+
+    @Nullable
+    private SpecialButtonState getSpecialButtonStateByName(@Nullable String keyName) {
+        if (keyName == null || !mSpecialButtonsKeys.contains(keyName)) return null;
+        return mSpecialButtons.get(SpecialButton.valueOf(keyName));
+    }
+
+    private boolean isSpecialKeyActiveByName(@NonNull String keyName) {
+        SpecialButtonState state = getSpecialButtonStateByName(keyName);
+        return state != null && state.isActive;
+    }
+
+    private boolean isSpecialKeyLockedByName(@NonNull String keyName) {
+        SpecialButtonState state = getSpecialButtonStateByName(keyName);
+        return state != null && state.isActive && state.isLocked;
+    }
+
+    private boolean isDangerKeyByName(@NonNull String keyName) {
+        return mDangerKey != null && mDangerKey.equals(keyName);
+    }
+
+    /**
+     * Emphasize a key (whether primary button or swipe sub-label) in danger red, or pass
+     * {@code null} to clear the emphasis.
+     */
+    public void setDangerKey(@Nullable String keyName) {
+        mDangerKey = keyName;
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            ButtonPressSession session = mButtonSessions.get(i);
+            ExtraKeyButton info = session.primaryButtonInfo;
+            ExtraKeyButtonView view = session.buttonView;
+            if (!isSpecialButton(info)) {
+                boolean primaryDanger = isDangerKeyByName(info.getKey());
+                view.setTextColor(primaryDanger ? ExtraKeyButtonView.DANGER_TEXT_COLOR : mButtonTextColor);
+            }
+            view.invalidate();
+        }
+        if (mPopupButton != null && mPopupExtraButton != null) {
+            applyPopupButtonStyle(mPopupButton, mPopupExtraButton);
+        }
+    }
+
+    private boolean handleButtonTouch(@NonNull ButtonPressSession session,
+                                      @NonNull View view,
+                                      @NonNull MotionEvent event) {
+        final ExtraKeyButtonView button = session.buttonView;
+        final ExtraKeyButton buttonInfo = session.primaryButtonInfo;
+
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                session.cancelScheduled();
+                session.activePointerId = event.getPointerId(0);
+                session.longPressCount = 0;
+                view.setBackgroundColor(mButtonActiveBackgroundColor);
+                button.setActiveSwipeDirection(null);
+                dismissPopupIfAnchoredTo(view);
+                session.swipeTracker.onDown(event.getX(0), event.getY(0));
+                session.startScheduledForButton(buttonInfo, true);
+                return true;
+            }
+
+            case MotionEvent.ACTION_MOVE: {
+                if (session.activePointerId == MotionEvent.INVALID_POINTER_ID) {
+                    return true;
+                }
+                int idx = event.findPointerIndex(session.activePointerId);
+                if (idx < 0) {
+                    return true;
+                }
+                ExtraKeySwipeTracker.MoveResult move = session.swipeTracker.onMove(
+                    event.getX(idx), event.getY(idx), buttonInfo);
+                if (move.leftCenter && move.activeDirection == null && !move.directionChanged) {
+                    // Left deadzone without matching a swipe key; cancel center long press.
+                    session.cancelScheduled();
+                }
+                if (move.directionChanged) {
+                    session.cancelScheduled();
+                    ExtraKeyDirection dir = move.activeDirection;
+                    button.setActiveSwipeDirection(dir);
+                    if (dir != null) {
+                        session.longPressCount = 0;
+                        ExtraKeyButton swipeButton = buttonInfo.getSwipeKey(dir);
+                        if (swipeButton != null) {
+                            view.setBackgroundColor(mButtonBackgroundColor);
+                            updatePopup(view, swipeButton);
+                            performExtraKeyButtonHapticFeedback(view, swipeButton, button);
+                            session.startScheduledForButton(swipeButton, false);
+                        }
+                    } else {
+                        dismissPopupIfAnchoredTo(view);
+                        view.setBackgroundColor(mButtonActiveBackgroundColor);
+                    }
+                }
+                return true;
+            }
+
+            case MotionEvent.ACTION_POINTER_UP: {
+                int pointerIndex = event.getActionIndex();
+                if (event.getPointerId(pointerIndex) == session.activePointerId) {
+                    completeButtonTouch(session, view);
+                }
+                return true;
+            }
+
+            case MotionEvent.ACTION_UP: {
+                if (session.activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                    completeButtonTouch(session, view);
+                }
+                return true;
+            }
+
+            case MotionEvent.ACTION_CANCEL: {
+                session.releaseTouchState();
+                return true;
+            }
+
+            default:
+                return true;
+        }
+    }
+
+    private void completeButtonTouch(@NonNull ButtonPressSession session, @NonNull View view) {
+        ExtraKeyDirection finalDir = session.swipeTracker.onUp();
+        int repeatCount = session.longPressCount;
+        session.releaseTouchState();
+
+        if (finalDir != null) {
+            ExtraKeyButton swipeButton = session.primaryButtonInfo.getSwipeKey(finalDir);
+            if (swipeButton != null && repeatCount == 0) {
+                onAnyExtraKeyButtonClick(view, swipeButton, session.buttonView);
+            }
+        } else if (repeatCount == 0) {
+            view.performClick();
         }
     }
 
@@ -518,14 +738,12 @@ public final class ExtraKeysView extends GridLayout {
 
     public void onAnyExtraKeyButtonClick(View view, @NonNull ExtraKeyButton buttonInfo, MaterialButton button) {
         if (isSpecialButton(buttonInfo)) {
-            if (mLongPressCount > 0) return;
-            SpecialButtonState state = mSpecialButtons.get(SpecialButton.valueOf(buttonInfo.getKey()));
+            SpecialButtonState state = getSpecialButtonStateByName(buttonInfo.getKey());
             if (state == null) return;
 
             // Toggle active state and disable lock state if new state is not active
-            state.setIsActive(!state.isActive);
-            if (!state.isActive)
-                state.setIsLocked(false);
+            boolean nextActive = !state.isActive;
+            state.setState(nextActive, nextActive && state.isLocked);
         } else {
             onExtraKeyButtonClick(view, buttonInfo, button);
         }
@@ -535,37 +753,166 @@ public final class ExtraKeysView extends GridLayout {
     public void startScheduledExecutors(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
         stopScheduledExecutors();
         mLongPressCount = 0;
-        if (mRepetitiveKeys.contains(buttonInfo.getKey())) {
-            // Auto repeat key if long pressed until ACTION_UP stops it by calling stopScheduledExecutors.
-            // Currently, only one (last) repeat key can run at a time. Old ones are stopped.
-            mScheduledExecutor = Executors.newSingleThreadScheduledExecutor();
-            mScheduledExecutor.scheduleWithFixedDelay(() -> {
-                mLongPressCount++;
-                onExtraKeyButtonClick(view, buttonInfo, button);
-            }, mLongPressTimeout, mLongPressRepeatDelay, TimeUnit.MILLISECONDS);
+        if (ExtraKeySwipeTracker.isRepetitiveButton(buttonInfo, mRepetitiveKeys)) {
+            ensureHandler();
+            Runnable repeat = new Runnable() {
+                @Override
+                public void run() {
+                    mLongPressCount++;
+                    onExtraKeyButtonClick(view, buttonInfo, button);
+                    if (mHandler != null) {
+                        mHandler.postDelayed(this, mLongPressRepeatDelay);
+                    }
+                }
+            };
+            mHandler.postDelayed(repeat, mLongPressTimeout);
         } else if (isSpecialButton(buttonInfo)) {
-            // Lock the key if long pressed by running mSpecialButtonsLongHoldRunnable after
-            // waiting for mLongPressTimeout milliseconds. If user does not long press, then the
-            // ACTION_UP triggered will cancel the runnable by calling stopScheduledExecutors before
-            // it has a chance to run.
             SpecialButtonState state = mSpecialButtons.get(SpecialButton.valueOf(buttonInfo.getKey()));
             if (state == null) return;
-            if (mHandler == null)
-                mHandler = new Handler(Looper.getMainLooper());
+            ensureHandler();
             mSpecialButtonsLongHoldRunnable = new SpecialButtonsLongHoldRunnable(state);
-            mHandler.postDelayed(mSpecialButtonsLongHoldRunnable, mLongPressTimeout);
+            mHandler.postDelayed(mSpecialButtonsLongHoldRunnable, mSpecialButtonLockTimeout);
+        }
+    }
+
+    private void ensureHandler() {
+        if (mHandler == null) {
+            mHandler = new Handler(Looper.getMainLooper());
+        }
+    }
+
+    private void syncParentDisallowIntercept() {
+        boolean anyDisallowing = false;
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            if (mButtonSessions.get(i).disallowingParentIntercept) {
+                anyDisallowing = true;
+                break;
+            }
+        }
+        ViewParent parent = getParent();
+        if (parent != null) {
+            parent.requestDisallowInterceptTouchEvent(anyDisallowing);
         }
     }
 
     public void stopScheduledExecutors() {
-        if (mScheduledExecutor != null) {
-            mScheduledExecutor.shutdownNow();
-            mScheduledExecutor = null;
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            mButtonSessions.get(i).cancelScheduled();
+        }
+        mSpecialButtonsLongHoldRunnable = null;
+        if (mHandler != null) {
+            mHandler.removeCallbacksAndMessages(null);
+        }
+        mLongPressCount = 0;
+    }
+
+    private void releaseAllButtonSessions() {
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            mButtonSessions.get(i).releaseTouchState();
+        }
+        mSpecialButtonsLongHoldRunnable = null;
+        if (mHandler != null) {
+            mHandler.removeCallbacksAndMessages(null);
+        }
+        mLongPressCount = 0;
+        dismissPopup();
+    }
+
+    private final class ButtonPressSession {
+        final ExtraKeyButtonView buttonView;
+        final ExtraKeyButton primaryButtonInfo;
+        final ExtraKeySwipeTracker swipeTracker;
+
+        int activePointerId = MotionEvent.INVALID_POINTER_ID;
+        int longPressCount = 0;
+        boolean disallowingParentIntercept = false;
+        @Nullable
+        Runnable scheduledRunnable;
+
+        ButtonPressSession(@NonNull ExtraKeyButtonView buttonView,
+                           @NonNull ExtraKeyButton primaryButtonInfo,
+                           @NonNull ExtraKeySwipeTracker swipeTracker) {
+            this.buttonView = buttonView;
+            this.primaryButtonInfo = primaryButtonInfo;
+            this.swipeTracker = swipeTracker;
         }
 
-        if (mSpecialButtonsLongHoldRunnable != null && mHandler != null) {
-            mHandler.removeCallbacks(mSpecialButtonsLongHoldRunnable);
-            mSpecialButtonsLongHoldRunnable = null;
+        void startScheduledForButton(@NonNull ExtraKeyButton targetInfo, boolean isCenterKey) {
+            cancelScheduled();
+            longPressCount = 0;
+            if (ExtraKeySwipeTracker.isRepetitiveButton(targetInfo, mRepetitiveKeys)) {
+                ensureHandler();
+                Runnable runnable = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (scheduledRunnable != this) return;
+                        if (longPressCount == 0) {
+                            if (isCenterKey) {
+                                swipeTracker.lockToCenter();
+                            } else {
+                                swipeTracker.lockActiveDirection();
+                            }
+                            disallowingParentIntercept = true;
+                            syncParentDisallowIntercept();
+                        }
+                        longPressCount++;
+                        onExtraKeyButtonClick(buttonView, targetInfo, buttonView);
+                        if (scheduledRunnable == this && mHandler != null) {
+                            mHandler.postDelayed(this, mLongPressRepeatDelay);
+                        }
+                    }
+                };
+                scheduledRunnable = runnable;
+                mHandler.postDelayed(runnable, mLongPressTimeout);
+            } else if (isSpecialButton(targetInfo)) {
+                SpecialButtonState state = mSpecialButtons.get(SpecialButton.valueOf(targetInfo.getKey()));
+                if (state == null) return;
+                ensureHandler();
+                Runnable runnable = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (scheduledRunnable != this) return;
+                        scheduledRunnable = null;
+                        if (isCenterKey) {
+                            swipeTracker.lockToCenter();
+                        } else {
+                            swipeTracker.lockActiveDirection();
+                        }
+                        disallowingParentIntercept = true;
+                        syncParentDisallowIntercept();
+                        boolean nextActive = !state.isActive;
+                        state.setState(nextActive, nextActive);
+                        longPressCount++;
+                        if (!isCenterKey) {
+                            updatePopup(buttonView, targetInfo);
+                        }
+                        performExtraKeyButtonHapticFeedback(buttonView, targetInfo, buttonView);
+                    }
+                };
+                scheduledRunnable = runnable;
+                mHandler.postDelayed(runnable, mSpecialButtonLockTimeout);
+            }
+        }
+
+        void cancelScheduled() {
+            if (scheduledRunnable != null && mHandler != null) {
+                mHandler.removeCallbacks(scheduledRunnable);
+            }
+            scheduledRunnable = null;
+        }
+
+        void releaseTouchState() {
+            activePointerId = MotionEvent.INVALID_POINTER_ID;
+            longPressCount = 0;
+            cancelScheduled();
+            swipeTracker.reset();
+            buttonView.setActiveSwipeDirection(null);
+            buttonView.setBackgroundColor(mButtonBackgroundColor);
+            dismissPopupIfAnchoredTo(buttonView);
+            if (disallowingParentIntercept) {
+                disallowingParentIntercept = false;
+                syncParentDisallowIntercept();
+            }
         }
     }
 
@@ -578,48 +925,96 @@ public final class ExtraKeysView extends GridLayout {
 
         public void run() {
             // Toggle active and lock state
-            mState.setIsLocked(!mState.isActive);
-            mState.setIsActive(!mState.isActive);
+            boolean nextActive = !mState.isActive;
+            mState.setState(nextActive, nextActive);
             mLongPressCount++;
         }
     }
 
 
 
+    private void applyPopupButtonStyle(@NonNull MaterialButton button, @NonNull ExtraKeyButton extraButton) {
+        int textColor = mButtonTextColor;
+        boolean underline = false;
+        if (isDangerKeyByName(extraButton.getKey())) {
+            textColor = ExtraKeyButtonView.DANGER_TEXT_COLOR;
+        } else {
+            SpecialButtonState state = getSpecialButtonStateByName(extraButton.getKey());
+            if (state != null && state.isActive) {
+                textColor = mButtonActiveTextColor;
+                underline = state.isLocked;
+            }
+        }
+        button.setTextColor(textColor);
+        int flags = button.getPaintFlags();
+        button.setPaintFlags(underline ? (flags | Paint.UNDERLINE_TEXT_FLAG) : (flags & ~Paint.UNDERLINE_TEXT_FLAG));
+        button.setText(extraButton.getDisplay());
+    }
+
+    void updatePopup(View view, ExtraKeyButton extraButton) {
+        if (!view.isAttachedToWindow()) {
+            return;
+        }
+        if (mPopupWindow == null || mPopupButton == null || mPopupAnchorView != view || !mPopupWindow.isShowing()) {
+            dismissPopup();
+            showPopup(view, extraButton);
+            return;
+        }
+        mPopupExtraButton = extraButton;
+        applyPopupButtonStyle(mPopupButton, extraButton);
+    }
+
     void showPopup(View view, ExtraKeyButton extraButton) {
+        if (!view.isAttachedToWindow()) {
+            return;
+        }
         int width = view.getMeasuredWidth();
         int height = view.getMeasuredHeight();
-        MaterialButton button;
-        if (isSpecialButton(extraButton)) {
-            button = createSpecialButton(extraButton.getKey(), false);
-            if (button == null) return;
-        } else {
-            button = new MaterialButton(getContext(), null, android.R.attr.buttonBarButtonStyle);
-            button.setTextColor(mButtonTextColor);
+        if (width <= 0 || height <= 0) {
+            return;
         }
-        button.setText(extraButton.getDisplay());
+        MaterialButton button = new MaterialButton(getContext(), null, android.R.attr.buttonBarButtonStyle);
+        applyPopupButtonStyle(button, extraButton);
         button.setAllCaps(mButtonTextAllCaps);
-        button.setPadding(0, 0, 0, 0);
+        button.setSingleLine(true);
+        int padH = Math.round(4f * getResources().getDisplayMetrics().density);
+        button.setPadding(padH, 0, padH, 0);
         button.setMinHeight(0);
-        button.setMinWidth(0);
-        button.setMinimumWidth(0);
+        button.setMinWidth(width);
+        button.setMinimumWidth(width);
         button.setMinimumHeight(0);
-        button.setWidth(width);
         button.setHeight(height);
         button.setBackgroundColor(mButtonActiveBackgroundColor);
-        mPopupWindow = new PopupWindow(this);
-        mPopupWindow.setWidth(LayoutParams.WRAP_CONTENT);
-        mPopupWindow.setHeight(LayoutParams.WRAP_CONTENT);
-        mPopupWindow.setContentView(button);
+        mPopupButton = button;
+        mPopupAnchorView = view;
+        mPopupExtraButton = extraButton;
+        mPopupWindow = new PopupWindow(button, LayoutParams.WRAP_CONTENT, height, false);
         mPopupWindow.setOutsideTouchable(true);
-        mPopupWindow.setFocusable(false);
+        mPopupWindow.setTouchable(false);
         mPopupWindow.showAsDropDown(view, 0, -2 * height);
     }
 
+    private void dismissPopupIfAnchoredTo(@NonNull View view) {
+        if (mPopupAnchorView == view) {
+            dismissPopup();
+        }
+    }
+
     public void dismissPopup() {
-        mPopupWindow.setContentView(null);
-        mPopupWindow.dismiss();
-        mPopupWindow = null;
+        if (mPopupWindow != null) {
+            mPopupWindow.setContentView(null);
+            mPopupWindow.dismiss();
+            mPopupWindow = null;
+        }
+        mPopupButton = null;
+        mPopupAnchorView = null;
+        mPopupExtraButton = null;
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        releaseAllButtonSessions();
+        super.onDetachedFromWindow();
     }
 
 
@@ -658,8 +1053,11 @@ public final class ExtraKeysView extends GridLayout {
         SpecialButtonState state = mSpecialButtons.get(SpecialButton.valueOf(buttonKey));
         if (state == null) return null;
         state.setIsCreated(true);
-        MaterialButton button = new MaterialButton(getContext(), null, android.R.attr.buttonBarButtonStyle);
+        ExtraKeyButtonView button = new ExtraKeyButtonView(getContext(), null, android.R.attr.buttonBarButtonStyle);
         button.setTextColor(state.isActive ? mButtonActiveTextColor : mButtonTextColor);
+        if (state.isActive && state.isLocked) {
+            button.setPaintFlags(button.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+        }
         if (needUpdate) {
             state.buttons.add(button);
         }

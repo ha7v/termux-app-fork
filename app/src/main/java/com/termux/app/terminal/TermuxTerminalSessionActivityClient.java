@@ -177,13 +177,15 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         if (mActivity.getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
             // On Android TV devices we need to use older behaviour because we may
             // not be able to have multiple launcher icons.
-            if (service.getTermuxSessionsSize() > 1 || isPluginExecutionCommandWithPendingResult) {
+            if (service.getTermuxSessionsSize() > 1 || isPluginExecutionCommandWithPendingResult
+                || finishedSession.isAutoCloseOnExit()) {
                 removeFinishedSession(finishedSession);
             }
         } else {
             // Once we have a separate launcher icon for the failsafe session, it
             // should be safe to auto-close session on exit code '0' or '130'.
-            if (finishedSession.getExitStatus() == 0 || finishedSession.getExitStatus() == 130 || isPluginExecutionCommandWithPendingResult) {
+            if (finishedSession.getExitStatus() == 0 || finishedSession.getExitStatus() == 130
+                || isPluginExecutionCommandWithPendingResult || finishedSession.isAutoCloseOnExit()) {
                 removeFinishedSession(finishedSession);
             }
         }
@@ -308,6 +310,9 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
         if (mActivity.getTerminalView().attachSession(session)) {
             // notify about switched session if not already displaying the session
+            if (mActivity.getTermuxTerminalExtraKeys() != null) {
+                mActivity.getTermuxTerminalExtraKeys().disarmKillSession();
+            }
             notifyOfSessionChange();
         }
 

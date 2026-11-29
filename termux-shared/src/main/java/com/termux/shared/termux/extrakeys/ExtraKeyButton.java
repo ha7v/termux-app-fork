@@ -1,7 +1,5 @@
 package com.termux.shared.termux.extrakeys;
 
-import android.text.TextUtils;
-
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -9,6 +7,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 public class ExtraKeyButton {
@@ -43,10 +44,13 @@ public class ExtraKeyButton {
     private final String display;
 
     /**
-     * The {@link ExtraKeyButton} containing the information of the popup button (triggered by swipe up).
+     * Directional swipe buttons indexed by {@link ExtraKeyDirection#ordinal()}.
+     * {@link ExtraKeyDirection#UP} corresponds to the legacy {@code popup} action.
      */
-    @Nullable
-    private final ExtraKeyButton popup;
+    private final ExtraKeyButton[] swipeKeys;
+
+    private final boolean hasAnySwipeKey;
+    private final boolean hasDiagonalSwipeKeys;
 
 
     /**
@@ -62,14 +66,14 @@ public class ExtraKeyButton {
     public ExtraKeyButton(@NonNull JSONObject config,
                           @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyDisplayMap,
                           @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyAliasMap) throws JSONException {
-        this(config, null, extraKeyDisplayMap, extraKeyAliasMap);
+        this(config, (Map<ExtraKeyDirection, ExtraKeyButton>) null, extraKeyDisplayMap, extraKeyAliasMap);
     }
 
     /**
-     * Initialize a {@link ExtraKeyButton}.
+     * Initialize a {@link ExtraKeyButton} with a single swipe-up popup button.
      *
      * @param config The {@link JSONObject} containing the info to create the {@link ExtraKeyButton}.
-     * @param popup The {@link ExtraKeyButton} optional {@link #popup} button.
+     * @param popup The {@link ExtraKeyButton} optional swipe-up popup button.
      * @param extraKeyDisplayMap The {@link ExtraKeysConstants.ExtraKeyDisplayMap} that defines the
      *                           display text mapping for the keys if a custom value is not defined
      *                           by {@link #KEY_DISPLAY_NAME}.
@@ -77,6 +81,25 @@ public class ExtraKeyButton {
      *                           aliases for the actual key names.
      */
     public ExtraKeyButton(@NonNull JSONObject config, @Nullable ExtraKeyButton popup,
+                          @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyDisplayMap,
+                          @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyAliasMap) throws JSONException {
+        this(config, popup == null ? null : Collections.singletonMap(ExtraKeyDirection.UP, popup),
+            extraKeyDisplayMap, extraKeyAliasMap);
+    }
+
+    /**
+     * Initialize a {@link ExtraKeyButton} with optional directional swipe buttons.
+     *
+     * @param config The {@link JSONObject} containing the info to create the {@link ExtraKeyButton}.
+     * @param swipeKeyMap Optional map of {@link ExtraKeyDirection} to secondary {@link ExtraKeyButton}.
+     * @param extraKeyDisplayMap The {@link ExtraKeysConstants.ExtraKeyDisplayMap} that defines the
+     *                           display text mapping for the keys if a custom value is not defined
+     *                           by {@link #KEY_DISPLAY_NAME}.
+     * @param extraKeyAliasMap The {@link ExtraKeysConstants.ExtraKeyDisplayMap} that defines the
+     *                           aliases for the actual key names.
+     */
+    public ExtraKeyButton(@NonNull JSONObject config,
+                          @Nullable Map<ExtraKeyDirection, ExtraKeyButton> swipeKeyMap,
                           @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyDisplayMap,
                           @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyAliasMap) throws JSONException {
         String keyFromConfig = getStringFromJson(config, KEY_KEY_NAME);
@@ -88,7 +111,11 @@ public class ExtraKeyButton {
             keys = new String[]{keyFromConfig};
             this.macro = false;
         } else if (macroFromConfig != null) {
-            keys = macroFromConfig.split(" ");
+            String trimmedMacro = macroFromConfig.trim();
+            if (trimmedMacro.isEmpty()) {
+                throw new JSONException("Macro must not be empty");
+            }
+            keys = trimmedMacro.split("\\s+");
             this.macro = true;
         } else {
             throw new JSONException("All keys have to specify either key or macro");
@@ -98,7 +125,7 @@ public class ExtraKeyButton {
             keys[i] = replaceAlias(extraKeyAliasMap, keys[i]);
         }
 
-        this.key = TextUtils.join(" ", keys);
+        this.key = String.join(" ", keys);
 
         String displayFromConfig = getStringFromJson(config, KEY_DISPLAY_NAME);
         if (displayFromConfig != null) {
@@ -109,7 +136,25 @@ public class ExtraKeyButton {
                 .collect(Collectors.joining(" "));
         }
 
-        this.popup = popup;
+        ExtraKeyButton[] slots = new ExtraKeyButton[ExtraKeyDirection.values().length];
+        boolean anySwipe = false;
+        boolean diagonalSwipe = false;
+        if (swipeKeyMap != null) {
+            for (Map.Entry<ExtraKeyDirection, ExtraKeyButton> entry : swipeKeyMap.entrySet()) {
+                ExtraKeyDirection dir = entry.getKey();
+                ExtraKeyButton btn = entry.getValue();
+                if (dir != null && btn != null) {
+                    slots[dir.ordinal()] = btn;
+                    anySwipe = true;
+                    if (dir.isDiagonal()) {
+                        diagonalSwipe = true;
+                    }
+                }
+            }
+        }
+        this.swipeKeys = slots;
+        this.hasAnySwipeKey = anySwipe;
+        this.hasDiagonalSwipeKeys = diagonalSwipe;
     }
 
     public String getStringFromJson(@NonNull JSONObject config, @NonNull String key) {
@@ -135,10 +180,42 @@ public class ExtraKeyButton {
         return display;
     }
 
-    /** Get {@link #popup}. */
+    /** Get the legacy swipe-up popup button ({@link ExtraKeyDirection#UP}). */
     @Nullable
     public ExtraKeyButton getPopup() {
-        return popup;
+        return getSwipeKey(ExtraKeyDirection.UP);
+    }
+
+    /** Get the secondary button bound to {@code direction}, or {@code null} if unassigned. */
+    @Nullable
+    public ExtraKeyButton getSwipeKey(@NonNull ExtraKeyDirection direction) {
+        return swipeKeys[direction.ordinal()];
+    }
+
+    /** Return an immutable map of all assigned directional swipe buttons. */
+    @NonNull
+    public Map<ExtraKeyDirection, ExtraKeyButton> getSwipeKeys() {
+        if (!hasAnySwipeKey) {
+            return Collections.emptyMap();
+        }
+        EnumMap<ExtraKeyDirection, ExtraKeyButton> map = new EnumMap<>(ExtraKeyDirection.class);
+        for (ExtraKeyDirection dir : ExtraKeyDirection.values()) {
+            ExtraKeyButton btn = swipeKeys[dir.ordinal()];
+            if (btn != null) {
+                map.put(dir, btn);
+            }
+        }
+        return Collections.unmodifiableMap(map);
+    }
+
+    /** Whether at least one swipe direction is bound on this button. */
+    public boolean hasAnySwipeKey() {
+        return hasAnySwipeKey;
+    }
+
+    /** Whether any diagonal corner swipe ({@code nw}, {@code ne}, {@code sw}, {@code se}) is bound. */
+    public boolean hasDiagonalSwipeKeys() {
+        return hasDiagonalSwipeKeys;
     }
 
     /**

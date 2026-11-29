@@ -13,6 +13,9 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.EnumMap;
+import java.util.Map;
+
 /**
  * A {@link Class} that defines the info needed by {@link ExtraKeysView} to display the extra key
  * views.
@@ -154,16 +157,14 @@ public class ExtraKeysInfo {
 
                 JSONObject jobject = normalizeKeyConfig(key);
 
-                ExtraKeyButton button;
+                Map<ExtraKeyDirection, ExtraKeyButton> swipeKeys = parseSwipeKeys(
+                    jobject, extraKeyDisplayMap, extraKeyAliasMap);
 
-                if (!jobject.has(ExtraKeyButton.KEY_POPUP)) {
-                    // no popup
+                ExtraKeyButton button;
+                if (swipeKeys.isEmpty()) {
                     button = new ExtraKeyButton(jobject, extraKeyDisplayMap, extraKeyAliasMap);
                 } else {
-                    // a popup
-                    JSONObject popupJobject = normalizeKeyConfig(jobject.get(ExtraKeyButton.KEY_POPUP));
-                    ExtraKeyButton popup = new ExtraKeyButton(popupJobject, extraKeyDisplayMap, extraKeyAliasMap);
-                    button = new ExtraKeyButton(jobject, popup, extraKeyDisplayMap, extraKeyAliasMap);
+                    button = new ExtraKeyButton(jobject, swipeKeys, extraKeyDisplayMap, extraKeyAliasMap);
                 }
 
                 buttons[i][j] = button;
@@ -171,6 +172,35 @@ public class ExtraKeysInfo {
         }
 
         return buttons;
+    }
+
+    /**
+     * Parse optional directional swipe entries ({@code nw}, {@code up}/{@code popup}, {@code ne},
+     * {@code sw}, {@code se} and their aliases) from a single key JSON object.
+     */
+    @NonNull
+    private static Map<ExtraKeyDirection, ExtraKeyButton> parseSwipeKeys(
+        @NonNull JSONObject jobject,
+        @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyDisplayMap,
+        @NonNull ExtraKeysConstants.ExtraKeyDisplayMap extraKeyAliasMap) throws JSONException {
+        Map<ExtraKeyDirection, ExtraKeyButton> swipeKeys = new EnumMap<>(ExtraKeyDirection.class);
+        for (ExtraKeyDirection direction : ExtraKeyDirection.values()) {
+            String matchedKey = null;
+            for (String candidate : direction.jsonKeys()) {
+                if (jobject.has(candidate)) {
+                    if (matchedKey != null) {
+                        throw new JSONException("Duplicate swipe direction \"" + direction.getPrimaryKey()
+                            + "\" specified via both \"" + matchedKey + "\" and \"" + candidate + "\"");
+                    }
+                    matchedKey = candidate;
+                }
+            }
+            if (matchedKey != null) {
+                JSONObject swipeJobject = normalizeKeyConfig(jobject.get(matchedKey));
+                swipeKeys.put(direction, new ExtraKeyButton(swipeJobject, extraKeyDisplayMap, extraKeyAliasMap));
+            }
+        }
+        return swipeKeys;
     }
 
     /**

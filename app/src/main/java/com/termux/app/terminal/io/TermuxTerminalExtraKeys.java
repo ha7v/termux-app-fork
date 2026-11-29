@@ -1,10 +1,13 @@
 package com.termux.app.terminal.io;
 
 import android.annotation.SuppressLint;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.drawerlayout.widget.DrawerLayout;
 
 import com.termux.app.TermuxActivity;
@@ -13,9 +16,11 @@ import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
 import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
+import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.shared.termux.settings.properties.TermuxSharedProperties;
 import com.termux.shared.termux.terminal.io.TerminalExtraKeys;
+import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
 
 import org.json.JSONException;
@@ -29,6 +34,14 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
     final TermuxTerminalSessionActivityClient mTermuxTerminalSessionActivityClient;
 
     private static final String LOG_TAG = "TermuxTerminalExtraKeys";
+    private static final String KEY_NEW_SESSION = "NEW_SESSION";
+    private static final String KEY_KILL_SESSION = "KILL_SESSION";
+    private static final long KILL_SESSION_ARM_TIMEOUT_MS = 2000L;
+
+    private final Handler mKillArmHandler = new Handler(Looper.getMainLooper());
+    @Nullable
+    private TerminalSession mArmedKillSession;
+    private final Runnable mDisarmKillRunnable = this::disarmKillSession;
 
     public TermuxTerminalExtraKeys(TermuxActivity activity, @NonNull TerminalView terminalView,
                                    TermuxTerminalViewClient termuxTerminalViewClient,
@@ -39,6 +52,12 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
         mTermuxTerminalViewClient = termuxTerminalViewClient;
         mTermuxTerminalSessionActivityClient = termuxTerminalSessionActivityClient;
 
+        setExtraKeys();
+    }
+
+    /** Reload extra-keys matrix and style from {@link TermuxSharedProperties}. */
+    public void onReloadProperties() {
+        disarmKillSession();
         setExtraKeys();
     }
 
@@ -84,6 +103,9 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
     @SuppressLint("RtlHardcoded")
     @Override
     public void onTerminalExtraKeyButtonClick(View view, String key, boolean ctrlDown, boolean altDown, boolean shiftDown, boolean fnDown) {
+        if (!KEY_KILL_SESSION.equals(key)) {
+            disarmKillSession();
+        }
         if ("KEYBOARD".equals(key)) {
             if(mTermuxTerminalViewClient != null)
                 mTermuxTerminalViewClient.onToggleSoftKeyboardRequest();
@@ -96,12 +118,58 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
         } else if ("PASTE".equals(key)) {
             if(mTermuxTerminalSessionActivityClient != null)
                 mTermuxTerminalSessionActivityClient.onPasteTextFromClipboard(null);
-        }  else if ("SCROLL".equals(key)) {
+        } else if ("SCROLL".equals(key)) {
             TerminalView terminalView = mTermuxTerminalViewClient.getActivity().getTerminalView();
             if (terminalView != null && terminalView.mEmulator != null)
                 terminalView.mEmulator.toggleAutoScrollDisabled();
+        } else if (KEY_NEW_SESSION.equals(key)) {
+            if (mTermuxTerminalSessionActivityClient != null)
+                mTermuxTerminalSessionActivityClient.addNewSession(false, null);
+        } else if (KEY_KILL_SESSION.equals(key)) {
+            handleKillSessionKey();
         } else {
             super.onTerminalExtraKeyButtonClick(view, key, ctrlDown, altDown, shiftDown, fnDown);
+        }
+    }
+
+    private void handleKillSessionKey() {
+        TerminalSession session = mActivity.getCurrentSession();
+        if (session == null) {
+            disarmKillSession();
+            return;
+        }
+        if (!session.isRunning()) {
+            disarmKillSession();
+            if (mTermuxTerminalSessionActivityClient != null)
+                mTermuxTerminalSessionActivityClient.removeFinishedSession(session);
+            return;
+        }
+        if (mArmedKillSession == session) {
+            disarmKillSession();
+            session.requestGracefulExit();
+        } else {
+            armKillSession(session);
+        }
+    }
+
+    private void armKillSession(@NonNull TerminalSession session) {
+        mKillArmHandler.removeCallbacks(mDisarmKillRunnable);
+        mArmedKillSession = session;
+        ExtraKeysView extraKeysView = mActivity.getExtraKeysView();
+        if (extraKeysView != null) {
+            extraKeysView.setDangerKey(KEY_KILL_SESSION);
+        }
+        mKillArmHandler.postDelayed(mDisarmKillRunnable, KILL_SESSION_ARM_TIMEOUT_MS);
+    }
+
+    public void disarmKillSession() {
+        mKillArmHandler.removeCallbacks(mDisarmKillRunnable);
+        if (mArmedKillSession != null) {
+            mArmedKillSession = null;
+            ExtraKeysView extraKeysView = mActivity.getExtraKeysView();
+            if (extraKeysView != null) {
+                extraKeysView.setDangerKey(null);
+            }
         }
     }
 

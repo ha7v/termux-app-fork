@@ -238,6 +238,13 @@ public final class TerminalSession extends TerminalOutput {
         notifyScreenUpdate();
     }
 
+    /** Set when the user explicitly requests closing this session so it auto-removes on exit. */
+    private volatile boolean mAutoCloseOnExit = false;
+
+    /** Pending escalation callbacks for {@link #requestGracefulExit()}, cancelled on re-entry or exit. */
+    private Runnable mGracefulExitSigtermRunnable;
+    private Runnable mGracefulExitSigkillRunnable;
+
     /** Finish this terminal session by sending SIGKILL to the shell. */
     public void finishIfRunning() {
         if (isRunning()) {
@@ -249,12 +256,84 @@ public final class TerminalSession extends TerminalOutput {
         }
     }
 
+    /**
+     * Request a graceful exit of this session: send SIGHUP to the session process group so the
+     * shell, ssh clients, and remote jobs can clean up cleanly, with delayed SIGTERM/SIGKILL
+     * fallback only if the shell refuses to exit. Marks the session to auto-close once exited.
+     */
+    public void requestGracefulExit() {
+        mAutoCloseOnExit = true;
+        final int pid;
+        synchronized (this) {
+            pid = mShellPid;
+        }
+        if (pid <= 0) return;
+
+        cancelGracefulExitTimers();
+        sendSignalToProcessGroup(pid, OsConstants.SIGHUP);
+
+        final Runnable sigkillRunnable = () -> {
+            if (isRunningWithPid(pid)) {
+                finishIfRunning();
+            }
+        };
+        final Runnable sigtermRunnable = () -> {
+            if (isRunningWithPid(pid)) {
+                sendSignalToProcessGroup(pid, OsConstants.SIGTERM);
+                synchronized (this) {
+                    if (mShellPid != pid) return;
+                    mGracefulExitSigkillRunnable = sigkillRunnable;
+                }
+                mMainThreadHandler.postDelayed(sigkillRunnable, 500);
+            }
+        };
+        synchronized (this) {
+            if (mShellPid != pid) return;
+            mGracefulExitSigtermRunnable = sigtermRunnable;
+        }
+        mMainThreadHandler.postDelayed(sigtermRunnable, 1500);
+    }
+
+    private synchronized boolean isRunningWithPid(int pid) {
+        return mShellPid == pid && mShellPid > 0;
+    }
+
+    private void cancelGracefulExitTimers() {
+        final Runnable sigterm;
+        final Runnable sigkill;
+        synchronized (this) {
+            sigterm = mGracefulExitSigtermRunnable;
+            sigkill = mGracefulExitSigkillRunnable;
+            mGracefulExitSigtermRunnable = null;
+            mGracefulExitSigkillRunnable = null;
+        }
+        if (sigterm != null) mMainThreadHandler.removeCallbacks(sigterm);
+        if (sigkill != null) mMainThreadHandler.removeCallbacks(sigkill);
+    }
+
+    public boolean isAutoCloseOnExit() {
+        return mAutoCloseOnExit;
+    }
+
+    private void sendSignalToProcessGroup(int pid, int signal) {
+        try {
+            Os.kill(-pid, signal);
+        } catch (ErrnoException e) {
+            try {
+                Os.kill(pid, signal);
+            } catch (ErrnoException e2) {
+                Logger.logWarn(mClient, LOG_TAG, "Failed sending signal " + signal + ": " + e2.getMessage());
+            }
+        }
+    }
+
     /** Cleanup resources when the process exits. */
     void cleanupResources(int exitStatus) {
         synchronized (this) {
             mShellPid = -1;
             mShellExitStatus = exitStatus;
         }
+        cancelGracefulExitTimers();
 
         // Stop the reader and writer threads, and close the I/O streams
         mTerminalToProcessIOQueue.close();
