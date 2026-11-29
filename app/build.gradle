@@ -91,6 +91,9 @@ android {
             minifyEnabled true
             shrinkResources false // Reproducible builds
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // The repository only ships the shared test key. Sign release with it too, so a release
+            // build can replace a debug build in place (the official GitHub builds use it as well).
+            signingConfig signingConfigs.debug
         }
 
         debug {
@@ -239,5 +242,10 @@ task downloadBootstraps() {
 afterEvaluate {
     android.applicationVariants.all { variant ->
         variant.javaCompileProvider.get().dependsOn(downloadBootstraps)
+    }
+    // The native build embeds the bootstrap zips with .incbin, so it must wait for them to be
+    // downloaded too. javaCompile alone does not order it before buildNdkBuild*.
+    tasks.matching { it.name.startsWith("buildNdkBuild") }.configureEach {
+        dependsOn(downloadBootstraps)
     }
 }
