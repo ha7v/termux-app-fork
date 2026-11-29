@@ -145,6 +145,14 @@ public final class TermuxPreferenceConstants {
         public static final int DEFAULT_VALUE_KEY_DRAWER_GESTURE_EXCLUSION_WIDTH = 30;
 
         /**
+         * Defines the key for whether to reverse the two-finger horizontal session swipe direction.
+         * Default is {@code false} (swipe left for next session, right for previous).
+         */
+        public static final String KEY_REVERSE_SESSION_SWIPE = "reverse_session_swipe";
+        public static final boolean DEFAULT_VALUE_KEY_REVERSE_SESSION_SWIPE = false;
+
+
+        /**
          * Defines the key for whether to always keep screen on.
          */
         public static final String KEY_KEEP_SCREEN_ON = "screen_always_on";

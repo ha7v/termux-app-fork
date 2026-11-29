@@ -140,8 +140,15 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
      * Should be called when mActivity.onStop() is called
      */
     public void onStop() {
-        // Stop terminal cursor blinking if enabled
-        setTerminalCursorBlinkerState(false);
+        // Stop terminal cursor blinking if enabled. If a newer TermuxActivity has already claimed
+        // the service session client before our deferred onStop() runs, only cancel this view's
+        // local handler callbacks so we do not disable cursor blinking on the shared emulator.
+        if (mActivity.getTermuxService() != null &&
+            mActivity.getTermuxService().getTermuxTerminalSessionClient() != mTermuxTerminalSessionActivityClient) {
+            mActivity.getTerminalView().stopTerminalCursorBlinker();
+        } else {
+            setTerminalCursorBlinkerState(false);
+        }
     }
 
     /**
@@ -200,7 +207,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     @Override
     public float onScale(float scale) {
-        if (scale < 0.9f || scale > 1.1f) {
+        if (scale < 0.85f || scale > 1.15f) {
             boolean increase = scale > 1.f;
             changeFontSize(increase);
             return 1.0f;
@@ -211,16 +218,38 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
 
     @Override
+    public boolean shouldInterceptModifiedTap(MotionEvent e) {
+        return isControlModifierActive(e) && extractUrlAt(e) != null;
+    }
+
+    @Override
+    public boolean onModifiedSingleTap(MotionEvent e) {
+        if (!isControlModifierActive(e)) return false;
+        String url = extractUrlAt(e);
+        if (url == null) return false;
+
+        // Consume any latched ExtraKeys CTRL/SHIFT now that a URL tap actually matched.
+        readControlKey();
+        boolean copyOnly = (e.getMetaState() & KeyEvent.META_SHIFT_ON) != 0 || readShiftKey();
+        if (copyOnly) {
+            ShareUtils.copyTextToClipboard(mActivity, url,
+                mActivity.getString(R.string.msg_select_url_copied_to_clipboard));
+        } else {
+            ShareUtils.openUrl(mActivity, url);
+        }
+        return true;
+    }
+
+    @Override
     public void onSingleTapUp(MotionEvent e) {
-        TerminalEmulator term = mActivity.getCurrentSession().getEmulator();
+        TerminalSession session = mActivity.getCurrentSession();
+        if (session == null) return;
+        TerminalEmulator term = session.getEmulator();
+        if (term == null) return;
 
         if (mActivity.getProperties().shouldOpenTerminalTranscriptURLOnClick()) {
-            int[] columnAndRow = mActivity.getTerminalView().getColumnAndRow(e, true);
-            String wordAtTap = term.getScreen().getWordAtLocation(columnAndRow[0], columnAndRow[1]);
-            LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(wordAtTap);
-
-            if (!urlSet.isEmpty()) {
-                String url = (String) urlSet.iterator().next();
+            String url = extractUrlAt(e);
+            if (url != null) {
                 ShareUtils.openUrl(mActivity, url);
                 return;
             }
@@ -235,6 +264,37 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             else
                 Logger.logVerbose(LOG_TAG, "Not showing soft keyboard onSingleTapUp since its disabled");
         }
+    }
+
+    @Override
+    public boolean isShiftModifierActive(MotionEvent e) {
+        return (e.getMetaState() & KeyEvent.META_SHIFT_ON) != 0 ||
+            peekExtraKeysSpecialButton(SpecialButton.SHIFT);
+    }
+
+    private boolean isControlModifierActive(MotionEvent e) {
+        return (e.getMetaState() & KeyEvent.META_CTRL_ON) != 0 ||
+            mVirtualControlKeyDown ||
+            peekExtraKeysSpecialButton(SpecialButton.CTRL);
+    }
+
+    private String extractUrlAt(MotionEvent e) {
+        TerminalSession session = mActivity.getCurrentSession();
+        TerminalView terminalView = mActivity.getTerminalView();
+        if (session == null || terminalView == null) return null;
+        TerminalEmulator term = session.getEmulator();
+        if (term == null) return null;
+
+        int[] columnAndRow = terminalView.getColumnAndRow(e, true);
+        int col = columnAndRow[0];
+        int row = columnAndRow[1];
+        if (col < 0 || col >= term.mColumns || row < -term.getScreen().getActiveTranscriptRows() || row >= term.mRows) {
+            return null;
+        }
+        String wordAtTap = term.getScreen().getWordAtLocation(col, row);
+        LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(wordAtTap);
+        if (urlSet.isEmpty()) return null;
+        return urlSet.iterator().next().toString();
     }
 
     @Override
@@ -307,6 +367,23 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         // can be checked. Peek Shift first so non-clipboard chords never consume a latched Shift.
         if (!controlDown || text.length() != 1) return false;
         return handleVirtualClipboardShortcut(text.charAt(0), controlDown);
+    }
+
+    @SuppressLint("RtlHardcoded")
+    @Override
+    public boolean onThreeFingerTap() {
+        mActivity.getDrawer().openDrawer(Gravity.LEFT);
+        return true;
+    }
+
+    @Override
+    public boolean onSessionSwipe(boolean forward) {
+        TermuxAppSharedPreferences preferences = mActivity.getPreferences();
+        if (preferences != null && preferences.isSessionSwipeReversed()) {
+            forward = !forward;
+        }
+        mTermuxTerminalSessionActivityClient.switchToSession(forward);
+        return true;
     }
 
     @SuppressLint("RtlHardcoded")

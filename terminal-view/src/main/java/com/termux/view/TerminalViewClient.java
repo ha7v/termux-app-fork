@@ -28,6 +28,34 @@ public interface TerminalViewClient {
      */
     void onSingleTapUp(MotionEvent e);
 
+    /**
+     * Whether a primary click/tap at {@code event} carries a modifier (such as {@code Ctrl+Click}
+     * on a URL) that should be intercepted by the client instead of being forwarded to mouse-aware
+     * terminal programs on button press.
+     */
+    default boolean shouldInterceptModifiedTap(MotionEvent event) {
+        return false;
+    }
+
+    /**
+     * Handle a modified single tap or primary mouse click (such as {@code Ctrl+Click} to open a URL
+     * or {@code Ctrl+Shift+Click} to copy it), taking precedence over terminal mouse tracking.
+     *
+     * @return {@code true} if the tap was consumed.
+     */
+    default boolean onModifiedSingleTap(MotionEvent event) {
+        return false;
+    }
+
+    /**
+     * Whether {@code Shift} is active for {@code event} (either held on a hardware keyboard or
+     * latched on the extra keys bar, without consuming a latched modifier yet), used to let
+     * {@code Shift+Left} bypass TUI mouse tracking on an external mouse.
+     */
+    default boolean isShiftModifierActive(MotionEvent event) {
+        return (event.getMetaState() & KeyEvent.META_SHIFT_ON) != 0;
+    }
+
     boolean shouldBackButtonBeMappedToEscape();
 
     boolean shouldEnforceCharBasedInput();
@@ -81,6 +109,20 @@ public interface TerminalViewClient {
      * cleared and the text be written as usual.
      */
     default boolean onTextInputWhileSelectingText(CharSequence text, boolean controlDown) {
+        return false;
+    }
+
+    /** Called on a three-finger tap, used to open the session drawer. */
+    default boolean onThreeFingerTap() {
+        return false;
+    }
+
+    /**
+     * Called on a two-finger horizontal swipe.
+     *
+     * @param forward {@code true} to switch to the next session, {@code false} for the previous one.
+     */
+    default boolean onSessionSwipe(boolean forward) {
         return false;
     }
 

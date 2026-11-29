@@ -1,0 +1,133 @@
+package com.termux.view;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Activity;
+import android.app.Application;
+import android.graphics.Typeface;
+import android.os.SystemClock;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+
+import com.termux.terminal.TerminalEmulator;
+import com.termux.terminal.TerminalOutput;
+import com.termux.terminal.TerminalSession;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
+
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(application = Application.class)
+public class TerminalViewMotionTest {
+
+    private static final TerminalViewClient NO_OP_CLIENT = new TerminalViewClient() {
+        @Override public float onScale(float scale) { return 1.0f; }
+        @Override public void onSingleTapUp(MotionEvent e) {}
+        @Override public boolean shouldBackButtonBeMappedToEscape() { return false; }
+        @Override public boolean shouldEnforceCharBasedInput() { return false; }
+        @Override public boolean shouldUseCtrlSpaceWorkaround() { return false; }
+        @Override public boolean isTerminalViewSelected() { return true; }
+        @Override public void copyModeChanged(boolean copyMode) {}
+        @Override public boolean onKeyDown(int keyCode, KeyEvent e, TerminalSession session) { return false; }
+        @Override public boolean onKeyUp(int keyCode, KeyEvent e) { return false; }
+        @Override public boolean onLongPress(MotionEvent event) { return false; }
+        @Override public boolean readControlKey() { return false; }
+        @Override public boolean readAltKey() { return false; }
+        @Override public boolean readShiftKey() { return false; }
+        @Override public boolean readFnKey() { return false; }
+        @Override public boolean onCodePoint(int codePoint, boolean ctrlDown, TerminalSession session) { return false; }
+        @Override public void onEmulatorSet() {}
+        @Override public void logError(String tag, String message) {}
+        @Override public void logWarn(String tag, String message) {}
+        @Override public void logInfo(String tag, String message) {}
+        @Override public void logDebug(String tag, String message) {}
+        @Override public void logVerbose(String tag, String message) {}
+        @Override public void logStackTraceWithMessage(String tag, String message, Exception e) {}
+        @Override public void logStackTrace(String tag, Exception e) {}
+    };
+
+    private static void ensureNonZeroFontMetrics(TerminalRenderer renderer) throws Exception {
+        if (renderer.mFontLineSpacing <= 0) {
+            Field spacing = TerminalRenderer.class.getDeclaredField("mFontLineSpacing");
+            spacing.setAccessible(true);
+            spacing.setInt(renderer, 20);
+            Field spacingAndAscent = TerminalRenderer.class.getDeclaredField("mFontLineSpacingAndAscent");
+            spacingAndAscent.setAccessible(true);
+            spacingAndAscent.setInt(renderer, 4);
+        }
+        if (renderer.mFontWidth <= 0f) {
+            Field width = TerminalRenderer.class.getDeclaredField("mFontWidth");
+            width.setAccessible(true);
+            width.setFloat(renderer, 10f);
+        }
+    }
+
+    @Test
+    public void dragAutoScrollDoesNotStarveUnderFrequentMoveEvents() throws Exception {
+        Activity activity = Robolectric.buildActivity(Activity.class).create().start().resume().visible().get();
+        TerminalView view = new TerminalView(activity, null);
+        view.setTerminalViewClient(NO_OP_CLIENT);
+        view.setTextSize(20);
+        view.setTypeface(Typeface.MONOSPACE);
+        ensureNonZeroFontMetrics(view.mRenderer);
+        activity.setContentView(view, new ViewGroup.LayoutParams(400, 400));
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY));
+        view.layout(0, 0, 400, 400);
+
+        TerminalOutput output = new TerminalOutput() {
+            @Override public void write(byte[] data, int offset, int count) {}
+            @Override public void titleChanged(String oldTitle, String newTitle) {}
+            @Override public void onCopyTextToClipboard(String text) {}
+            @Override public void onPasteTextFromClipboard() {}
+            @Override public void onBell() {}
+            @Override public void onColorsChanged() {}
+        };
+        TerminalEmulator emulator = new TerminalEmulator(output, 40, 10, 10, 20, 100, null);
+        StringBuilder lines = new StringBuilder();
+        for (int i = 0; i < 30; i++) {
+            lines.append("line ").append(i).append(" word\r\n");
+        }
+        byte[] bytes = lines.toString().getBytes(StandardCharsets.UTF_8);
+        emulator.append(bytes, bytes.length);
+        view.mEmulator = emulator;
+        assertTrue(emulator.getScreen().getActiveTranscriptRows() >= 15);
+        assertEquals(0, view.mTopRow);
+
+        // Long-hold at center until stage 1 word selection triggers (450ms).
+        long t0 = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(t0, t0, MotionEvent.ACTION_DOWN, 200f, 200f, 0);
+        view.onTouchEvent(down);
+        down.recycle();
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+
+        // Drag into the top edge zone and keep sending jittering MOVE events every 16ms (~60Hz).
+        // Previously each MOVE cancelled and rescheduled the 60ms timer, starving auto-scroll completely.
+        for (int frame = 1; frame <= 12; frame++) {
+            float jitterY = (frame % 2 == 0) ? 4f : 6f;
+            MotionEvent move = MotionEvent.obtain(t0, t0 + 500 + frame * 16L, MotionEvent.ACTION_MOVE, 200f, jitterY, 0);
+            view.onTouchEvent(move);
+            move.recycle();
+            ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS);
+        }
+
+        assertTrue("Expected drag auto-scroll to scroll into transcript despite 60Hz MOVE jitter, mTopRow=" + view.mTopRow,
+            view.mTopRow <= -2);
+
+        MotionEvent up = MotionEvent.obtain(t0, t0 + 800, MotionEvent.ACTION_UP, 200f, 5f, 0);
+        view.onTouchEvent(up);
+        up.recycle();
+    }
+}

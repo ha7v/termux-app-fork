@@ -60,6 +60,7 @@
 
 
     <!-- Terminal Popup -->
+    <string name="action_paste_text">Paste</string>
     <string name="action_select_url">Select URL</string>
     <string name="title_select_url_dialog">Click URL to copy or long press to open</string>
     <string name="title_select_url_none_found">No URL found in the terminal.</string>
@@ -215,6 +216,11 @@
 
                 <!-- Edge Gesture Exclusion Width -->
                 <string name="termux_terminal_view_drawer_gesture_exclusion_width_title">Edge Gesture Exclusion Width</string>
+
+                <!-- Reverse Two-Finger Session Swipe -->
+                <string name="termux_terminal_view_reverse_session_swipe_title">Reverse Session Swipe</string>
+                <string name="termux_terminal_view_reverse_session_swipe_off">Two-finger swipe left for next session, right for previous. (Default)</string>
+                <string name="termux_terminal_view_reverse_session_swipe_on">Two-finger swipe right for next session, left for previous.</string>
 
 
 

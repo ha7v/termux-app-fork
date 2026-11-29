@@ -22,14 +22,11 @@ final class GestureAndScaleRecognizer {
         boolean onDown(float x, float y);
 
         boolean onUp(MotionEvent e);
-
-        void onLongPress(MotionEvent e);
     }
 
     private final GestureDetector mGestureDetector;
     private final ScaleGestureDetector mScaleDetector;
     final Listener mListener;
-    boolean isAfterLongPress;
 
     public GestureAndScaleRecognizer(Context context, Listener listener) {
         mListener = listener;
@@ -49,13 +46,10 @@ final class GestureAndScaleRecognizer {
             public boolean onDown(MotionEvent e) {
                 return mListener.onDown(e.getX(), e.getY());
             }
-
-            @Override
-            public void onLongPress(MotionEvent e) {
-                mListener.onLongPress(e);
-                isAfterLongPress = true;
-            }
         }, null, true /* ignoreMultitouch */);
+        // Single-finger hold timing (two-stage hold and hold-to-drag selection) is managed by
+        // SingleFingerHoldDetector so movement events keep flowing after the hold triggers.
+        mGestureDetector.setIsLongpressEnabled(false);
 
         mGestureDetector.setOnDoubleTapListener(new GestureDetector.OnDoubleTapListener() {
             @Override
@@ -89,24 +83,11 @@ final class GestureAndScaleRecognizer {
     }
 
     public void onTouchEvent(MotionEvent event) {
-        mGestureDetector.onTouchEvent(event);
         mScaleDetector.onTouchEvent(event);
-        switch (event.getAction()) {
-            case MotionEvent.ACTION_DOWN:
-                isAfterLongPress = false;
-                break;
-            case MotionEvent.ACTION_UP:
-                if (!isAfterLongPress) {
-                    // This behaviour is desired when in e.g. vim with mouse events, where we do not
-                    // want to move the cursor when lifting finger after a long press.
-                    mListener.onUp(event);
-                }
-                break;
+        mGestureDetector.onTouchEvent(event);
+        if (event.getAction() == MotionEvent.ACTION_UP) {
+            mListener.onUp(event);
         }
-    }
-
-    public boolean isInProgress() {
-        return mScaleDetector.isInProgress();
     }
 
 }
