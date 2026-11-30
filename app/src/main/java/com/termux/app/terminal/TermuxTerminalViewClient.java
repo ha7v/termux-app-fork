@@ -367,10 +367,13 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     @Override
     public boolean onTextInputWhileSelectingText(CharSequence text, boolean controlDown) {
-        // Text input cannot carry the modifier keys, so only the Ctrl latched on the extra keys bar
-        // can be checked. Peek Shift first so non-clipboard chords never consume a latched Shift.
+        return onTextInputWhileSelectingText(text, controlDown, false, false);
+    }
+
+    @Override
+    public boolean onTextInputWhileSelectingText(CharSequence text, boolean controlDown, boolean altDown, boolean shiftDown) {
         if (!controlDown || text.length() != 1) return false;
-        return handleVirtualClipboardShortcut(text.charAt(0), controlDown);
+        return handleVirtualClipboardShortcut(text.charAt(0), controlDown, altDown, shiftDown);
     }
 
     @SuppressLint("RtlHardcoded")
@@ -550,15 +553,20 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     @Override
     public boolean onCodePoint(final int codePoint, boolean ctrlDown, TerminalSession session) {
-        // The extra keys bar delivers the character of a key instead of a `KeyEvent`, so the clipboard
-        // shortcuts are resolved here for it without speculatively consuming sticky `Shift`.
-        if (handleVirtualClipboardShortcut(codePoint, ctrlDown))
+        return onCodePoint(codePoint, ctrlDown, false, false, session);
+    }
+
+    @Override
+    public boolean onCodePoint(final int codePoint, boolean ctrlDown, boolean altDown, boolean shiftDown, TerminalSession session) {
+        // The extra keys bar and soft keyboard deliver code points instead of KeyEvents, so
+        // clipboard shortcuts are resolved here using the exact modifier snapshot from TerminalView.
+        if (handleVirtualClipboardShortcut(codePoint, ctrlDown, altDown, shiftDown))
             return true;
 
         if (mVirtualFnKeyDown) {
             int resultingKeyCode = -1;
             int resultingCodePoint = -1;
-            boolean altDown = false;
+            boolean virtualFnAltDown = false;
             int lowerCase = Character.toLowerCase(codePoint);
             switch (lowerCase) {
                 // Arrow keys.
@@ -630,7 +638,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 case 'f': // alf+f, jumping forward in readline.
                 case 'x': // alt+x, common in emacs.
                     resultingCodePoint = lowerCase;
-                    altDown = true;
+                    virtualFnAltDown = true;
                     break;
 
                 // Volume control.
@@ -652,7 +660,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 TerminalEmulator term = session.getEmulator();
                 session.write(KeyHandler.getCode(resultingKeyCode, 0, term.isCursorKeysApplicationMode(), term.isKeypadApplicationMode()));
             } else if (resultingCodePoint != -1) {
-                session.writeCodePoint(altDown, resultingCodePoint);
+                session.writeCodePoint(virtualFnAltDown, resultingCodePoint);
             }
             return true;
         } else if (ctrlDown) {
@@ -1107,23 +1115,13 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     /**
      * Resolve and execute a clipboard shortcut coming from virtual input (soft keyboard or extra
-     * keys bar). Peeks sticky {@code SHIFT} before resolving and consumes it only if a clipboard
-     * action actually runs, avoiding speculative modifier loss on non-matching chords.
+     * keys bar) using the exact modifier snapshot already read by {@link TerminalView}.
      */
-    private boolean handleVirtualClipboardShortcut(int codePoint, boolean ctrlDown) {
-        if (!ctrlDown || (codePoint != 'c' && codePoint != 'C' && codePoint != 'v' && codePoint != 'V')) {
+    private boolean handleVirtualClipboardShortcut(int codePoint, boolean ctrlDown, boolean altDown, boolean shiftDown) {
+        if (!ctrlDown || altDown || (codePoint != 'c' && codePoint != 'C' && codePoint != 'v' && codePoint != 'V')) {
             return false;
         }
-        boolean shiftFromBar = peekExtraKeysSpecialButton(SpecialButton.SHIFT);
-        ClipboardShortcut.Action action = resolveClipboardShortcut(
-            codePoint, ctrlDown, Character.isUpperCase(codePoint) || shiftFromBar, false);
-        if (!performClipboardAction(action)) {
-            return false;
-        }
-        if (shiftFromBar) {
-            readShiftKey();
-        }
-        return true;
+        return performClipboardAction(resolveClipboardShortcut(codePoint, ctrlDown, shiftDown, altDown));
     }
 
     /**

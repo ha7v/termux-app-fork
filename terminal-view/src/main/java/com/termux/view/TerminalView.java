@@ -165,6 +165,12 @@ public final class TerminalView extends View {
     private BaseInputConnection mInputConnection;
 
     /**
+     * Monotonic generation counter incremented whenever the attached session changes or a new
+     * {@link InputConnection} is created, so queued callbacks from stale connections are rejected.
+     */
+    private long mInputConnectionGeneration;
+
+    /**
      * True while {@link InputConnection#finishComposingText()} is flushing already-typed composing
      * text so latched ExtraKeys modifiers ({@code CTRL}/{@code ALT}/{@code SHIFT}) are preserved
      * for the subsequent key event (e.g. {@code ExtraKeys SHIFT + Enter}) instead of being consumed
@@ -440,6 +446,9 @@ public final class TerminalView extends View {
     public boolean attachSession(TerminalSession session) {
         if (session == mTermSession) return false;
 
+        final boolean hadInputConnection = mInputConnection != null;
+        discardComposingAndInvalidateInputConnection();
+
         cancelFling();
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
@@ -462,7 +471,31 @@ public final class TerminalView extends View {
         // Wait with enabling the scrollbar until we have a terminal to get scroll position from.
         setVerticalScrollBarEnabled(true);
 
+        if (hadInputConnection) {
+            restartInput();
+        }
+
         return true;
+    }
+
+    /**
+     * Discard any in-progress IME composing text and invalidate the active {@link InputConnection}
+     * generation so delayed callbacks from a previous session cannot write into the newly attached
+     * session.
+     */
+    private void discardComposingAndInvalidateInputConnection() {
+        mInputConnectionGeneration++;
+        if (mInputConnection != null) {
+            Editable editable = mInputConnection.getEditable();
+            if (editable != null) {
+                BaseInputConnection.removeComposingSpans(editable);
+                editable.clear();
+            }
+            mInputConnection = null;
+        }
+        mCursorUpdateMode = 0;
+        mHasLastCursorAnchorInfo = false;
+        mIsFinishingComposingText = false;
     }
 
     @Override
@@ -517,10 +550,19 @@ public final class TerminalView extends View {
         // the terminal in landscape or large screen mode, where the terminal itself is already big enough.
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
 
+        final TerminalSession boundSession = mTermSession;
+        final long connectionGeneration = ++mInputConnectionGeneration;
         mInputConnection = new BaseInputConnection(this, true) {
+
+            private boolean isCurrentConnection() {
+                return connectionGeneration == mInputConnectionGeneration
+                    && boundSession != null
+                    && boundSession == mTermSession;
+            }
 
             @Override
             public boolean requestCursorUpdates(int cursorUpdateMode) {
+                if (!isCurrentConnection()) return false;
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mClient.logInfo(LOG_TAG, "IME: requestCursorUpdates(" + cursorUpdateMode + ")");
                 }
@@ -531,8 +573,28 @@ public final class TerminalView extends View {
             }
 
             @Override
+            public boolean setComposingText(CharSequence text, int newCursorPosition) {
+                if (!isCurrentConnection()) return false;
+                return super.setComposingText(text, newCursorPosition);
+            }
+
+            @Override
+            public boolean setComposingRegion(int start, int end) {
+                if (!isCurrentConnection()) return false;
+                return super.setComposingRegion(start, end);
+            }
+
+            @Override
             public boolean finishComposingText() {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "IME: finishComposingText()");
+                if (!isCurrentConnection()) {
+                    Editable editable = getEditable();
+                    if (editable != null) {
+                        BaseInputConnection.removeComposingSpans(editable);
+                        editable.clear();
+                    }
+                    return false;
+                }
                 super.finishComposingText();
                 if (mEmulator == null) {
                     getEditable().clear();
@@ -554,9 +616,20 @@ public final class TerminalView extends View {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mClient.logInfo(LOG_TAG, "IME: commitText(\"" + text + "\", " + newCursorPosition + ")");
                 }
+                if (!isCurrentConnection()) {
+                    Editable editable = getEditable();
+                    if (editable != null) {
+                        BaseInputConnection.removeComposingSpans(editable);
+                        editable.clear();
+                    }
+                    return false;
+                }
                 super.commitText(text, newCursorPosition);
 
-                if (mEmulator == null) return true;
+                if (mEmulator == null) {
+                    getEditable().clear();
+                    return true;
+                }
 
                 Editable content = getEditable();
                 sendTextToTerminal(content);
@@ -569,10 +642,17 @@ public final class TerminalView extends View {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mClient.logInfo(LOG_TAG, "IME: deleteSurroundingText(" + leftLength + ", " + rightLength + ")");
                 }
+                if (!isCurrentConnection()) return false;
                 // The stock Samsung keyboard with 'Auto check spelling' enabled sends leftLength > 1.
                 KeyEvent deleteKey = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL);
                 for (int i = 0; i < leftLength; i++) sendKeyEvent(deleteKey);
                 return super.deleteSurroundingText(leftLength, rightLength);
+            }
+
+            @Override
+            public boolean sendKeyEvent(KeyEvent event) {
+                if (!isCurrentConnection()) return false;
+                return super.sendKeyEvent(event);
             }
 
             void sendTextToTerminal(CharSequence text) {
@@ -585,12 +665,15 @@ public final class TerminalView extends View {
                 // ExtraKeys SHIFT/CTRL/ALT meant for the following key (e.g. Shift+Enter) is lost.
                 final boolean consumeModifiers = !mIsFinishingComposingText;
                 final boolean controlDown = consumeModifiers && mClient.readControlKey();
+                final boolean altDown = consumeModifiers && mClient.readAltKey();
+                final boolean shiftDown = consumeModifiers && mClient.readShiftKey();
                 // The client may want to act on the selected text, like copying it on Ctrl+C, and it
                 // has to get the chance before the selection is cleared below. Key events get the
                 // same chance in onKeyDown().
-                if (consumeModifiers && isSelectingText() && mClient.onTextInputWhileSelectingText(text, controlDown)) return;
-                final boolean altDown = consumeModifiers && mClient.readAltKey();
-                final boolean shiftDown = consumeModifiers && mClient.readShiftKey();
+                if (consumeModifiers && isSelectingText() &&
+                    mClient.onTextInputWhileSelectingText(text, controlDown, altDown, shiftDown)) {
+                    return;
+                }
                 stopTextSelectionMode();
                 for (int i = 0; i < textLengthInChars; i++) {
                     char firstChar = text.charAt(i);
@@ -1720,10 +1803,10 @@ public final class TerminalView extends View {
 
         final boolean controlDown = controlDownFromEvent || (readClientModifiers && mClient.readControlKey());
         final boolean altDown = leftAltDownFromEvent || (readClientModifiers && mClient.readAltKey());
-
-        if (mClient.onCodePoint(codePoint, controlDown, mTermSession)) return;
-
         final boolean shiftDown = shiftDownFromEvent || (readClientModifiers && mClient.readShiftKey());
+
+        if (mClient.onCodePoint(codePoint, controlDown, altDown, shiftDown, mTermSession)) return;
+
         if (!shiftDownFromEvent && shiftDown && codePoint >= 32) {
             codePoint = Character.toUpperCase(codePoint);
         }
@@ -2398,6 +2481,7 @@ public final class TerminalView extends View {
 
         stopTerminalCursorBlinker();
         cancelFling();
+        discardComposingAndInvalidateInputConnection();
         removeCallbacks(mCursorAnchorInfoUpdateRunnable);
         mCursorAnchorInfoUpdatePending = false;
         mHasLastCursorAnchorInfo = false;
