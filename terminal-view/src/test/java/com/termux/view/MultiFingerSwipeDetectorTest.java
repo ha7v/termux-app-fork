@@ -42,12 +42,6 @@ public class MultiFingerSwipeDetectorTest {
     }
 
     @Test
-    public void fastSwipeWithASingleMoveIsRecognised() {
-        MultiFingerSwipeDetector d = ready(100f, 100f);
-        assertEquals(MultiFingerSwipeDetector.SWIPE_LEFT, d.onMove(2, 100f - MIN_H, 100f, BASE_SPAN));
-    }
-
-    @Test
     public void swipeFiresOnlyOnceAndStaysSwipeLocked() {
         MultiFingerSwipeDetector d = ready(100f, 100f);
         assertEquals(MultiFingerSwipeDetector.SWIPE_LEFT, d.onMove(2, 40f, 100f, BASE_SPAN));

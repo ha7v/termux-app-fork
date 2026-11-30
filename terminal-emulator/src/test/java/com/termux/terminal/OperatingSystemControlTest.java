@@ -167,15 +167,7 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 		// Small OSC 52 payload (reporter's working case in
 		// https://github.com/termux/termux-app/issues/5324) must be consumed
 		// as OSC and must not leak onto the screen.
-		byte[] payload = new byte[6000];
-		for (int i = 0; i < payload.length; i++) payload[i] = 'X';
-		String base64 = java.util.Base64.getEncoder().encodeToString(payload);
-
-		withTerminalSized(10, 5);
-		enterString("\033]52;c;" + base64 + "\007");
-		assertLinesAre("          ", "          ", "          ", "          ", "          ");
-		assertEquals(1, mOutput.clipboardPuts.size());
-		assertEquals(6000, mOutput.clipboardPuts.get(0).length());
+		assertOsc52PayloadIsConsumed(6000);
 	}
 
 	public void testOsc52LargePayloadIsNotTruncated() {
@@ -185,17 +177,20 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 		// https://github.com/termux/termux-app/issues/5324.
 		// 20000 bytes -> 26668 base64 chars: over the 16384 default, under
 		// the ~100KB limit set for OSC 52.
-		byte[] payload = new byte[20000];
-		for (int i = 0; i < payload.length; i++) payload[i] = 'X';
+		assertOsc52PayloadIsConsumed(20000);
+	}
+
+	private void assertOsc52PayloadIsConsumed(int payloadSize) {
+		byte[] payload = new byte[payloadSize];
+		Arrays.fill(payload, (byte) 'X');
 		String base64 = java.util.Base64.getEncoder().encodeToString(payload);
 
 		withTerminalSized(10, 5);
 		enterString("\033]52;c;" + base64 + "\007");
-		// The whole sequence must be consumed as OSC: none of the payload
-		// may leak onto the screen.
+		// The whole sequence must be consumed as OSC: none may leak onto the screen.
 		assertLinesAre("          ", "          ", "          ", "          ", "          ");
 		assertEquals(1, mOutput.clipboardPuts.size());
-		assertEquals(20000, mOutput.clipboardPuts.get(0).length());
+		assertEquals(new String(payload, StandardCharsets.UTF_8), mOutput.clipboardPuts.get(0));
 	}
 
 	public void testResettingTerminalResetsColor() throws Exception {
