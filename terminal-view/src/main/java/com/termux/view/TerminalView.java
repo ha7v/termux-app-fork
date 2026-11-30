@@ -1082,11 +1082,7 @@ public final class TerminalView extends View {
                 break;
             case FINISH_TEXT_SELECTION:
                 stopHoldTimersAndAutoScroll();
-                if (mTextSelectionCursorController != null) {
-                    requestFocus();
-                    mTextSelectionCursorController.finishDragSelection();
-                    mClient.copyModeChanged(isSelectingText());
-                }
+                finishDragSelection();
                 break;
             case CANCEL_TEXT_SELECTION:
                 stopHoldTimersAndAutoScroll();
@@ -1237,11 +1233,7 @@ public final class TerminalView extends View {
             case FINISH_TEXT_SELECTION:
                 stopMouseHoldTimersAndAutoScroll();
                 requestParentDisallowIntercept(false);
-                if (mTextSelectionCursorController != null) {
-                    requestFocus();
-                    mTextSelectionCursorController.finishDragSelection();
-                    mClient.copyModeChanged(isSelectingText());
-                }
+                finishDragSelection();
                 break;
             case CANCEL_TEXT_SELECTION:
                 stopMouseHoldTimersAndAutoScroll();
@@ -1285,6 +1277,14 @@ public final class TerminalView extends View {
     private void beginHoldDragSelection(float x, float y) {
         if (mEmulator == null || mRenderer == null) return;
         getTextSelectionCursorController().beginDragSelection(pixelToCol(x), pixelToRow(y));
+    }
+
+    private void finishDragSelection() {
+        if (mTextSelectionCursorController != null) {
+            requestFocus();
+            mTextSelectionCursorController.finishDragSelection();
+            mClient.copyModeChanged(isSelectingText());
+        }
     }
 
     private void updateHoldDragSelection(float x, float y) {

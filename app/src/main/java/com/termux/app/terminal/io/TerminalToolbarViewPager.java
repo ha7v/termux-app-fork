@@ -328,7 +328,7 @@ public class TerminalToolbarViewPager extends ViewPager {
                     int idx = ev.findPointerIndex(mPageZeroController.getActivePointerId());
                     if (idx >= 0) {
                         PageZeroSwipeController.MoveEvent moveEvent = mPageZeroController.onCapturedMove(
-                            ev.getX(idx), ev.getY(idx), getClientWidthPx());
+                            ev.getX(idx), getClientWidthPx());
                         if (moveEvent == PageZeroSwipeController.MoveEvent.JUST_DETACHED_LEFT) {
                             int startScroll = getScrollX();
                             cancelSpringAnimatorOnly();
@@ -428,8 +428,7 @@ public class TerminalToolbarViewPager extends ViewPager {
             return false;
         }
         if (mPageZeroController.isEligible()) {
-            float absDx = Math.abs(ev.getX(idx) - mPageZeroController.getDownX());
-            if (mPageZeroController.onCapture(ev.getEventTime(), absDx)) {
+            if (mPageZeroController.onCapture(ev.getEventTime())) {
                 mPageZeroIntercepted = true;
                 requestParentDisallowIntercept(true);
                 return true;
@@ -873,7 +872,6 @@ public class TerminalToolbarViewPager extends ViewPager {
         private long mDownTimeMs;
         private float mDownX;
         private float mDownY;
-        private float mCaptureOriginAbsDx;
 
         private boolean mDraggedLeft;
         private boolean mDraggedRight;
@@ -905,7 +903,6 @@ public class TerminalToolbarViewPager extends ViewPager {
             mDownTimeMs = eventTimeMs;
             mDownX = x;
             mDownY = y;
-            mCaptureOriginAbsDx = mMinInterceptPx;
             mDraggedLeft = false;
             mDraggedRight = false;
             mDetachedLeft = false;
@@ -930,7 +927,8 @@ public class TerminalToolbarViewPager extends ViewPager {
             }
         }
 
-        boolean onCapture(long eventTimeMs, float initialAbsDx) {
+        /** Called after the horizontal swipe gate has accepted the intercept threshold. */
+        boolean onCapture(long eventTimeMs) {
             if (!mEligible) return false;
             if (mCaptured) return true;
             if (eventTimeMs - mDownTimeMs >= mLongPressTimeoutMs) {
@@ -939,11 +937,10 @@ public class TerminalToolbarViewPager extends ViewPager {
                 return false;
             }
             mCaptured = true;
-            mCaptureOriginAbsDx = Math.min(Math.max(0f, initialAbsDx), mMinInterceptPx);
             return true;
         }
 
-        MoveEvent onCapturedMove(float x, float y, int toolbarWidthPx) {
+        MoveEvent onCapturedMove(float x, int toolbarWidthPx) {
             if (!mEligible || !mCaptured) {
                 return MoveEvent.NONE;
             }
@@ -987,7 +984,7 @@ public class TerminalToolbarViewPager extends ViewPager {
             }
             float width = effectiveWidth(mLastWidthPx);
             float absDx = Math.abs(mCurrentDx);
-            float eff = Math.max(0f, absDx - mCaptureOriginAbsDx);
+            float eff = Math.max(0f, absDx - mMinInterceptPx);
             if (eff <= 0f) {
                 return 0f;
             }
@@ -1107,10 +1104,6 @@ public class TerminalToolbarViewPager extends ViewPager {
 
         int getActivePointerId() {
             return mActivePointerId;
-        }
-
-        float getDownX() {
-            return mDownX;
         }
 
         private float effectiveWidth(int toolbarWidthPx) {

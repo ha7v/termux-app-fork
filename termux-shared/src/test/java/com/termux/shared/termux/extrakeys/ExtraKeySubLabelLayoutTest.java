@@ -62,6 +62,13 @@ public class ExtraKeySubLabelLayoutTest {
         return arr;
     }
 
+    private static Result layout(float keyW, float keyH, String[] labels, Spec spec) {
+        Result result = new Result();
+        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
+            labels, null, null, PROPORTIONAL_METRICS, spec, result);
+        return result;
+    }
+
     @Test
     public void fourCornerSymbolKeyIsOpticallySymmetricAndBeatsNeighborProximity() {
         // Typical 7-column key at ~1.2x height: 58dp x 44dp at 3x density
@@ -70,19 +77,10 @@ public class ExtraKeySubLabelLayoutTest {
         String[] tilde = labels("!", null, "@", "?", "%");
         String[] star = labels("$", null, "`", "^", "#");
 
-        Result legacyTilde = new Result();
-        Result legacyStar = new Result();
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            tilde, null, null, PROPORTIONAL_METRICS, Spec.LEGACY, legacyTilde);
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            star, null, null, PROPORTIONAL_METRICS, Spec.LEGACY, legacyStar);
-
-        Result newTilde = new Result();
-        Result newStar = new Result();
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            tilde, null, null, PROPORTIONAL_METRICS, Spec.DEFAULT, newTilde);
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            star, null, null, PROPORTIONAL_METRICS, Spec.DEFAULT, newStar);
+        Result legacyTilde = layout(keyW, keyH, tilde, Spec.LEGACY);
+        Result legacyStar = layout(keyW, keyH, star, Spec.LEGACY);
+        Result newTilde = layout(keyW, keyH, tilde, Spec.DEFAULT);
+        Result newStar = layout(keyW, keyH, star, Spec.DEFAULT);
 
         int nw = ExtraKeyDirection.NORTH_WEST.ordinal();
         int ne = ExtraKeyDirection.NORTH_EAST.ordinal();
@@ -120,19 +118,10 @@ public class ExtraKeySubLabelLayoutTest {
         assertEquals(Spec.DEFAULT, Spec.fromSpread(Float.NaN)); // non-finite falls back safely
         assertEquals(Spec.DEFAULT, Spec.fromSpread(Float.POSITIVE_INFINITY));
         assertEquals(Spec.fromSpread(0.75f), Spec.DEFAULT);
-        Result halfTilde = new Result();
-        Result halfStar = new Result();
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            tilde, null, null, PROPORTIONAL_METRICS, Spec.fromSpread(0.5f), halfTilde);
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            star, null, null, PROPORTIONAL_METRICS, Spec.fromSpread(0.5f), halfStar);
-
-        Result compactTilde = new Result();
-        Result compactStar = new Result();
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            tilde, null, null, PROPORTIONAL_METRICS, Spec.fromSpread(-0.5f), compactTilde); // clamped to 0.0
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            star, null, null, PROPORTIONAL_METRICS, Spec.fromSpread(0.0f), compactStar);
+        Result halfTilde = layout(keyW, keyH, tilde, Spec.fromSpread(0.5f));
+        Result halfStar = layout(keyW, keyH, star, Spec.fromSpread(0.5f));
+        Result compactTilde = layout(keyW, keyH, tilde, Spec.fromSpread(-0.5f)); // clamped to 0.0
+        Result compactStar = layout(keyW, keyH, star, Spec.fromSpread(0.0f));
 
         float halfNeighborGap = (keyW + halfStar.leftEdge[nw]) - halfTilde.rightEdge[ne];
         float compactNeighborGap = (keyW + compactStar.leftEdge[nw]) - compactTilde.rightEdge[ne];
@@ -158,9 +147,7 @@ public class ExtraKeySubLabelLayoutTest {
         // Backspace key from real layout: NW=C-W, UP=DEL, NE=A-D, SW=C-U, SE=C-K
         String[] bksp = labels("C-W", "⌦", "A-D", "C-U", "C-K");
 
-        Result res = new Result();
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            bksp, null, null, PROPORTIONAL_METRICS, Spec.DEFAULT, res);
+        Result res = layout(keyW, keyH, bksp, Spec.DEFAULT);
 
         int nw = ExtraKeyDirection.NORTH_WEST.ordinal();
         int up = ExtraKeyDirection.UP.ordinal();
@@ -189,9 +176,7 @@ public class ExtraKeySubLabelLayoutTest {
         float keyH = 40f * DENSITY;
         String[] wideTop = labels("HOME", "PGUP", "END", "C-←", "C-→");
 
-        Result res = new Result();
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            wideTop, null, null, PROPORTIONAL_METRICS, Spec.DEFAULT, res);
+        Result res = layout(keyW, keyH, wideTop, Spec.DEFAULT);
 
         int nw = ExtraKeyDirection.NORTH_WEST.ordinal();
         int up = ExtraKeyDirection.UP.ordinal();
@@ -210,9 +195,7 @@ public class ExtraKeySubLabelLayoutTest {
         // Arrow-style key with wide labels and no UP
         String[] leftKey = labels("HOME", null, "PGUP", "C-←", "END");
 
-        Result res = new Result();
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            leftKey, null, null, PROPORTIONAL_METRICS, Spec.DEFAULT, res);
+        Result res = layout(keyW, keyH, leftKey, Spec.DEFAULT);
 
         int nw = ExtraKeyDirection.NORTH_WEST.ordinal();
         int ne = ExtraKeyDirection.NORTH_EAST.ordinal();
@@ -235,15 +218,9 @@ public class ExtraKeySubLabelLayoutTest {
         String[] quote = labels(null, "'", null, "_", "+");
         String[] esc = labels(null, "C-C", null, "C-Z", "C-L");
 
-        Result rSlash = new Result();
-        Result rQuote = new Result();
-        Result rEsc = new Result();
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            slash, null, null, PROPORTIONAL_METRICS, Spec.DEFAULT, rSlash);
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            quote, null, null, PROPORTIONAL_METRICS, Spec.DEFAULT, rQuote);
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            esc, null, null, PROPORTIONAL_METRICS, Spec.DEFAULT, rEsc);
+        Result rSlash = layout(keyW, keyH, slash, Spec.DEFAULT);
+        Result rQuote = layout(keyW, keyH, quote, Spec.DEFAULT);
+        Result rEsc = layout(keyW, keyH, esc, Spec.DEFAULT);
 
         int up = ExtraKeyDirection.UP.ordinal();
         int sw = ExtraKeyDirection.SOUTH_WEST.ordinal();
@@ -261,9 +238,7 @@ public class ExtraKeySubLabelLayoutTest {
 
         // Disabling insetTriangleBottomCorners keeps bottom corners flush on UP keys
         Spec cornerOnlySpec = new Spec(0.06f, 0.05f, 0.1425f, true, false);
-        Result rSlashCornerOnly = new Result();
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            slash, null, null, PROPORTIONAL_METRICS, cornerOnlySpec, rSlashCornerOnly);
+        Result rSlashCornerOnly = layout(keyW, keyH, slash, cornerOnlySpec);
         assertEquals(HorizontalAlign.LEFT, rSlashCornerOnly.align[sw]);
         assertEquals(HorizontalAlign.RIGHT, rSlashCornerOnly.align[se]);
     }
@@ -277,9 +252,7 @@ public class ExtraKeySubLabelLayoutTest {
 
         for (float heightDp : new float[]{28f, 34f, 37.5f, 44f, 54f}) {
             float keyH = heightDp * DENSITY;
-            Result res = new Result();
-            ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-                fourCorners, null, null, PROPORTIONAL_METRICS, Spec.DEFAULT, res);
+            Result res = layout(keyW, keyH, fourCorners, Spec.DEFAULT);
 
             assertTrue("NW must stay inside top bound at height " + heightDp, res.topEdge[nw] >= 0f);
             assertTrue("SW must stay inside bottom bound at height " + heightDp, res.bottomEdge[sw] <= keyH);
@@ -298,10 +271,8 @@ public class ExtraKeySubLabelLayoutTest {
         int ne = ExtraKeyDirection.NORTH_EAST.ordinal();
         enlarged[ne] = true;
 
-        Result normal = new Result();
+        Result normal = layout(keyW, keyH, fourCorners, Spec.DEFAULT);
         Result targeted = new Result();
-        ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
-            fourCorners, null, null, PROPORTIONAL_METRICS, Spec.DEFAULT, normal);
         ExtraKeySubLabelLayout.compute(keyW, keyH, DENSITY, MIN_SP_PX, MAX_SP_PX,
             fourCorners, enlarged, enlarged, PROPORTIONAL_METRICS, Spec.DEFAULT, targeted);
 

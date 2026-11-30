@@ -173,6 +173,38 @@ public class TerminalRowModelFuzzTest extends TestCase {
         }
     }
 
+    public void testLegacyCursorCacheSequenceMatchesIndependentModel() {
+        // Preserve the original seed, alphabet, writes and lookup order while using the cell model.
+        final int columns = 120;
+        final int[] alphabet = {' ', 'a', 'Z', 0x679C, 0x679D, 0x1D11E, 0x2070E, 0x0308, 0x0303};
+        Random rng = new Random(0x5EED1234L);
+        TerminalRow row = new TerminalRow(columns, TextStyle.NORMAL);
+        RowModel model = new RowModel(columns);
+
+        for (int step = 0; step < 5000; step++) {
+            if (step % 500 == 499) {
+                row.clear(TextStyle.NORMAL);
+                model.clear();
+            }
+            int cp = alphabet[rng.nextInt(alphabet.length)];
+            int maxCol = WcWidth.width(cp) == 2 ? columns - 1 : columns;
+            int col = rng.nextInt(maxCol);
+            row.setChar(col, cp, step);
+            model.setChar(col, cp);
+            String context = "legacy step=" + step + " col=" + col + " cp=U+" + Integer.toHexString(cp);
+            assertRowMatchesModel(context, row, model);
+
+            for (int q = 0; q < 6; q++) {
+                int probeCol = rng.nextInt(columns + 1);
+                assertEquals(context + " probe col=" + probeCol,
+                    model.startOfColumn(probeCol), row.findStartOfColumn(probeCol));
+            }
+            if (step % 50 == 0) {
+                assertLookupsMatchModel(context, row, model, rng, true);
+            }
+        }
+    }
+
     public void testRandomWritesMatchIndependentModel() {
         for (long seed = 1; seed <= 12; seed++) {
             runFuzz(seed, 20 + (int) (seed * 7), 4000, false);

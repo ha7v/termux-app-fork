@@ -9,7 +9,6 @@ import android.app.Application;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.SystemClock;
-import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -19,9 +18,9 @@ import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
 import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.termux.extrakeys.SpecialButton;
+import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalOutput;
-import com.termux.terminal.TerminalSession;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -38,23 +37,7 @@ import java.util.concurrent.TimeUnit;
 @Config(application = Application.class)
 public class TerminalViewMotionTest {
 
-    private static final TerminalViewClient NO_OP_CLIENT = new TerminalViewClient() {
-        @Override public float onScale(float scale) { return 1.0f; }
-        @Override public void onSingleTapUp(MotionEvent e) {}
-        @Override public boolean shouldBackButtonBeMappedToEscape() { return false; }
-        @Override public boolean shouldEnforceCharBasedInput() { return false; }
-        @Override public boolean shouldUseCtrlSpaceWorkaround() { return false; }
-        @Override public boolean isTerminalViewSelected() { return true; }
-        @Override public void copyModeChanged(boolean copyMode) {}
-        @Override public boolean onKeyDown(int keyCode, KeyEvent e, TerminalSession session) { return false; }
-        @Override public boolean onKeyUp(int keyCode, KeyEvent e) { return false; }
-        @Override public boolean onLongPress(MotionEvent event) { return false; }
-        @Override public boolean readControlKey() { return false; }
-        @Override public boolean readAltKey() { return false; }
-        @Override public boolean readShiftKey() { return false; }
-        @Override public boolean readFnKey() { return false; }
-        @Override public boolean onCodePoint(int codePoint, boolean ctrlDown, TerminalSession session) { return false; }
-        @Override public void onEmulatorSet() {}
+    private static final TerminalViewClient NO_OP_CLIENT = new TermuxTerminalViewClientBase() {
         @Override public void logError(String tag, String message) {}
         @Override public void logWarn(String tag, String message) {}
         @Override public void logInfo(String tag, String message) {}
