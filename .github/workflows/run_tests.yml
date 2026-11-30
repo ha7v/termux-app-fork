@@ -11,6 +11,7 @@ on:
     branches:
       - master
       - android-10
+      - dev
 
 jobs:
   testing:
@@ -32,3 +33,6 @@ jobs:
     - name: Execute tests
       run: |
         ./gradlew test
+    - name: Run Android Lint
+      run: |
+        ./gradlew lintDebug
