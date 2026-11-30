@@ -48,6 +48,14 @@ public interface TerminalViewClient {
     }
 
     /**
+     * Whether hovering with a mouse pointer at {@code event} targets a clickable URL, used to
+     * display a hand pointer icon on API 24+.
+     */
+    default boolean isClickableUrlAt(MotionEvent event) {
+        return false;
+    }
+
+    /**
      * Whether {@code Shift} is active for {@code event} (either held on a hardware keyboard or
      * latched on the extra keys bar, without consuming a latched modifier yet), used to let
      * {@code Shift+Left} bypass TUI mouse tracking on an external mouse.

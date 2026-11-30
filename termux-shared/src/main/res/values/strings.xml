@@ -62,6 +62,9 @@
     <!-- ShareUtils -->
     <string name="title_share_with">Share With</string>
     <string name="title_open_url_with">Open URL With</string>
+    <string name="msg_url_copied_to_clipboard">URL copied to clipboard</string>
+    <string name="msg_file_path_copied_to_clipboard">File path copied to clipboard</string>
+    <string name="msg_unable_to_open_url_copied_to_clipboard">Unable to open URL, copied to clipboard</string>
     <string name="msg_storage_permission_not_granted">The storage permission not granted.</string>
     <string name="msg_file_saved_successfully">The %1$s file saved successfully at \"%2$s\"</string>
 

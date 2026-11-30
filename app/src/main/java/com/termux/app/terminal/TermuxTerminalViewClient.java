@@ -43,6 +43,7 @@ import com.termux.shared.termux.data.TermuxUrlUtils;
 import com.termux.shared.view.KeyboardUtils;
 import com.termux.shared.view.ViewUtils;
 import com.termux.terminal.KeyHandler;
+import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 import com.termux.view.ClipboardShortcut;
@@ -232,12 +233,18 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         readControlKey();
         boolean copyOnly = (e.getMetaState() & KeyEvent.META_SHIFT_ON) != 0 || readShiftKey();
         if (copyOnly) {
-            ShareUtils.copyTextToClipboard(mActivity, url,
-                mActivity.getString(R.string.msg_select_url_copied_to_clipboard));
+            ShareUtils.copyUrlToClipboard(mActivity, url);
         } else {
             ShareUtils.openUrl(mActivity, url);
         }
         return true;
+    }
+
+    @Override
+    public boolean isClickableUrlAt(MotionEvent e) {
+        boolean singleClickOpen = mActivity.getProperties() != null
+            && mActivity.getProperties().shouldOpenTerminalTranscriptURLOnClick();
+        return (isControlModifierActive(e) || singleClickOpen) && extractUrlAt(e) != null;
     }
 
     @Override
@@ -295,10 +302,9 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         if (osc8Url != null) {
             return osc8Url;
         }
-        String wordAtTap = term.getScreen().getWordAtLocation(col, row);
-        LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(wordAtTap);
-        if (urlSet.isEmpty()) return null;
-        return urlSet.iterator().next().toString();
+        int[] offsetInWord = new int[1];
+        String wordAtTap = term.getScreen().getWordAtLocation(col, row, offsetInWord);
+        return TermuxUrlUtils.extractUrlAtOffset(wordAtTap, offsetInWord[0]);
     }
 
     @Override
@@ -1001,16 +1007,52 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             mActivity.getString(R.string.msg_command_output_copied_to_clipboard));
     }
 
+    /**
+     * Collect plain-text URLs and {@code OSC 8} hyperlinks in true chronological (oldest-to-newest)
+     * screen order across wrapped logical lines, refreshing duplicates to their latest appearance.
+     */
+    static LinkedHashSet<CharSequence> collectUrlsChronologically(TerminalEmulator emulator) {
+        LinkedHashSet<CharSequence> urlSet = new LinkedHashSet<>();
+        if (emulator == null) return urlSet;
+        TerminalBuffer screen = emulator.getScreen();
+        if (screen == null) return urlSet;
+
+        int minRow = -screen.getActiveTranscriptRows();
+        int maxRow = emulator.mRows - 1;
+        int columns = emulator.mColumns;
+        LinkedHashSet<CharSequence> rowOsc8 = new LinkedHashSet<>();
+
+        int row = minRow;
+        while (row <= maxRow) {
+            int endRow = row;
+            while (endRow < maxRow && screen.isRowJoinedWithNext(endRow)) {
+                endRow++;
+            }
+            String lineText = screen.getSelectedText(0, row, columns, endRow, true, true);
+            if (lineText != null && lineText.contains("://")) {
+                for (CharSequence url : TermuxUrlUtils.extractUrls(lineText)) {
+                    urlSet.remove(url);
+                    urlSet.add(url);
+                }
+            }
+            rowOsc8.clear();
+            for (int r = row; r <= endRow; r++) {
+                screen.collectRowHyperlinks(r, rowOsc8);
+            }
+            for (CharSequence url : rowOsc8) {
+                urlSet.remove(url);
+                urlSet.add(url);
+            }
+            row = endRow + 1;
+        }
+        return urlSet;
+    }
+
     public void showUrlSelection() {
         TerminalSession session = mActivity.getCurrentSession();
         if (session == null) return;
 
-        String text = ShellUtils.getTerminalSessionTranscriptText(session, true, true);
-
-        LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(text);
-        if (session.getEmulator() != null) {
-            urlSet.addAll(session.getEmulator().getScreen().collectHyperlinks());
-        }
+        LinkedHashSet<CharSequence> urlSet = collectUrlsChronologically(session.getEmulator());
         if (urlSet.isEmpty()) {
             new AlertDialog.Builder(mActivity).setMessage(R.string.title_select_url_none_found).show();
             return;
@@ -1019,10 +1061,10 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         final CharSequence[] urls = urlSet.toArray(new CharSequence[0]);
         Collections.reverse(Arrays.asList(urls)); // Latest first.
 
-        // Click to copy url to clipboard:
+        // Click to copy url (or pure path for file://) to clipboard:
         final AlertDialog dialog = new AlertDialog.Builder(mActivity).setItems(urls, (di, which) -> {
             String url = (String) urls[which];
-            ShareUtils.copyTextToClipboard(mActivity, url, mActivity.getString(R.string.msg_select_url_copied_to_clipboard));
+            ShareUtils.copyUrlToClipboard(mActivity, url);
         }).setTitle(R.string.title_select_url_dialog).create();
 
         // Long press to open URL:

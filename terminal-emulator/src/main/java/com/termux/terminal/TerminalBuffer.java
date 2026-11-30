@@ -207,7 +207,24 @@ public final class TerminalBuffer {
         return spaceUsed > 0 && lineObject.mText[spaceUsed - 1] != ' ';
     }
 
+    /** Whether {@code externalRow} wraps or fills directly into {@code externalRow + 1}. */
+    public boolean isRowJoinedWithNext(int externalRow) {
+        if (externalRow < -mActiveTranscriptRows || externalRow >= mScreenRows - 1) return false;
+        return rowJoinsNext(externalRow);
+    }
+
     public String getWordAtLocation(int x, int y) {
+        return getWordAtLocation(x, y, null);
+    }
+
+    /**
+     * Return the non-whitespace token around {@code (x, y)} across wrapped lines and optionally
+     * write the tapped cell's 0-based char offset within that token into {@code outOffsetInWord[0]}.
+     */
+    public String getWordAtLocation(int x, int y, int[] outOffsetInWord) {
+        if (outOffsetInWord != null && outOffsetInWord.length > 0) {
+            outOffsetInWord[0] = -1;
+        }
         if (x < 0 || x >= mColumns || y < -mActiveTranscriptRows || y >= mScreenRows) {
             return "";
         }
@@ -279,6 +296,9 @@ public final class TerminalBuffer {
         if (x1 == x2) {
             // The click was on a space, so there's no word to return
             return "";
+        }
+        if (outOffsetInWord != null && outOffsetInWord.length > 0) {
+            outOffsetInWord[0] = textOffset - (x1 + 1);
         }
         return text.substring(x1 + 1, x2);
     }
@@ -778,6 +798,15 @@ public final class TerminalBuffer {
             mHyperlinkTable.collectRowHyperlinks(line, out);
         }
         return out;
+    }
+
+    /** Append {@code OSC 8} hyperlink URIs referenced on {@code externalRow} in left-to-right order. */
+    public void collectRowHyperlinks(int externalRow, LinkedHashSet<CharSequence> out) {
+        if (mHyperlinkTable == null || mHyperlinkTable.isEmpty()
+            || externalRow < -mActiveTranscriptRows || externalRow >= mScreenRows) {
+            return;
+        }
+        mHyperlinkTable.collectRowHyperlinks(mLines[externalToInternalRow(externalRow)], out);
     }
 
     /**
