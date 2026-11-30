@@ -112,6 +112,14 @@ public interface TerminalViewClient {
         return false;
     }
 
+    /**
+     * Full-modifier overload of {@link #onTextInputWhileSelectingText(CharSequence, boolean)} so
+     * clients receive the exact modifier snapshot without inferring Shift or dropping Alt.
+     */
+    default boolean onTextInputWhileSelectingText(CharSequence text, boolean controlDown, boolean altDown, boolean shiftDown) {
+        return onTextInputWhileSelectingText(text, controlDown);
+    }
+
     /** Called on a three-finger tap, used to open the session drawer. */
     default boolean onThreeFingerTap() {
         return false;
@@ -143,6 +151,14 @@ public interface TerminalViewClient {
 
 
     boolean onCodePoint(int codePoint, boolean ctrlDown, TerminalSession session);
+
+    /**
+     * Full-modifier overload of {@link #onCodePoint(int, boolean, TerminalSession)} carrying the
+     * exact modifier snapshot (Ctrl, Alt, Shift) read once by {@link TerminalView}.
+     */
+    default boolean onCodePoint(int codePoint, boolean ctrlDown, boolean altDown, boolean shiftDown, TerminalSession session) {
+        return onCodePoint(codePoint, ctrlDown, session);
+    }
 
 
     void onEmulatorSet();
