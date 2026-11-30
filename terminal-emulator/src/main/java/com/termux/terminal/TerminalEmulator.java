@@ -3143,18 +3143,19 @@ public final class TerminalEmulator {
                 break;
             case 133: // FinalTerm / semantic shell integration: OSC 133 ; A/B/C/D [; params]
                 if (!textParameter.isEmpty()) {
+                    int semanticCol = mAboutToAutoWrap ? mColumns : mCursorCol;
                     switch (textParameter.charAt(0)) {
                         case 'A':
-                            mScreen.addSemanticFlag(mCursorRow, TerminalRow.SEMANTIC_PROMPT_START);
+                            mScreen.addSemanticFlag(mCursorRow, semanticCol, TerminalRow.SEMANTIC_PROMPT_START);
                             break;
                         case 'B':
-                            mScreen.addSemanticFlag(mCursorRow, TerminalRow.SEMANTIC_COMMAND_START);
+                            mScreen.addSemanticFlag(mCursorRow, semanticCol, TerminalRow.SEMANTIC_COMMAND_START);
                             break;
                         case 'C':
-                            mScreen.addSemanticFlag(mCursorRow, TerminalRow.SEMANTIC_OUTPUT_START);
+                            mScreen.addSemanticFlag(mCursorRow, semanticCol, TerminalRow.SEMANTIC_OUTPUT_START);
                             break;
                         case 'D':
-                            mScreen.addSemanticFlag(mCursorRow, TerminalRow.SEMANTIC_COMMAND_FINISHED);
+                            mScreen.addSemanticFlag(mCursorRow, semanticCol, TerminalRow.SEMANTIC_COMMAND_FINISHED);
                             break;
                         default:
                             break;

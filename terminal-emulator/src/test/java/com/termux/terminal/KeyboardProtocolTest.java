@@ -17,19 +17,24 @@ public class KeyboardProtocolTest extends TerminalTestCase {
         assertEquals(1, mTerminal.getKittyKeyboardFlags());
         assertEquals("\033[?1u", mOutput.getOutputAndClear());
 
-        // Push flags=31 (all 5 bits): bit 2 (REPORT_EVENT_TYPES) must be masked out -> 29 (1|4|8|16)
+        // Push flags=31 (all 5 bits): unsupported bits 2, 8, and 16 must be masked out -> 5 (1|4)
         enterString("\033[>31u\033[?u");
-        assertEquals(29, mTerminal.getKittyKeyboardFlags());
-        assertEquals("\033[?29u", mOutput.getOutputAndClear());
+        assertEquals(5, mTerminal.getKittyKeyboardFlags());
+        assertEquals("\033[?5u", mOutput.getOutputAndClear());
 
-        // In-place bitwise OR (mode 2) and AND-NOT (mode 3) via CSI = flags ; mode u
-        enterString("\033[=16;3u\033[?u");
-        assertEquals(13, mTerminal.getKittyKeyboardFlags());
-        assertEquals("\033[?13u", mOutput.getOutputAndClear());
+        // In-place bitwise AND-NOT (mode 3) and OR (mode 2) via CSI = flags ; mode u
+        enterString("\033[=4;3u\033[?u");
+        assertEquals(1, mTerminal.getKittyKeyboardFlags());
+        assertEquals("\033[?1u", mOutput.getOutputAndClear());
 
-        enterString("\033[=16;2u\033[?u");
-        assertEquals(29, mTerminal.getKittyKeyboardFlags());
-        assertEquals("\033[?29u", mOutput.getOutputAndClear());
+        enterString("\033[=4;2u\033[?u");
+        assertEquals(5, mTerminal.getKittyKeyboardFlags());
+        assertEquals("\033[?5u", mOutput.getOutputAndClear());
+
+        // Requesting unsupported flags 8 | 16 (24) alone must honestly report 0
+        enterString("\033[=24;1u\033[?u");
+        assertEquals(0, mTerminal.getKittyKeyboardFlags());
+        assertEquals("\033[?0u", mOutput.getOutputAndClear());
 
         // In-place set (default mode=1): CSI = 5 u
         enterString("\033[=5u\033[?u");
@@ -67,11 +72,11 @@ public class KeyboardProtocolTest extends TerminalTestCase {
         enterString("\033[>1u");
         assertEquals(1, mTerminal.getKittyKeyboardFlags());
 
-        // TUI enters alternate screen (DECSET 1049) and pushes Flag 1 | 8 = 9
+        // TUI enters alternate screen (DECSET 1049) and pushes Flag 1 | 4 = 5 (with unsupported bits masked)
         enterString("\033[?1049h");
         assertEquals(0, mTerminal.getKittyKeyboardFlags());
-        enterString("\033[>9u");
-        assertEquals(9, mTerminal.getKittyKeyboardFlags());
+        enterString("\033[>13u");
+        assertEquals(5, mTerminal.getKittyKeyboardFlags());
 
         // TUI crashes / exits alt screen WITHOUT popping Kitty stack
         enterString("\033[?1049l");
@@ -126,19 +131,18 @@ public class KeyboardProtocolTest extends TerminalTestCase {
         assertNull(KeyHandler.getCode(KeyEvent.KEYCODE_SPACE, KeyHandler.KEYMOD_CTRL, false, false, f1, 0));
         assertEquals("\033[32;5u", KeyboardProtocol.encodeCodePoint(' ', ' ', true, false, false, f1, 0));
 
-        // Flag 1 | Flag 4 (report alternate shifted key)
+        // Flag 1 | Flag 4 (report alternate shifted key) is the full supported mask.
         int f1_4 = f1 | KeyboardProtocol.KITTY_FLAG_REPORT_ALTERNATE_KEYS;
+        assertEquals(f1_4, KeyboardProtocol.SUPPORTED_KITTY_FLAGS);
         assertEquals("\033[97:65;6u", KeyboardProtocol.encodeCodePoint('A', 'a', true, false, true, f1_4, 0));
         assertEquals("\033[59:58;6u", KeyboardProtocol.encodeCodePoint(':', ';', true, false, true, f1_4, 0));
 
-        // Flag 8 | Flag 16 (report all keys + associated text)
-        int fAll = KeyboardProtocol.SUPPORTED_KITTY_FLAGS;
-        assertEquals("\033[13u", KeyHandler.getCode(KeyEvent.KEYCODE_ENTER, 0, false, false, fAll, 0));
-        assertEquals("\033[9u", KeyHandler.getCode(KeyEvent.KEYCODE_TAB, 0, false, false, fAll, 0));
-        assertEquals("\033[127u", KeyHandler.getCode(KeyEvent.KEYCODE_DEL, 0, false, false, fAll, 0));
-        assertEquals("\033[97;1;97u", KeyboardProtocol.encodeCodePoint('a', 'a', false, false, false, fAll, 0));
-        assertEquals("\033[97:65;2;65u", KeyboardProtocol.encodeCodePoint('A', 'a', false, false, true, fAll, 0));
-        assertEquals("\033[20320;1;20320u", KeyboardProtocol.encodeCodePoint('你', '你', false, false, false, fAll, 0));
+        // Unsupported flags 8 | 16 are ignored even if passed directly to encoders, keeping plain text unmodified.
+        int unsupported8And16 = KeyboardProtocol.KITTY_FLAG_REPORT_ALL_KEYS_AS_ESCAPE_CODES
+            | KeyboardProtocol.KITTY_FLAG_REPORT_ASSOCIATED_TEXT;
+        assertEquals("\r", KeyHandler.getCode(KeyEvent.KEYCODE_ENTER, 0, false, false, f1_4 | unsupported8And16, 0));
+        assertNull(KeyboardProtocol.encodeCodePoint('a', 'a', false, false, false, f1_4 | unsupported8And16, 0));
+        assertNull(KeyboardProtocol.encodeCodePoint('你', '你', false, false, false, f1_4 | unsupported8And16, 0));
     }
 
     public void testModifyOtherKeysModesAndQuery() {

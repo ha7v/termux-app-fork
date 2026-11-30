@@ -3,15 +3,16 @@ package com.termux.terminal;
 /**
  * State machine and key sequence encoder for modern terminal keyboard protocols:
  * <ul>
- *   <li><b>Kitty Keyboard Protocol</b> (progressive enhancement flags {@code 1 | 4 | 8 | 16},
+ *   <li><b>Kitty Keyboard Protocol</b> (progressive enhancement flags {@code 1 | 4},
  *       with isolated main/alternate screen stacks so a crashed TUI cannot poison the shell).</li>
  *   <li><b>xterm {@code modifyOtherKeys}</b> ({@code CSI > 4 ; Pv m}, levels 0, 1, and 2).</li>
  * </ul>
  * <p>
- * Flag {@code 2} ({@code REPORT_EVENT_TYPES}, key release/repeat reporting) is intentionally masked
- * out of {@link #SUPPORTED_KITTY_FLAGS} because Android software input methods commit text via
- * {@code InputConnection#commitText} without emitting paired key-up events, which would leave TUI
- * applications waiting indefinitely for key releases. Masking unsupported flags and reporting the
+ * Flags {@code 2} ({@code REPORT_EVENT_TYPES}), {@code 8} ({@code REPORT_ALL_KEYS_AS_ESCAPE_CODES}),
+ * and {@code 16} ({@code REPORT_ASSOCIATED_TEXT}) are intentionally masked out of
+ * {@link #SUPPORTED_KITTY_FLAGS}. Android software input methods commit text via
+ * {@code InputConnection#commitText} without physical keycaps or key-release events, and standalone
+ * modifier-key/IME-text reporting is not implemented. Masking unsupported flags and reporting the
  * active subset via {@code CSI ? u} follows the Kitty progressive enhancement specification.
  */
 public final class KeyboardProtocol {
@@ -22,17 +23,15 @@ public final class KeyboardProtocol {
     public static final int KITTY_FLAG_REPORT_EVENT_TYPES = 1 << 1;
     /** Bit 2 (4): Report alternate keys (shifted key codepoint). */
     public static final int KITTY_FLAG_REPORT_ALTERNATE_KEYS = 1 << 2;
-    /** Bit 3 (8): Report all keys as escape codes. */
+    /** Bit 3 (8): Report all keys as escape codes — masked out until modifier & pure-text reporting is implemented. */
     public static final int KITTY_FLAG_REPORT_ALL_KEYS_AS_ESCAPE_CODES = 1 << 3;
-    /** Bit 4 (16): Report associated text with key events. */
+    /** Bit 4 (16): Report associated text with key events — masked out alongside flag 8. */
     public static final int KITTY_FLAG_REPORT_ASSOCIATED_TEXT = 1 << 4;
 
-    /** Mask of Kitty progressive enhancement flags supported by Termux. */
+    /** Mask of Kitty progressive enhancement flags supported by Termux ({@code 1 | 4}). */
     public static final int SUPPORTED_KITTY_FLAGS =
         KITTY_FLAG_DISAMBIGUATE_ESCAPE_CODES |
-        KITTY_FLAG_REPORT_ALTERNATE_KEYS |
-        KITTY_FLAG_REPORT_ALL_KEYS_AS_ESCAPE_CODES |
-        KITTY_FLAG_REPORT_ASSOCIATED_TEXT;
+        KITTY_FLAG_REPORT_ALTERNATE_KEYS;
 
     /** Maximum depth per screen stack, evicting oldest entry on overflow per Kitty spec. */
     public static final int MAX_STACK_DEPTH = 16;
@@ -170,22 +169,21 @@ public final class KeyboardProtocol {
                                           int kittyFlags, int modifyOtherKeysMode) {
         final int modParam = modifierParam(ctrl, alt, shift);
 
-        if (kittyFlags != 0) {
-            final boolean reportAll = (kittyFlags & KITTY_FLAG_REPORT_ALL_KEYS_AS_ESCAPE_CODES) != 0;
-            final boolean disambiguate = (kittyFlags & KITTY_FLAG_DISAMBIGUATE_ESCAPE_CODES) != 0;
-            if (!reportAll && !disambiguate) return null;
+        final int activeKittyFlags = kittyFlags & SUPPORTED_KITTY_FLAGS;
+        if (activeKittyFlags != 0) {
+            final boolean disambiguate = (activeKittyFlags & KITTY_FLAG_DISAMBIGUATE_ESCAPE_CODES) != 0;
+            if (!disambiguate) return null;
 
             switch (keyCodePoint) {
-                case 27: // Escape is always disambiguated under Flag 1 or Flag 8.
-                    return formatKittyCsiU(27, 0, modParam, 0);
+                case 27: // Escape is always disambiguated under Flag 1.
+                    return formatKittyCsiU(27, 0, modParam);
                 case 13: // Enter
                 case 9:  // Tab
                 case 127: // Backspace
                     // Per Kitty specification, unmodified Enter/Tab/Backspace keep legacy bytes under
-                    // Flag 1 alone so shell subcommands remain usable, and switch to CSI u when modified
-                    // or when Flag 8 (report all keys as escape codes) is enabled.
-                    if (reportAll || modParam > 1) {
-                        return formatKittyCsiU(keyCodePoint, 0, modParam, 0);
+                    // Flag 1 alone so shell subcommands remain usable, and switch to CSI u when modified.
+                    if (modParam > 1) {
+                        return formatKittyCsiU(keyCodePoint, 0, modParam);
                     }
                     return null;
                 default:
@@ -248,19 +246,17 @@ public final class KeyboardProtocol {
 
         final int modParam = modifierParam(ctrl, alt, shift);
 
-        if (kittyFlags != 0) {
-            final boolean reportAll = (kittyFlags & KITTY_FLAG_REPORT_ALL_KEYS_AS_ESCAPE_CODES) != 0;
-            final boolean disambiguate = (kittyFlags & KITTY_FLAG_DISAMBIGUATE_ESCAPE_CODES) != 0;
-            final boolean reportAltKeys = (kittyFlags & KITTY_FLAG_REPORT_ALTERNATE_KEYS) != 0;
-            final boolean reportText = (kittyFlags & KITTY_FLAG_REPORT_ASSOCIATED_TEXT) != 0;
+        final int activeKittyFlags = kittyFlags & SUPPORTED_KITTY_FLAGS;
+        if (activeKittyFlags != 0) {
+            final boolean disambiguate = (activeKittyFlags & KITTY_FLAG_DISAMBIGUATE_ESCAPE_CODES) != 0;
+            final boolean reportAltKeys = (activeKittyFlags & KITTY_FLAG_REPORT_ALTERNATE_KEYS) != 0;
 
-            if (reportAll || (disambiguate && (ctrl || alt))) {
+            if (disambiguate && (ctrl || alt)) {
                 int baseKey = (unshiftedCodePoint >= 32 && unshiftedCodePoint != 127)
                     ? Character.toLowerCase(unshiftedCodePoint)
                     : Character.toLowerCase(codePoint);
                 int shiftedKey = (reportAltKeys && shift && codePoint != baseKey) ? codePoint : 0;
-                int associatedText = (reportAll && reportText && !ctrl && !alt) ? codePoint : 0;
-                return formatKittyCsiU(baseKey, shiftedKey, modParam, associatedText);
+                return formatKittyCsiU(baseKey, shiftedKey, modParam);
             }
             return null;
         }
@@ -303,15 +299,13 @@ public final class KeyboardProtocol {
         }
     }
 
-    private static String formatKittyCsiU(int baseKey, int shiftedKey, int modParam, int associatedText) {
-        StringBuilder sb = new StringBuilder(20);
+    private static String formatKittyCsiU(int baseKey, int shiftedKey, int modParam) {
+        StringBuilder sb = new StringBuilder(16);
         sb.append("\033[").append(baseKey);
         if (shiftedKey > 0) {
             sb.append(':').append(shiftedKey);
         }
-        if (associatedText > 0) {
-            sb.append(';').append(modParam).append(';').append(associatedText);
-        } else if (modParam > 1) {
+        if (modParam > 1) {
             sb.append(';').append(modParam);
         }
         sb.append('u');

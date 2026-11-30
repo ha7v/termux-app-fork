@@ -61,11 +61,54 @@ public final class TerminalRow {
     int[] mHyperlinkIds;
     /** {@code OSC 133} FinalTerm semantic shell integration flags for this row. */
     byte mSemanticFlags;
+    /** Lazily allocated per-row column anchors for {@code OSC 133} markers ({@code null} on unmarked rows). */
+    SemanticRowMarkers mSemanticMarkers;
+
+    static final class SemanticRowMarkers {
+        int promptStartCol = -1;
+        int commandStartCol = -1;
+        int outputStartCol = -1;
+        int commandEndCol = -1;
+        int nextPromptAfterOutputCol = -1;
+    }
 
     public static final byte SEMANTIC_PROMPT_START = 1;
     public static final byte SEMANTIC_COMMAND_START = 1 << 1;
     public static final byte SEMANTIC_OUTPUT_START = 1 << 2;
     public static final byte SEMANTIC_COMMAND_FINISHED = 1 << 3;
+
+    void recordSemanticMarker(byte flag, int column) {
+        int clampedCol = Math.max(0, Math.min(mColumns, column));
+        mSemanticFlags |= flag;
+        if (mSemanticMarkers == null) {
+            mSemanticMarkers = new SemanticRowMarkers();
+        }
+        SemanticRowMarkers m = mSemanticMarkers;
+        switch (flag) {
+            case SEMANTIC_PROMPT_START:
+                m.promptStartCol = clampedCol;
+                if (m.outputStartCol >= 0 && m.nextPromptAfterOutputCol < 0) {
+                    m.nextPromptAfterOutputCol = clampedCol;
+                }
+                break;
+            case SEMANTIC_COMMAND_START:
+                m.commandStartCol = clampedCol;
+                break;
+            case SEMANTIC_OUTPUT_START:
+                m.outputStartCol = clampedCol;
+                // A fresh OSC 133;C starts a newer command on this row, superseding any earlier D/A.
+                m.commandEndCol = -1;
+                m.nextPromptAfterOutputCol = -1;
+                break;
+            case SEMANTIC_COMMAND_FINISHED:
+                if (m.commandEndCol < 0) {
+                    m.commandEndCol = clampedCol;
+                }
+                break;
+            default:
+                break;
+        }
+    }
 
     /**
      * Cached cell-boundary cursor {@code (mCachedColumn -> mCachedCharIndex)} for {@code O(1)}
@@ -224,6 +267,7 @@ public final class TerminalRow {
         mLineWrapBeforeWideChar = false;
         mHyperlinkIds = null;
         mSemanticFlags = 0;
+        mSemanticMarkers = null;
         // Load-bearing: copyInterval() can re-enable the slow path via mHasNonOneWidthOrSurrogateChars |= ...
         // without re-anchoring the cache (only setChar() does), so a stale cursor must not survive a clear.
         mCachedColumn = 0;
