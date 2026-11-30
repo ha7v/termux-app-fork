@@ -729,7 +729,7 @@ public final class TerminalBuffer {
     }
 
     private void compactHyperlinkIds() {
-        if (mHyperlinkTable == null || mHyperlinkTable.isEmpty()) return;
+        if (mHyperlinkTable == null) return;
         gcHyperlinks();
         HashMap<Integer, Integer> remap = mHyperlinkTable.compactIds();
         for (int extRow = -mActiveTranscriptRows; extRow < mScreenRows; extRow++) {
@@ -812,26 +812,27 @@ public final class TerminalBuffer {
 
     private void remapSemanticMarkersUpToCol(TerminalRow.SemanticRowMarkers oldMarkers, boolean[] mapped,
                                              int oldColLimit, boolean flushAll, int outRow, int outCol) {
+        if (outRow < -mActiveTranscriptRows || outRow >= mScreenRows) return;
         boolean hasSeparateInitialPrompt = oldMarkers.promptStartCol >= 0
             && oldMarkers.promptStartCol != oldMarkers.nextPromptAfterOutputCol;
         if (hasSeparateInitialPrompt && !mapped[0] && (flushAll || oldMarkers.promptStartCol <= oldColLimit)) {
-            addSemanticFlag(outRow, outCol, TerminalRow.SEMANTIC_PROMPT_START);
+            allocateFullLineIfNecessary(externalToInternalRow(outRow)).setRemappedSemanticMarker(0, outCol);
             mapped[0] = true;
         }
         if (oldMarkers.commandStartCol >= 0 && !mapped[1] && (flushAll || oldMarkers.commandStartCol <= oldColLimit)) {
-            addSemanticFlag(outRow, outCol, TerminalRow.SEMANTIC_COMMAND_START);
+            allocateFullLineIfNecessary(externalToInternalRow(outRow)).setRemappedSemanticMarker(1, outCol);
             mapped[1] = true;
         }
         if (oldMarkers.outputStartCol >= 0 && !mapped[2] && (flushAll || oldMarkers.outputStartCol <= oldColLimit)) {
-            addSemanticFlag(outRow, outCol, TerminalRow.SEMANTIC_OUTPUT_START);
+            allocateFullLineIfNecessary(externalToInternalRow(outRow)).setRemappedSemanticMarker(2, outCol);
             mapped[2] = true;
         }
         if (oldMarkers.commandEndCol >= 0 && !mapped[3] && (flushAll || oldMarkers.commandEndCol <= oldColLimit)) {
-            addSemanticFlag(outRow, outCol, TerminalRow.SEMANTIC_COMMAND_FINISHED);
+            allocateFullLineIfNecessary(externalToInternalRow(outRow)).setRemappedSemanticMarker(3, outCol);
             mapped[3] = true;
         }
         if (oldMarkers.nextPromptAfterOutputCol >= 0 && !mapped[4] && (flushAll || oldMarkers.nextPromptAfterOutputCol <= oldColLimit)) {
-            addSemanticFlag(outRow, outCol, TerminalRow.SEMANTIC_PROMPT_START);
+            allocateFullLineIfNecessary(externalToInternalRow(outRow)).setRemappedSemanticMarker(4, outCol);
             mapped[4] = true;
         }
     }
@@ -986,9 +987,15 @@ public final class TerminalBuffer {
             return "";
         }
 
-        // If OSC 133;C was emitted inline at the end of the command line before a newline, skip
-        // the trailing blank tail on startRow so the output does not begin with a stray newline.
-        if (startRow < endRow && (startCol >= mColumns || (!getLineWrap(startRow) && isBlankFromColumn(cRowObj, startCol)))) {
+        // If OSC 133;C was emitted inline at the end of a prompt/command line before a newline,
+        // skip the trailing blank tail on startRow so the output does not begin with a stray
+        // newline. Keep a blank startRow intact when OSC 133;C started at column 0 of a dedicated
+        // output row, since that blank row is a real leading blank line of command output.
+        boolean inlineOnCommandRow = startCol > 0
+            || (cRowObj != null
+                && (cRowObj.mSemanticFlags & (TerminalRow.SEMANTIC_PROMPT_START | TerminalRow.SEMANTIC_COMMAND_START)) != 0);
+        if (startRow < endRow && (startCol >= mColumns
+            || (inlineOnCommandRow && !getLineWrap(startRow) && isBlankFromColumn(cRowObj, startCol)))) {
             startRow++;
             startCol = 0;
             if (endRow < startRow || (endRow == startRow && endCol <= startCol)) {

@@ -86,6 +86,42 @@ public final class TerminalBitmap {
         return effectiveLimit > 0 && (long) width * height * 4L <= effectiveLimit;
     }
 
+    /**
+     * Compute the power-of-two {@code inSampleSize} needed to decode an {@code imageWidth x imageHeight}
+     * source toward {@code targetWidth x targetHeight} within {@code maxBitmapBytes}, or {@code -1}
+     * if even at the maximum sample factor the decoded buffer would still exceed the budget.
+     */
+    static int computeDecodeSampleSize(int imageWidth, int imageHeight,
+                                       int targetWidth, int targetHeight, long maxBitmapBytes) {
+        if (imageWidth <= 0 || imageHeight <= 0 || targetWidth <= 0 || targetHeight <= 0) {
+            return -1;
+        }
+        int scaleFactor = 1;
+        while ((long) imageHeight >= 2L * targetHeight * scaleFactor
+            && (long) imageWidth >= 2L * targetWidth * scaleFactor
+            && scaleFactor < (1 << 15)) {
+            scaleFactor *= 2;
+        }
+        while (!isSampledSizeWithinBudget(imageWidth, imageHeight, scaleFactor, maxBitmapBytes)
+            && scaleFactor < (1 << 15)) {
+            scaleFactor *= 2;
+        }
+        if (!isSampledSizeWithinBudget(imageWidth, imageHeight, scaleFactor, maxBitmapBytes)) {
+            return -1;
+        }
+        return scaleFactor;
+    }
+
+    private static boolean isSampledSizeWithinBudget(int imageWidth, int imageHeight,
+                                                     int scaleFactor, long maxBitmapBytes) {
+        long sampledW = Math.max(1L, ((long) imageWidth + scaleFactor - 1L) / scaleFactor);
+        long sampledH = Math.max(1L, ((long) imageHeight + scaleFactor - 1L) / scaleFactor);
+        if (sampledW > MAX_BITMAP_DIMENSION || sampledH > MAX_BITMAP_DIMENSION) {
+            return false;
+        }
+        return isValidBitmapSize((int) sampledW, (int) sampledH, maxBitmapBytes);
+    }
+
     private final int mBitmapNum;
     private final Bitmap mBitmap;
 
@@ -250,24 +286,22 @@ public final class TerminalBitmap {
                 return null;
             }
 
-            int scaleFactor = 1;
-            while ((long) imageHeight >= 2L * newHeight * scaleFactor
-                && (long) imageWidth >= 2L * newWidth * scaleFactor) {
-                scaleFactor *= 2;
-            }
-            while (!isValidBitmapSize(Math.max(1, imageWidth / scaleFactor), Math.max(1, imageHeight / scaleFactor), maxBitmapBytes)
-                && scaleFactor < (1 << 15)) {
-                scaleFactor *= 2;
+            int scaleFactor = computeDecodeSampleSize(imageWidth, imageHeight, newWidth, newHeight, maxBitmapBytes);
+            if (scaleFactor < 1) {
+                Logger.logError(terminalBuffer.getClient(), LOG_TAG,
+                    "Create terminal bitmap " + bitmapNum + " from image byte array failed:" +
+                        " Source dimensions " + imageWidth + "x" + imageHeight +
+                        " exceed max bitmap budget " + maxBitmapBytes + " even after downsampling");
+                return null;
             }
 
             try {
+                BitmapFactory.Options decodeOptions = new BitmapFactory.Options();
+                decodeOptions.inPreferredConfig = Bitmap.Config.ARGB_8888;
                 if (scaleFactor > 1) {
-                    BitmapFactory.Options scaleOptions = new BitmapFactory.Options();
-                    scaleOptions.inSampleSize = scaleFactor;
-                    newBitmap = BitmapFactory.decodeByteArray(image, 0, image.length, scaleOptions);
-                } else {
-                    newBitmap = BitmapFactory.decodeByteArray(image, 0, image.length);
+                    decodeOptions.inSampleSize = scaleFactor;
                 }
+                newBitmap = BitmapFactory.decodeByteArray(image, 0, image.length, decodeOptions);
             } catch (Throwable t) {
                 if (t instanceof OutOfMemoryError) System.gc();
                 Logger.logError(terminalBuffer.getClient(), LOG_TAG,
