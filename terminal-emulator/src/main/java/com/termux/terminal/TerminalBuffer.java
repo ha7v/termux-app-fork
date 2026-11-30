@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -42,8 +43,8 @@ public final class TerminalBuffer {
     private TerminalSixel mTerminalSixel;
 
 
-    /** The map for bitmap number to the {@link TerminalBitmap} loaded in the terminal. */
-    private final HashMap<Integer, TerminalBitmap> mTerminalBitmaps;
+    /** Insertion-ordered map from bitmap ID to live {@link TerminalBitmap}, supporting FIFO budget eviction. */
+    private final LinkedHashMap<Integer, TerminalBitmap> mTerminalBitmaps;
 
     /** Bounded deduplicated table of {@code OSC 8} hyperlinks live in this buffer (lazily allocated). */
     private HyperlinkTable mHyperlinkTable;
@@ -60,8 +61,13 @@ public final class TerminalBuffer {
     /** Roving 16-bit cursor for assigning bitmap IDs without immediate reuse of evicted IDs. */
     private int mNextBitmapNum = TERMINAL_BITMAP__NUM_START;
 
-    private static final long TERMINAL_BITMAPS_GC_BYTES_THRESHOLD = 32L * 1024L * 1024L;
-    private static final int TERMINAL_BITMAPS_GC_COUNT_THRESHOLD = 64;
+    /** Hard per-buffer budget for retained live bitmap pixel bytes (`32 MiB`). */
+    public static final long TERMINAL_BITMAPS_MAX_BYTES = 32L * 1024L * 1024L;
+    /** Hard per-buffer cap on retained live bitmap count (`64`). */
+    public static final int TERMINAL_BITMAPS_MAX_COUNT = 64;
+
+    private long mMaxTerminalBitmapsBytes = TERMINAL_BITMAPS_MAX_BYTES;
+    private int mMaxTerminalBitmapsCount = TERMINAL_BITMAPS_MAX_COUNT;
 
     /**
      * The bitmap number start for {@link #mTerminalBitmaps} keys.
@@ -106,7 +112,7 @@ public final class TerminalBuffer {
         mLines = new TerminalRow[totalRows];
 
         blockSet(0, 0, columns, screenRows, ' ', TextStyle.NORMAL);
-        mTerminalBitmaps = new HashMap<>();
+        mTerminalBitmaps = new LinkedHashMap<>();
         mTerminalBitmapsLastGC = monotonicMillis();
     }
 
@@ -901,6 +907,21 @@ public final class TerminalBuffer {
         return mTerminalBitmaps.size();
     }
 
+    synchronized long getTerminalBitmapsBytes() {
+        return mTerminalBitmapsBytes;
+    }
+
+    /** Maximum pixel bytes allowed for any single bitmap in this buffer. */
+    synchronized long getMaxSingleBitmapBytes() {
+        return Math.min(TerminalBitmap.MAX_SINGLE_BITMAP_BYTES, mMaxTerminalBitmapsBytes);
+    }
+
+    /** Package-private hook for unit tests to exercise hard-budget eviction deterministically. */
+    synchronized void setTerminalBitmapBudgetForTest(long maxBytes, int maxCount) {
+        mMaxTerminalBitmapsBytes = Math.max(1L, maxBytes);
+        mMaxTerminalBitmapsCount = Math.max(1, maxCount);
+    }
+
     public synchronized void clearTerminalBitmaps() {
         mTerminalBitmaps.clear();
         mTerminalBitmapsBytes = 0;
@@ -917,6 +938,10 @@ public final class TerminalBuffer {
     public synchronized TerminalBitmap sixelEnd(int x, int y, int cellW, int cellH, boolean scrollEnabled,
                                                 TerminalBitmap.ScrollHandler scrollHandler, int bottomMargin, int rightMargin) {
         if (mTerminalSixel == null) return null;
+
+        if (mTerminalBitmapsBytes >= mMaxTerminalBitmapsBytes || mTerminalBitmaps.size() >= mMaxTerminalBitmapsCount) {
+            doTerminalBitmapsGC(0);
+        }
 
         int bitmapNum = getFreeTerminalBitmapNum();
         if (bitmapNum < TERMINAL_BITMAP__NUM_START) {
@@ -1015,12 +1040,62 @@ public final class TerminalBuffer {
     private void registerTerminalBitmap(int bitmapNum, TerminalBitmap terminalBitmap) {
         mTerminalBitmaps.put(bitmapNum, terminalBitmap);
         mTerminalBitmapsBytes += terminalBitmap.getByteCount();
-        if (terminalBitmap.overwroteBitmap()
-            || mTerminalBitmapsBytes >= TERMINAL_BITMAPS_GC_BYTES_THRESHOLD
-            || mTerminalBitmaps.size() >= TERMINAL_BITMAPS_GC_COUNT_THRESHOLD) {
+        boolean overBudget = mTerminalBitmapsBytes > mMaxTerminalBitmapsBytes
+            || mTerminalBitmaps.size() > mMaxTerminalBitmapsCount;
+        if (terminalBitmap.overwroteBitmap() || overBudget) {
             doTerminalBitmapsGC(0);
+            if (mTerminalBitmapsBytes > mMaxTerminalBitmapsBytes
+                || mTerminalBitmaps.size() > mMaxTerminalBitmapsCount) {
+                evictOldestTerminalBitmaps(bitmapNum);
+            }
         } else {
             doTerminalBitmapsGC(30000);
+        }
+    }
+
+    /**
+     * Enforce the hard per-buffer live bitmap budget by FIFO-evicting the oldest retained bitmaps
+     * (never the just-registered {@code protectedBitmapNum}) and clearing their cell references.
+     */
+    private void evictOldestTerminalBitmaps(int protectedBitmapNum) {
+        Set<Integer> evictedNums = null;
+        Iterator<Map.Entry<Integer, TerminalBitmap>> it = mTerminalBitmaps.entrySet().iterator();
+        while (it.hasNext() && (mTerminalBitmapsBytes > mMaxTerminalBitmapsBytes
+            || mTerminalBitmaps.size() > mMaxTerminalBitmapsCount)) {
+            Map.Entry<Integer, TerminalBitmap> entry = it.next();
+            int candidateNum = entry.getKey();
+            if (candidateNum == protectedBitmapNum) continue;
+            TerminalBitmap evicted = entry.getValue();
+            it.remove();
+            if (evicted != null) {
+                mTerminalBitmapsBytes = Math.max(0L, mTerminalBitmapsBytes - evicted.getByteCount());
+            }
+            if (evictedNums == null) evictedNums = new HashSet<>(4);
+            evictedNums.add(candidateNum);
+        }
+        if (mTerminalBitmaps.isEmpty()) {
+            mTerminalBitmapsBytes = 0L;
+        }
+        if (evictedNums == null) return;
+
+        for (int line = 0; line < mLines.length; line++) {
+            TerminalRow row = mLines[line];
+            if (row == null || !row.mHasTerminalBitmap) continue;
+            boolean rowStillHasBitmap = false;
+            for (int col = 0; col < mColumns; col++) {
+                long style = row.getStyle(col);
+                int bitmapNum = TextStyle.getTerminalBitmapNum(style);
+                if (bitmapNum >= TERMINAL_BITMAP__NUM_START) {
+                    if (evictedNums.contains(bitmapNum)) {
+                        row.setChar(col, ' ', TextStyle.NORMAL);
+                    } else {
+                        rowStillHasBitmap = true;
+                    }
+                }
+            }
+            if (!rowStillHasBitmap) {
+                row.mHasTerminalBitmap = false;
+            }
         }
     }
 
@@ -1028,6 +1103,10 @@ public final class TerminalBuffer {
                                                                  int width, int height, boolean shouldPreserveAspectRatio,
                                                                  TerminalBitmap.ScrollHandler scrollHandler,
                                                                  int bottomMargin, int rightMargin) {
+        if (mTerminalBitmapsBytes >= mMaxTerminalBitmapsBytes || mTerminalBitmaps.size() >= mMaxTerminalBitmapsCount) {
+            doTerminalBitmapsGC(0);
+        }
+
         int bitmapNum = getFreeTerminalBitmapNum();
         if (bitmapNum < TERMINAL_BITMAP__NUM_START) {
             Logger.logError(mClient, LOG_TAG, "Cannot create more than " + TERMINAL_BITMAP__NUM_END + " bitmaps");

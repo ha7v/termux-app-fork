@@ -386,4 +386,111 @@ public class TerminalBitmapTest extends TerminalTestCase {
             TextStyle.isTerminalBitmap(screen.getStyleAt(0, 6)));
     }
 
+    public void testSingleBitmapByteBudgetBoundsValidatorAndSixel() {
+        // 4096x4096 ARGB_8888 = 64 MiB > MAX_SINGLE_BITMAP_BYTES (32 MiB), must be rejected.
+        assertFalse(TerminalBitmap.isValidBitmapSize(4096, 4096));
+        assertNull(TerminalSixel.build(null, 4096, 4096));
+        // 2048x2048 ARGB_8888 = 16 MiB <= MAX_SINGLE_BITMAP_BYTES, allowed.
+        assertTrue(TerminalBitmap.isValidBitmapSize(2048, 2048));
+    }
+
+    public void testITermMultipartCumulativeBudgetAndDeclaredSizeRejection() {
+        withTerminalSized(10, 4);
+        mTerminal.resize(10, 4, 10, 10);
+
+        // 1. Declared size exceeding MAX_DECODED_IMAGE_BYTES is rejected up front during argument parsing.
+        ITermImage oversizedDeclared = new ITermImage(null, true);
+        StringBuilder oversizedArgs = new StringBuilder("1337;MultipartFile=inline=1;size=" + (ITermImage.MAX_DECODED_IMAGE_BYTES + 1));
+        assertEquals(-1, oversizedDeclared.readArguments(mTerminal, oversizedArgs, 19));
+        assertEquals(ITermImage.ImageState.FAILED, oversizedDeclared.getCurrentState());
+
+        // 2. Cumulative FilePart chunks exceeding MAX_ENCODED_IMAGE_LENGTH fail and release the buffer.
+        ITermImage multipart = new ITermImage(null, true);
+        StringBuilder initArgs = new StringBuilder("1337;MultipartFile=inline=1");
+        assertTrue(multipart.readArguments(mTerminal, initArgs, 19) >= 19);
+
+        final int chunkSize = 1024 * 1024; // 1 MiB chars per chunk
+        StringBuilder chunk = new StringBuilder(14 + chunkSize);
+        chunk.append("1337;FilePart=");
+        for (int i = 0; i < chunkSize; i++) chunk.append('A');
+
+        int maxChunks = ITermImage.MAX_ENCODED_IMAGE_LENGTH / chunkSize;
+        for (int i = 0; i < maxChunks; i++) {
+            assertTrue("Chunk " + i + " within budget should succeed", multipart.readImage(chunk, 14));
+        }
+        assertEquals(ITermImage.MAX_ENCODED_IMAGE_LENGTH, multipart.mEncodedImage.length());
+
+        // One more single-byte chunk crosses MAX_ENCODED_IMAGE_LENGTH and must fail + free the buffer.
+        StringBuilder overflowChunk = new StringBuilder("1337;FilePart=A");
+        assertFalse(multipart.readImage(overflowChunk, 14));
+        assertEquals(ITermImage.ImageState.FAILED, multipart.getCurrentState());
+        assertEquals(0, multipart.mEncodedImage.length());
+    }
+
+    public void testITermSinglepartRejectsPayloadOverMaxEncodedLength() {
+        withTerminalSized(10, 4);
+        mTerminal.resize(10, 4, 10, 10);
+
+        ITermImage single = new ITermImage(null, false);
+        int payloadLen = ITermImage.MAX_ENCODED_IMAGE_LENGTH + 1;
+        StringBuilder osc = new StringBuilder(32 + payloadLen);
+        osc.append("1337;File=inline=1:");
+        for (int i = 0; i < payloadLen; i++) osc.append('A');
+
+        int colonIdx = single.readArguments(mTerminal, osc, 10);
+        assertTrue(colonIdx >= 10);
+        assertFalse(single.readImage(osc, colonIdx));
+        assertEquals(ITermImage.ImageState.FAILED, single.getCurrentState());
+        assertEquals(0, single.mEncodedImage.length());
+    }
+
+    public void testLiveBitmapBudgetsEvictOldestLiveBitmapsAndKeepCellsClean() {
+        withTerminalSized(10, 6);
+        mTerminal.resize(10, 6, 10, 10);
+        TerminalBuffer screen = mTerminal.getScreen();
+
+        // Each 10x6 sixel = 10*6*4 = 240 bytes. Budget of 500 bytes allows at most 2 live bitmaps.
+        screen.setTerminalBitmapBudgetForTest(500L, 64);
+
+        enterString("\033[?8452h\033[1;1H\033Pq!10~\033\\");
+        long style1 = screen.getStyleAt(0, 0);
+        enterString("\033[2;1H\033Pq!10~\033\\");
+        long style2 = screen.getStyleAt(1, 0);
+        assertEquals(2, screen.getTerminalBitmapsCount());
+        assertEquals(480L, screen.getTerminalBitmapsBytes());
+
+        // Third live bitmap on row 2 exceeds the 500-byte budget -> oldest live bitmap (row 0) is FIFO-evicted.
+        enterString("\033[3;1H\033Pq!10~\033\\");
+        long style3 = screen.getStyleAt(2, 0);
+        assertEquals(2, screen.getTerminalBitmapsCount());
+        assertTrue(screen.getTerminalBitmapsBytes() <= 500L);
+        assertNull(screen.getTerminalBitmap(style1));
+        assertFalse("Evicted bitmap cell must be cleared", TextStyle.isTerminalBitmap(screen.getStyleAt(0, 0)));
+        assertNotNull(screen.getTerminalBitmap(style2));
+        assertNotNull(screen.getTerminalBitmap(style3));
+
+        // Now enforce count cap = 1 with generous byte budget -> row 1 is evicted, newest row 3 survives.
+        screen.setTerminalBitmapBudgetForTest(1024L * 1024L, 1);
+        enterString("\033[4;1H\033Pq!10~\033\\");
+        long style4 = screen.getStyleAt(3, 0);
+        assertEquals(1, screen.getTerminalBitmapsCount());
+        assertNull(screen.getTerminalBitmap(style2));
+        assertNull(screen.getTerminalBitmap(style3));
+        assertNotNull(screen.getTerminalBitmap(style4));
+    }
+
+    public void testSingleBitmapExceedingSessionBudgetIsRejectedWithoutMutatingScreen() {
+        withTerminalSized(10, 4);
+        mTerminal.resize(10, 4, 10, 10);
+        TerminalBuffer screen = mTerminal.getScreen();
+        // Budget smaller than a 10x6 sixel (240 bytes).
+        screen.setTerminalBitmapBudgetForTest(100L, 64);
+
+        enterString("\033[?8452h\033[1;1H\033Pq!10~\033\\");
+        assertEquals(0, screen.getTerminalBitmapsCount());
+        assertEquals(0L, screen.getTerminalBitmapsBytes());
+        assertFalse(TextStyle.isTerminalBitmap(screen.getStyleAt(0, 0)));
+        assertLineIs(0, "          ");
+    }
+
 }

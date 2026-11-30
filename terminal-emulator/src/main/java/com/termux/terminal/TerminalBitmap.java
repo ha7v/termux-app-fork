@@ -32,6 +32,13 @@ public final class TerminalBitmap {
      */
     public static final int MAX_BITMAP_SIZE = initMaxBitmapSize();
 
+    /**
+     * Hard pixel-memory budget for any single decoded {@link TerminalBitmap} or {@link TerminalSixel}
+     * buffer (`32 MiB`, bounded by {@link #MAX_BITMAP_SIZE}) so one oversized image cannot exhaust
+     * process memory before session-level eviction runs.
+     */
+    public static final long MAX_SINGLE_BITMAP_BYTES = Math.min(MAX_BITMAP_SIZE, 32L * 1024L * 1024L);
+
     private static int initMaxBitmapSize() {
         int defaultSize = 100 * 1024 * 1024; // 100 MB
         try {
@@ -65,12 +72,18 @@ public final class TerminalBitmap {
         }
     }
 
-    /** Return whether {@code width x height} fits within Android Canvas and texture memory bounds. */
+    /** Return whether {@code width x height} fits within Android Canvas and single-bitmap pixel budgets. */
     public static boolean isValidBitmapSize(int width, int height) {
+        return isValidBitmapSize(width, height, MAX_SINGLE_BITMAP_BYTES);
+    }
+
+    /** Return whether {@code width x height} fits within {@link #MAX_BITMAP_DIMENSION} and {@code maxBytes}. */
+    static boolean isValidBitmapSize(int width, int height, long maxBytes) {
         if (width <= 0 || height <= 0 || width > MAX_BITMAP_DIMENSION || height > MAX_BITMAP_DIMENSION) {
             return false;
         }
-        return (long) width * height * 4L <= MAX_BITMAP_SIZE;
+        long effectiveLimit = Math.min(MAX_SINGLE_BITMAP_BYTES, maxBytes);
+        return effectiveLimit > 0 && (long) width * height * 4L <= effectiveLimit;
     }
 
     private final int mBitmapNum;
@@ -132,10 +145,12 @@ public final class TerminalBitmap {
             }
             int contentHeight = (int) Math.min(sixelHeight, maxHeight);
 
-            if (!isValidBitmapSize(contentWidth, contentHeight)) {
+            long maxBitmapBytes = terminalBuffer.getMaxSingleBitmapBytes();
+            if (!isValidBitmapSize(contentWidth, contentHeight, maxBitmapBytes)) {
                 Logger.logError(terminalBuffer.getClient(), LOG_TAG,
                     "Create terminal bitmap " + bitmapNum + " from terminal sixel failed:" +
-                        " Invalid content dimensions " + contentWidth + "x" + contentHeight);
+                        " Invalid content dimensions " + contentWidth + "x" + contentHeight +
+                        " (budget " + maxBitmapBytes + " bytes)");
                 return null;
             }
 
@@ -224,13 +239,14 @@ public final class TerminalBitmap {
                 newHeight = height > 0 ? height : imageHeight;
             }
 
+            long maxBitmapBytes = terminalBuffer.getMaxSingleBitmapBytes();
             int targetCroppedWidth = Math.min(newWidth, maxWidth);
             int targetHeight = Math.min(newHeight, maxHeight);
-            if (!isValidBitmapSize(targetCroppedWidth, targetHeight)) {
+            if (!isValidBitmapSize(targetCroppedWidth, targetHeight, maxBitmapBytes)) {
                 Logger.logError(terminalBuffer.getClient(), LOG_TAG,
                     "Create terminal bitmap " + bitmapNum + " from image byte array failed:" +
                         " Target dimensions " + targetCroppedWidth + "x" + targetHeight +
-                        " exceed max bitmap size " + MAX_BITMAP_SIZE);
+                        " exceed max bitmap budget " + maxBitmapBytes);
                 return null;
             }
 
@@ -239,7 +255,7 @@ public final class TerminalBitmap {
                 && (long) imageWidth >= 2L * newWidth * scaleFactor) {
                 scaleFactor *= 2;
             }
-            while (!isValidBitmapSize(Math.max(1, imageWidth / scaleFactor), Math.max(1, imageHeight / scaleFactor))
+            while (!isValidBitmapSize(Math.max(1, imageWidth / scaleFactor), Math.max(1, imageHeight / scaleFactor), maxBitmapBytes)
                 && scaleFactor < (1 << 15)) {
                 scaleFactor *= 2;
             }
@@ -348,22 +364,23 @@ public final class TerminalBitmap {
             return null;
         }
 
+        long maxBitmapBytes = terminalBuffer.getMaxSingleBitmapBytes();
         int bitmapWidth = contentWidth;
         int bitmapHeight = contentHeight;
         if (bitmap != null) {
             if (bitmap.getWidth() > MAX_BITMAP_DIMENSION || bitmap.getHeight() > MAX_BITMAP_DIMENSION
-                || bitmap.getAllocationByteCount() > MAX_BITMAP_SIZE) {
+                || bitmap.getAllocationByteCount() > maxBitmapBytes) {
                 Logger.logError(terminalBuffer.getClient(), LOG_TAG,
                     "Cannot create terminal bitmap " + bitmapNum + ": bitmap dimensions " +
                         bitmap.getWidth() + "x" + bitmap.getHeight() + " (" +
-                        bitmap.getAllocationByteCount() + " bytes) exceed max bitmap size " + MAX_BITMAP_SIZE);
+                        bitmap.getAllocationByteCount() + " bytes) exceed max bitmap budget " + maxBitmapBytes);
                 return null;
             }
             bitmapWidth = Math.min(contentWidth, bitmap.getWidth());
             bitmapHeight = Math.min(contentHeight, bitmap.getHeight());
         }
 
-        if (!isValidBitmapSize(bitmapWidth, bitmapHeight)) {
+        if (!isValidBitmapSize(bitmapWidth, bitmapHeight, maxBitmapBytes)) {
             return null;
         }
 

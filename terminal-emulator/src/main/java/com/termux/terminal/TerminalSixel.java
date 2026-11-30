@@ -187,7 +187,7 @@ public final class TerminalSixel {
             int candidateWidth = Math.max(mWidth, endX);
             if (mHeight > 0 && !TerminalBitmap.isValidBitmapSize(candidateWidth, mHeight)) {
                 Logger.logError(mClient, LOG_TAG, "The sixel dimensions " + candidateWidth + "x" + mHeight +
-                    " exceed max bitmap size " + TerminalBitmap.MAX_BITMAP_SIZE);
+                    " exceed max bitmap budget " + TerminalBitmap.MAX_SINGLE_BITMAP_BYTES);
                 return false;
             }
             mCurX = endX;
@@ -239,7 +239,7 @@ public final class TerminalSixel {
         }
         if (!TerminalBitmap.isValidBitmapSize(minWidth, minHeight)) {
             Logger.logError(mClient, LOG_TAG, "The sixel buffer with width " + minWidth +
-                " and height " + minHeight + " exceeds max bitmap size " + TerminalBitmap.MAX_BITMAP_SIZE);
+                " and height " + minHeight + " exceeds max bitmap budget " + TerminalBitmap.MAX_SINGLE_BITMAP_BYTES);
             return false;
         }
 
@@ -261,7 +261,7 @@ public final class TerminalSixel {
         }
         if (!TerminalBitmap.isValidBitmapSize(newWidth, newHeight)) {
             Logger.logError(mClient, LOG_TAG, "The sixel buffer with width " + newWidth +
-                " and height " + newHeight + " exceeds max bitmap size " + TerminalBitmap.MAX_BITMAP_SIZE);
+                " and height " + newHeight + " exceeds max bitmap budget " + TerminalBitmap.MAX_SINGLE_BITMAP_BYTES);
             return false;
         }
 

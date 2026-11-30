@@ -13,6 +13,14 @@ public class ITermImage {
 
     public static final String LOG_TAG = "ITermImage";
 
+    /**
+     * Maximum cumulative Base64 encoded characters accepted for a single or multipart
+     * {@code OSC 1337} image ({@code 16 MiB} chars, ~12 MiB decoded binary payload).
+     */
+    public static final int MAX_ENCODED_IMAGE_LENGTH = 16 * 1024 * 1024;
+    /** Maximum decoded binary payload bytes corresponding to {@link #MAX_ENCODED_IMAGE_LENGTH}. */
+    public static final long MAX_DECODED_IMAGE_BYTES = ((long) MAX_ENCODED_IMAGE_LENGTH * 3L) / 4L;
+
 
 
     /** The {@link Enum} that defines {@link ITermImage} state. */
@@ -269,8 +277,18 @@ public class ITermImage {
                     mHeight = (int) (factor * Integer.parseInt(argValue.substring(0, intValueEndIndex)));
                 } catch (Exception e) {
                 }
+            } else if (argKey.equalsIgnoreCase("size")) {
+                try {
+                    long declaredSize = Long.parseLong(argValue);
+                    if (declaredSize > MAX_DECODED_IMAGE_BYTES) {
+                        setStateFailed("Declared image size " + declaredSize +
+                            " exceeds max decoded image bytes " + MAX_DECODED_IMAGE_BYTES);
+                        return -1;
+                    }
+                } catch (NumberFormatException ignored) {
+                }
             } else {
-                // `name` and `size` keys are not supported.
+                // `name` and other optional keys are ignored.
             }
 
             if (lastParam) {
@@ -293,15 +311,22 @@ public class ITermImage {
             if (index < oscArgs.length()) {
                 int colonIndex = oscArgs.indexOf(":", index);
                 if (colonIndex >= 0 && colonIndex + 1 < oscArgs.length()) {
-                    setState(ImageState.IMAGE_READING);
                     int imageStartIndex = colonIndex + 1;
+                    int payloadLength = oscArgs.length() - imageStartIndex;
+                    if (payloadLength > MAX_ENCODED_IMAGE_LENGTH) {
+                        setStateFailed("Singlepart image encoded length " + payloadLength +
+                            " exceeds max encoded length " + MAX_ENCODED_IMAGE_LENGTH);
+                        return false;
+                    }
+                    setState(ImageState.IMAGE_READING);
 
                     try {
-                        // Appending can cause an increase in capacity and cause an OOM.
-                        mEncodedImage.append(oscArgs.substring(imageStartIndex));
+                        // Append directly from oscArgs to avoid allocating a duplicate substring copy.
+                        mEncodedImage.append(oscArgs, imageStartIndex, oscArgs.length());
                     } catch (Throwable t) {
+                        clearEncodedBuffer();
                         if (t instanceof OutOfMemoryError) System.gc();
-                        setStateFailed("Collecting singlepart image" + " in osc argument string failed: " + t.getMessage());
+                        setStateFailed("Collecting singlepart image in osc argument string failed: " + t.getMessage());
                         return false;
                     }
 
@@ -322,20 +347,34 @@ public class ITermImage {
             setState(ImageState.IMAGE_READING);
 
             if (index < oscArgs.length()) {
+                int partLength = oscArgs.length() - index;
+                long newTotalLength = (long) mEncodedImage.length() + partLength;
+                if (newTotalLength > MAX_ENCODED_IMAGE_LENGTH) {
+                    clearEncodedBuffer();
+                    setStateFailed("Multipart image cumulative encoded length " + newTotalLength +
+                        " exceeds max encoded length " + MAX_ENCODED_IMAGE_LENGTH);
+                    return false;
+                }
                 try {
-                    // Appending can cause an increase in capacity and cause an OOM.
-                    mEncodedImage.append(oscArgs.substring(index));
+                    // Append directly from oscArgs to avoid per-chunk substring allocations.
+                    mEncodedImage.append(oscArgs, index, oscArgs.length());
                 } catch (Throwable t) {
+                    clearEncodedBuffer();
                     if (t instanceof OutOfMemoryError) System.gc();
-                    setStateFailed("Collecting multipart image" + " in osc argument string failed: " + t.getMessage());
+                    setStateFailed("Collecting multipart image in osc argument string failed: " + t.getMessage());
                     return false;
                 }
                 return true;
             }
 
-            setStateFailed("Failed to read multipart image" + " in osc argument string: " + oscArgs);
+            setStateFailed("Failed to read multipart image in osc argument string: " + oscArgs);
             return false;
         }
+    }
+
+    private void clearEncodedBuffer() {
+        mEncodedImage.setLength(0);
+        mEncodedImage.trimToSize();
     }
 
     public synchronized boolean setMultiPartImageRead() {
