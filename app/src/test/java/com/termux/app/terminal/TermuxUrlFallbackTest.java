@@ -9,6 +9,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Looper;
 
 import com.termux.shared.interact.ShareUtils;
 import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
@@ -21,6 +22,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowToast;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -60,12 +62,14 @@ public class TermuxUrlFallbackTest {
         String fileUrl = "file:///home/lyra/src/terminal/termux-app-fork/terminal-emulator/src/main/java/com/termux/terminal/TerminalRow.java#L80-L111";
 
         ShareUtils.openUrl(activity, fileUrl);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
 
         assertNull("file:// must never be dispatched via ACTION_VIEW",
             Shadows.shadowOf(activity).getNextStartedActivity());
         assertEquals(
             "/home/lyra/src/terminal/termux-app-fork/terminal-emulator/src/main/java/com/termux/terminal/TerminalRow.java",
             readClipboard(activity));
+        assertNull("file:// copy must be silent without a toast", ShadowToast.getLatestToast());
     }
 
     @Test
@@ -73,9 +77,11 @@ public class TermuxUrlFallbackTest {
         NoHandlerActivity activity = Robolectric.buildActivity(NoHandlerActivity.class).create().get();
 
         ShareUtils.openUrl(activity, "ssh://lyra@devbox:2222");
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
 
         assertEquals(1, activity.startActivityAttempts);
         assertEquals("ssh://lyra@devbox:2222", readClipboard(activity));
+        assertNull("Fallback copy must be silent without a toast", ShadowToast.getLatestToast());
     }
 
     @Test
@@ -83,8 +89,10 @@ public class TermuxUrlFallbackTest {
         Activity activity = Robolectric.buildActivity(Activity.class).create().get();
 
         ShareUtils.copyUrlToClipboard(activity, "file://devbox.local/home/lyra/my%20file.txt#L12");
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
 
         assertEquals("/home/lyra/my file.txt", readClipboard(activity));
+        assertNull("Explicit URL copy must be silent without a toast", ShadowToast.getLatestToast());
     }
 
     @Test

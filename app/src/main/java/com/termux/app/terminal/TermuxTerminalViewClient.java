@@ -1003,8 +1003,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             mActivity.showToast(mActivity.getString(R.string.msg_command_output_none_found), false);
             return;
         }
-        ShareUtils.copyTextToClipboard(mActivity, output,
-            mActivity.getString(R.string.msg_command_output_copied_to_clipboard));
+        ShareUtils.copyTextToClipboard(mActivity, output);
     }
 
     /**

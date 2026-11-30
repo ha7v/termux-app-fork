@@ -158,31 +158,18 @@ public class ShareUtils {
 
 
     /**
-     * Copy a URL to the clipboard, extracting only the pure POSIX path for {@code file://} URIs.
+     * Silently copy a URL to the clipboard, extracting only the pure POSIX path for
+     * {@code file://} URIs.
      */
     public static void copyUrlToClipboard(final Context context, final String url) {
         if (context == null || url == null || url.isEmpty()) return;
-        String filePath = TermuxUrlUtils.extractFilePath(url);
-        if (filePath != null) {
-            copyTextToClipboard(context, filePath, context.getString(R.string.msg_file_path_copied_to_clipboard));
-        } else {
-            copyTextToClipboard(context, url, context.getString(R.string.msg_url_copied_to_clipboard));
-        }
-    }
-
-    /**
-     * Copy a URL to the clipboard with an explicit toast, extracting only the pure POSIX path for
-     * {@code file://} URIs.
-     */
-    public static void copyUrlToClipboard(final Context context, final String url, final String toastString) {
-        if (context == null || url == null || url.isEmpty()) return;
         String textToCopy = TermuxUrlUtils.getClipboardTextForUrl(url);
         if (textToCopy == null || textToCopy.isEmpty()) return;
-        copyTextToClipboard(context, textToCopy, toastString);
+        copyTextToClipboard(context, textToCopy);
     }
 
     /**
-     * Open a url, or gracefully fall back to copying to clipboard when the scheme must not be
+     * Open a url, or silently fall back to copying to clipboard when the scheme must not be
      * dispatched via {@code ACTION_VIEW} (e.g. {@code file://}, copying its pure path) or no
      * installed app can handle the intent.
      *
@@ -203,10 +190,10 @@ public class ShareUtils {
         try {
             context.startActivity(intent);
         } catch (ActivityNotFoundException e) {
-            copyUrlToClipboard(context, url, context.getString(R.string.msg_unable_to_open_url_copied_to_clipboard));
+            copyUrlToClipboard(context, url);
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Failed to open url \"" + url + "\"", e);
-            copyUrlToClipboard(context, url, context.getString(R.string.msg_unable_to_open_url_copied_to_clipboard));
+            copyUrlToClipboard(context, url);
         }
     }
 
