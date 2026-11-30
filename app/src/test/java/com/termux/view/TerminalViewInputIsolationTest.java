@@ -237,4 +237,22 @@ public class TerminalViewInputIsolationTest {
         assertEquals(1, f.client.pasteRequests);
         assertEquals("", drain(session));
     }
+
+    @Test
+    public void kittyUnsupportedFlags8And16AreMaskedAndImeTextStaysUtf8() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+
+        // Request flags 8 | 16 (24) and query active flags; terminal must honestly advertise 0.
+        byte[] request = "\033[>24u\033[?u".getBytes(StandardCharsets.UTF_8);
+        session.getEmulator().append(request, request.length);
+        assertEquals(0, session.getEmulator().getKittyKeyboardFlags());
+        assertEquals("\033[?0u", drain(session));
+
+        // IME text must pass through as plain UTF-8 rather than inventing physical CSI u key events.
+        InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(connection.commitText("A你", 1));
+        assertEquals("A你", drain(session));
+    }
 }

@@ -456,7 +456,10 @@ public final class TerminalBuffer {
                             lastNonSpaceIndex = i + 1;
                 }
 
-                if (oldLine.mSemanticFlags != 0) {
+                final TerminalRow.SemanticRowMarkers oldSemanticMarkers = oldLine.mSemanticMarkers;
+                final boolean[] semanticMapped = (oldLine.mSemanticFlags != 0 && oldSemanticMarkers != null)
+                    ? new boolean[5] : null;
+                if (oldLine.mSemanticFlags != 0 && oldSemanticMarkers == null) {
                     allocateFullLineIfNecessary(externalToInternalRow(currentOutputExternalRow)).mSemanticFlags |= oldLine.mSemanticFlags;
                 }
 
@@ -486,6 +489,11 @@ public final class TerminalBuffer {
                         currentOutputExternalColumn = 0;
                     }
 
+                    if (displayWidth > 0 && semanticMapped != null) {
+                        remapSemanticMarkersUpToCol(oldSemanticMarkers, semanticMapped, currentOldCol, false,
+                            currentOutputExternalRow, currentOutputExternalColumn);
+                    }
+
                     int offsetDueToCombiningChar = ((displayWidth <= 0 && currentOutputExternalColumn > 0) ? 1 : 0);
                     int outputColumn = currentOutputExternalColumn - offsetDueToCombiningChar;
                     setChar(outputColumn, currentOutputExternalRow, codePoint, styleAtCol, hyperlinkAtCol);
@@ -500,6 +508,10 @@ public final class TerminalBuffer {
                         currentOutputExternalColumn += displayWidth;
                         if (justToCursor && newCursorPlaced) break;
                     }
+                }
+                if (semanticMapped != null) {
+                    remapSemanticMarkersUpToCol(oldSemanticMarkers, semanticMapped, Integer.MAX_VALUE, true,
+                        currentOutputExternalRow, currentOutputExternalColumn);
                 }
                 // Old row has been copied. Check if we need to insert newline if old line was not wrapping:
                 if (externalOldRow != (oldScreenRows - 1) && !oldLine.mLineWrap) {
@@ -787,10 +799,52 @@ public final class TerminalBuffer {
         mHyperlinkTable.retainOnly(referenced, mActiveHyperlinkId);
     }
 
-    /** Record an {@code OSC 133} semantic flag on {@code externalRow}. */
+    /** Record an {@code OSC 133} semantic flag on {@code externalRow} at column {@code 0}. */
     public void addSemanticFlag(int externalRow, byte flag) {
+        addSemanticFlag(externalRow, 0, flag);
+    }
+
+    /** Record an {@code OSC 133} semantic flag and its exact column anchor on {@code externalRow}. */
+    public void addSemanticFlag(int externalRow, int column, byte flag) {
         if (externalRow < -mActiveTranscriptRows || externalRow >= mScreenRows) return;
-        allocateFullLineIfNecessary(externalToInternalRow(externalRow)).mSemanticFlags |= flag;
+        allocateFullLineIfNecessary(externalToInternalRow(externalRow)).recordSemanticMarker(flag, column);
+    }
+
+    private void remapSemanticMarkersUpToCol(TerminalRow.SemanticRowMarkers oldMarkers, boolean[] mapped,
+                                             int oldColLimit, boolean flushAll, int outRow, int outCol) {
+        boolean hasSeparateInitialPrompt = oldMarkers.promptStartCol >= 0
+            && oldMarkers.promptStartCol != oldMarkers.nextPromptAfterOutputCol;
+        if (hasSeparateInitialPrompt && !mapped[0] && (flushAll || oldMarkers.promptStartCol <= oldColLimit)) {
+            addSemanticFlag(outRow, outCol, TerminalRow.SEMANTIC_PROMPT_START);
+            mapped[0] = true;
+        }
+        if (oldMarkers.commandStartCol >= 0 && !mapped[1] && (flushAll || oldMarkers.commandStartCol <= oldColLimit)) {
+            addSemanticFlag(outRow, outCol, TerminalRow.SEMANTIC_COMMAND_START);
+            mapped[1] = true;
+        }
+        if (oldMarkers.outputStartCol >= 0 && !mapped[2] && (flushAll || oldMarkers.outputStartCol <= oldColLimit)) {
+            addSemanticFlag(outRow, outCol, TerminalRow.SEMANTIC_OUTPUT_START);
+            mapped[2] = true;
+        }
+        if (oldMarkers.commandEndCol >= 0 && !mapped[3] && (flushAll || oldMarkers.commandEndCol <= oldColLimit)) {
+            addSemanticFlag(outRow, outCol, TerminalRow.SEMANTIC_COMMAND_FINISHED);
+            mapped[3] = true;
+        }
+        if (oldMarkers.nextPromptAfterOutputCol >= 0 && !mapped[4] && (flushAll || oldMarkers.nextPromptAfterOutputCol <= oldColLimit)) {
+            addSemanticFlag(outRow, outCol, TerminalRow.SEMANTIC_PROMPT_START);
+            mapped[4] = true;
+        }
+    }
+
+    private static boolean isBlankFromColumn(TerminalRow line, int startColumn) {
+        if (line == null) return true;
+        if (startColumn <= 0) return line.isBlank();
+        int spaceUsed = line.getSpaceUsed();
+        int startIndex = line.findStartOfColumn(startColumn);
+        for (int i = startIndex; i < spaceUsed; i++) {
+            if (line.mText[i] != ' ') return false;
+        }
+        return true;
     }
 
     public byte getSemanticFlags(int externalRow) {
@@ -836,7 +890,8 @@ public final class TerminalBuffer {
 
     /**
      * Extract the text output of the most recent command delimited by {@code OSC 133;C} (output start)
-     * and {@code OSC 133;D} / {@code OSC 133;A} (command finished / next prompt).
+     * and {@code OSC 133;D} / {@code OSC 133;A} (command finished / next prompt), using exact column
+     * boundaries so outputs without a trailing newline are preserved and subsequent prompts excluded.
      *
      * @return the command output string (possibly empty {@code ""} for zero-output commands), or
      *         {@code null} if no {@code OSC 133;C} marker is present.
@@ -851,49 +906,97 @@ public final class TerminalBuffer {
         }
         if (cRow == Integer.MIN_VALUE) return null;
 
-        byte cFlags = getSemanticFlags(cRow);
-        // Zero-line command where C, D, and next prompt A all occurred on the same row.
-        if ((cFlags & TerminalRow.SEMANTIC_COMMAND_FINISHED) != 0 &&
-            (cFlags & TerminalRow.SEMANTIC_PROMPT_START) != 0) {
-            return "";
-        }
-
-        // If 133;C was emitted inline on the prompt/command row before newline, output begins on cRow + 1.
-        int startRow = ((cFlags & (TerminalRow.SEMANTIC_PROMPT_START | TerminalRow.SEMANTIC_COMMAND_START)) != 0)
-            ? (cRow + 1) : cRow;
-        if (startRow >= mScreenRows) return "";
+        TerminalRow cRowObj = mLines[externalToInternalRow(cRow)];
+        TerminalRow.SemanticRowMarkers cMarkers = cRowObj != null ? cRowObj.mSemanticMarkers : null;
+        int startRow = cRow;
+        int startCol = (cMarkers != null && cMarkers.outputStartCol >= 0) ? cMarkers.outputStartCol : 0;
 
         int endRow = Integer.MIN_VALUE;
-        for (int r = startRow; r < mScreenRows; r++) {
-            byte flags = getSemanticFlags(r);
-            if (r > cRow && (flags & TerminalRow.SEMANTIC_PROMPT_START) != 0) {
-                endRow = r - 1;
-                break;
+        int endCol = mColumns;
+
+        // First check for an OSC 133;D or post-C OSC 133;A on the same row as OSC 133;C.
+        if (cMarkers != null) {
+            int sameRowEnd = -1;
+            if (cMarkers.commandEndCol >= 0) {
+                sameRowEnd = cMarkers.commandEndCol;
             }
-            if ((flags & TerminalRow.SEMANTIC_COMMAND_FINISHED) != 0) {
-                TerminalRow rowObj = mLines[externalToInternalRow(r)];
-                if (rowObj == null || rowObj.isBlank()) {
-                    endRow = r - 1;
-                } else {
-                    endRow = r;
+            if (cMarkers.nextPromptAfterOutputCol >= 0) {
+                sameRowEnd = (sameRowEnd < 0)
+                    ? cMarkers.nextPromptAfterOutputCol
+                    : Math.min(sameRowEnd, cMarkers.nextPromptAfterOutputCol);
+            }
+            if (sameRowEnd >= 0) {
+                endRow = cRow;
+                endCol = sameRowEnd;
+            }
+        }
+
+        // Otherwise scan subsequent rows for the first OSC 133;D or OSC 133;A boundary.
+        if (endRow == Integer.MIN_VALUE) {
+            for (int r = cRow + 1; r < mScreenRows; r++) {
+                byte flags = getSemanticFlags(r);
+                if ((flags & (TerminalRow.SEMANTIC_COMMAND_FINISHED | TerminalRow.SEMANTIC_PROMPT_START)) == 0) {
+                    continue;
                 }
+                TerminalRow rowObj = mLines[externalToInternalRow(r)];
+                TerminalRow.SemanticRowMarkers markers = rowObj != null ? rowObj.mSemanticMarkers : null;
+                int dCol = -1;
+                if ((flags & TerminalRow.SEMANTIC_COMMAND_FINISHED) != 0) {
+                    dCol = (markers != null && markers.commandEndCol >= 0) ? markers.commandEndCol : 0;
+                }
+                int aCol = -1;
+                if ((flags & TerminalRow.SEMANTIC_PROMPT_START) != 0) {
+                    aCol = (markers != null && markers.promptStartCol >= 0) ? markers.promptStartCol : 0;
+                }
+                int boundaryCol;
+                if (dCol >= 0 && aCol >= 0) {
+                    boundaryCol = Math.min(dCol, aCol);
+                } else {
+                    boundaryCol = (dCol >= 0) ? dCol : aCol;
+                }
+                endRow = r;
+                endCol = boundaryCol;
                 break;
             }
         }
 
+        // Running command with no D/A yet: extend to the last non-blank row at or after cRow.
         if (endRow == Integer.MIN_VALUE) {
-            for (int r = mScreenRows - 1; r >= startRow; r--) {
+            for (int r = mScreenRows - 1; r >= cRow; r--) {
                 TerminalRow rowObj = mLines[externalToInternalRow(r)];
-                if (rowObj != null && !rowObj.isBlank()) {
+                boolean hasText = (r == cRow)
+                    ? (startCol < mColumns && !isBlankFromColumn(rowObj, startCol))
+                    : (rowObj != null && !rowObj.isBlank());
+                if (hasText) {
                     endRow = r;
+                    endCol = mColumns;
                     break;
                 }
             }
             if (endRow == Integer.MIN_VALUE) return "";
         }
 
-        if (endRow < startRow) return "";
-        return getSelectedText(0, startRow, mColumns, endRow, true, false);
+        // A boundary at column 0 of endRow means output ended with a newline on the previous row.
+        if (endCol == 0) {
+            endRow--;
+            endCol = mColumns;
+        }
+
+        if (endRow < startRow || (endRow == startRow && endCol <= startCol)) {
+            return "";
+        }
+
+        // If OSC 133;C was emitted inline at the end of the command line before a newline, skip
+        // the trailing blank tail on startRow so the output does not begin with a stray newline.
+        if (startRow < endRow && (startCol >= mColumns || (!getLineWrap(startRow) && isBlankFromColumn(cRowObj, startCol)))) {
+            startRow++;
+            startCol = 0;
+            if (endRow < startRow || (endRow == startRow && endCol <= startCol)) {
+                return "";
+            }
+        }
+
+        return getSelectedText(startCol, startRow, endCol - 1, endRow, true, false);
     }
 
 

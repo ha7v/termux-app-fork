@@ -210,6 +210,50 @@ public class SemanticOscTest extends TerminalTestCase {
         assertEquals("", mTerminal.getScreen().getLastCommandOutput());
     }
 
+    public void testCommandOutputWithoutFinalNewlineIsNotEmpty() {
+        withTerminalSized(30, 4);
+        enterString("\033]133;A\007$ \033]133;B\007printf hello\r\n");
+        enterString("\033]133;C\007hello\033]133;D;0\007\033]133;A\007$ ");
+        assertEquals("hello", mTerminal.getScreen().getLastCommandOutput());
+    }
+
+    public void testMultilineOutputWithoutFinalNewlinePreservesLastLineAndExcludesPrompt() {
+        withTerminalSized(30, 5);
+        enterString("\033]133;A\007$ \033]133;B\007printf\r\n");
+        enterString("\033]133;C\007line1\r\nhello\033]133;D;0\007\033]133;A\007$ ");
+        assertEquals("line1\nhello", mTerminal.getScreen().getLastCommandOutput());
+    }
+
+    public void testOutputFillingExactTerminalWidthWithoutNewlineIsNotTruncated() {
+        withTerminalSized(10, 4);
+        enterString("\033]133;A\007$ \033]133;B\007cmd\r\n");
+        // Writing 10 chars fills columns 0..9 and sets mAboutToAutoWrap=true before OSC 133;D arrives.
+        enterString("\033]133;C\0070123456789\033]133;D;0\007\033]133;A\007$ ");
+        assertEquals("0123456789", mTerminal.getScreen().getLastCommandOutput());
+    }
+
+    public void testInlineOsc133CAtEndOfCommandLineHandlesOutputAndEmptyOutput() {
+        withTerminalSized(20, 5);
+        // Shell emits 133;C at the end of the command line before CRLF:
+        enterString("\033]133;A\007$ \033]133;B\007echo hi\033]133;C\007\r\nhi\r\n\033]133;D;0\007\033]133;A\007$ ");
+        assertEquals("hi", mTerminal.getScreen().getLastCommandOutput());
+
+        // Same placement with zero output:
+        enterString("\033]133;B\007true\033]133;C\007\r\n\033]133;D;0\007\033]133;A\007$ ");
+        assertEquals("", mTerminal.getScreen().getLastCommandOutput());
+    }
+
+    public void testOsc133ColumnBoundariesSurviveReflow() {
+        withTerminalSized(30, 6);
+        enterString("\033]133;A\007$ \033]133;B\007printf hello\r\n");
+        enterString("\033]133;C\007hello\033]133;D;0\007\033]133;A\007$ ");
+        assertEquals("hello", mTerminal.getScreen().getLastCommandOutput());
+
+        // Reflow narrower than "hello$ " (4 columns -> "hell" + "o$ ") and verify boundaries stay exact.
+        resize(4, 10);
+        assertEquals("hello", mTerminal.getScreen().getLastCommandOutput());
+    }
+
     public void testOsc1337ReportCellSizeFixedPrefix() {
         withTerminalSized(10, 4);
         mTerminal.resize(10, 4, 18, 36);
