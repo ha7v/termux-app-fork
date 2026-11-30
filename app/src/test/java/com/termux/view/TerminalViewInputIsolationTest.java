@@ -177,6 +177,132 @@ public class TerminalViewInputIsolationTest {
     }
 
     @Test
+    public void sameSessionDuplicateInputConnectionRemainsValidUntilSessionSwitch() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session();
+        TerminalSession second = f.session();
+        f.attach(first);
+
+        // Simulate Android's cold-start IME handshake invoking onCreateInputConnection() twice for
+        // the same session while the IME stays bound to the earlier InputConnection.
+        InputConnection firstConn = f.view.onCreateInputConnection(new EditorInfo());
+        InputConnection secondConn = f.view.onCreateInputConnection(new EditorInfo());
+
+        assertTrue(firstConn.setComposingText("ni", 1));
+        assertTrue(firstConn.commitText("你", 1));
+        assertTrue(firstConn.commitText("ls", 1));
+        assertEquals("你ls", drain(first));
+
+        // Active composing on firstConn must also be flushed when a key bypasses the IME.
+        assertTrue(firstConn.setComposingText("hi", 1));
+        f.view.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, '\r', false, false);
+        assertEquals("hi\r", drain(first));
+
+        // Switching sessions must invalidate EVERY connection from the previous epoch, even on ABA.
+        f.attach(second);
+        assertFalse(firstConn.commitText("stale-1", 1));
+        assertFalse(secondConn.commitText("stale-2", 1));
+        assertFalse(firstConn.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR));
+        assertFalse(secondConn.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR));
+        assertEquals("", drain(second));
+
+        f.attach(first);
+        assertFalse(firstConn.commitText("aba-1", 1));
+        assertFalse(secondConn.commitText("aba-2", 1));
+        assertEquals("", drain(first));
+    }
+
+    @Test
+    public void coldStartInputConnectionBeforeFirstAttachLazilyBindsAndIsolatesOnSwitch() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session();
+        TerminalSession second = f.session();
+
+        // Cold start: IMM requests an InputConnection before onServiceConnected() attaches session 1.
+        InputConnection coldConn = f.view.onCreateInputConnection(new EditorInfo());
+        assertFalse(coldConn.setComposingText("too-early", 1));
+        assertFalse(coldConn.commitText("too-early", 1));
+        assertFalse(coldConn.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)));
+        assertTrue(coldConn.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR));
+
+        // Initial null -> first attach keeps coldConn alive without forcing an IME restart.
+        f.attach(first);
+        assertTrue(coldConn.setComposingText("ni", 1));
+        assertTrue(coldConn.commitText("你好", 1));
+        assertTrue(coldConn.commitText("pwd", 1));
+        assertEquals("你好pwd", drain(first));
+
+        // Switching to a second session invalidates coldConn permanently.
+        f.attach(second);
+        assertFalse(coldConn.commitText("leak", 1));
+        assertFalse(coldConn.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR));
+        assertEquals("", drain(second));
+    }
+
+    @Test
+    public void coldStartUnusedInputConnectionIsInvalidatedAfterSessionSwitch() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session();
+        TerminalSession second = f.session();
+
+        InputConnection coldConn = f.view.onCreateInputConnection(new EditorInfo());
+        f.attach(first);
+        f.attach(second);
+
+        assertFalse(coldConn.commitText("late-cold", 1));
+        assertFalse(coldConn.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR));
+        assertEquals("", drain(first));
+        assertEquals("", drain(second));
+    }
+
+    @Test
+    public void detachedViewInvalidatesInputConnection() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session();
+        f.attach(first);
+        InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(connection.setComposingText("draft", 1));
+
+        f.view.onDetachedFromWindow();
+
+        assertFalse(connection.finishComposingText());
+        assertFalse(connection.commitText("after-detach", 1));
+        assertFalse(connection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR));
+        assertEquals("", drain(first));
+    }
+
+    @Test
+    public void closingSupersededSameSessionConnectionDoesNotHijackActiveComposingOrCursorMode() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session();
+        f.attach(first);
+
+        InputConnection conn1 = f.view.onCreateInputConnection(new EditorInfo());
+        InputConnection conn2 = f.view.onCreateInputConnection(new EditorInfo());
+
+        // New connection starts composing and enables cursor anchor monitoring.
+        assertTrue(conn2.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR));
+        assertTrue(conn2.setComposingText("ni", 1));
+
+        // System asynchronously closes the superseded conn1; its closeConnection() ->
+        // finishComposingText() must NOT overwrite mInputConnection back to closed conn1.
+        conn1.closeConnection();
+
+        // Any subsequent callbacks on closed conn1 must be rejected without clobbering conn2.
+        assertFalse(conn1.requestCursorUpdates(0));
+        assertFalse(conn1.commitText("stale", 1));
+        assertFalse(conn1.setComposingText("stale", 1));
+
+        Field cursorModeField = TerminalView.class.getDeclaredField("mCursorUpdateMode");
+        cursorModeField.setAccessible(true);
+        assertEquals(InputConnection.CURSOR_UPDATE_MONITOR, cursorModeField.getInt(f.view));
+
+        // A key bypassing the IME must still flush conn2's active composing text before the key.
+        f.view.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, '\r', false, false);
+        assertEquals("ni\r", drain(first));
+    }
+
+    @Test
     public void ctrlAltVFromExtraKeysMustReachProgram() throws Exception {
         Fixture f = new Fixture();
         TerminalSession session = f.session();

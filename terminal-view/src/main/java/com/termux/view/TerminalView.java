@@ -165,10 +165,17 @@ public final class TerminalView extends View {
     private BaseInputConnection mInputConnection;
 
     /**
-     * Monotonic generation counter incremented whenever the attached session changes or a new
-     * {@link InputConnection} is created, so queued callbacks from stale connections are rejected.
+     * Monotonic epoch counter incremented whenever this view leaves an attached session or
+     * detaches from its window, so queued callbacks from previous sessions' {@link InputConnection}
+     * instances are rejected even if this view later switches back to an earlier session.
+     *
+     * <p>This epoch is intentionally NOT incremented inside {@link #onCreateInputConnection(EditorInfo)}
+     * or during the initial {@code null -> session} attach on cold start: Android's cold-start IME
+     * handshake ({@code WINDOW_FOCUS_GAIN} -> {@code SESSION_CREATED_BY_IME}) can invoke
+     * {@code onCreateInputConnection()} before {@code attachSession()} runs or multiple times for
+     * the same session while the IME remains bound to an earlier connection.
      */
-    private long mInputConnectionGeneration;
+    private long mInputSessionEpoch;
 
     /**
      * True while {@link InputConnection#finishComposingText()} is flushing already-typed composing
@@ -445,8 +452,13 @@ public final class TerminalView extends View {
     public boolean attachSession(TerminalSession session) {
         if (session == mTermSession) return false;
 
+        final TerminalSession previousSession = mTermSession;
         final boolean hadInputConnection = mInputConnection != null;
-        discardComposingAndInvalidateInputConnection();
+        if (previousSession != null) {
+            discardComposingAndInvalidateInputConnection();
+        } else {
+            clearComposingStateForInitialAttach();
+        }
 
         cancelFling();
         cancelSingleFingerHold(true);
@@ -470,7 +482,7 @@ public final class TerminalView extends View {
         // Wait with enabling the scrollbar until we have a terminal to get scroll position from.
         setVerticalScrollBarEnabled(true);
 
-        if (hadInputConnection) {
+        if (previousSession != null && hadInputConnection) {
             restartInput();
         }
 
@@ -478,12 +490,11 @@ public final class TerminalView extends View {
     }
 
     /**
-     * Discard any in-progress IME composing text and invalidate the active {@link InputConnection}
-     * generation so delayed callbacks from a previous session cannot write into the newly attached
-     * session.
+     * Discard any in-progress IME composing text and advance {@link #mInputSessionEpoch} so
+     * delayed callbacks from previous sessions cannot write into a newly attached session.
      */
     private void discardComposingAndInvalidateInputConnection() {
-        mInputConnectionGeneration++;
+        mInputSessionEpoch++;
         if (mInputConnection != null) {
             Editable editable = mInputConnection.getEditable();
             if (editable != null) {
@@ -494,6 +505,23 @@ public final class TerminalView extends View {
         }
         mCursorUpdateMode = 0;
         mHasLastCursorAnchorInfo = false;
+        mIsFinishingComposingText = false;
+    }
+
+    /**
+     * Clear any stray local composing state before the initial {@code null -> session} attach
+     * without advancing {@link #mInputSessionEpoch}, clearing {@link #mInputConnection}, or
+     * resetting {@link #mCursorUpdateMode}, so an {@link InputConnection} created earlier during
+     * cold start can seamlessly bind to the first session.
+     */
+    private void clearComposingStateForInitialAttach() {
+        if (mInputConnection != null) {
+            Editable editable = mInputConnection.getEditable();
+            if (editable != null) {
+                BaseInputConnection.removeComposingSpans(editable);
+                editable.clear();
+            }
+        }
         mIsFinishingComposingText = false;
     }
 
@@ -549,19 +577,42 @@ public final class TerminalView extends View {
         // the terminal in landscape or large screen mode, where the terminal itself is already big enough.
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
 
-        final TerminalSession boundSession = mTermSession;
-        final long connectionGeneration = ++mInputConnectionGeneration;
+        final long connectionEpoch = mInputSessionEpoch;
         mInputConnection = new BaseInputConnection(this, true) {
 
+            private TerminalSession mBoundSession = mTermSession;
+            private boolean mClosed;
+
+            private boolean isCurrentEpoch() {
+                if (mClosed || connectionEpoch != mInputSessionEpoch) {
+                    return false;
+                }
+                if (mBoundSession == null && mTermSession != null) {
+                    mBoundSession = mTermSession;
+                }
+                return mBoundSession == null || mBoundSession == mTermSession;
+            }
+
             private boolean isCurrentConnection() {
-                return connectionGeneration == mInputConnectionGeneration
-                    && boundSession != null
-                    && boundSession == mTermSession;
+                return isCurrentEpoch() && mTermSession != null;
+            }
+
+            @Override
+            public void closeConnection() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    super.closeConnection();
+                } else {
+                    finishComposingText();
+                }
+                mClosed = true;
+                if (mInputConnection == this) {
+                    mInputConnection = null;
+                }
             }
 
             @Override
             public boolean requestCursorUpdates(int cursorUpdateMode) {
-                if (!isCurrentConnection()) return false;
+                if (!isCurrentEpoch()) return false;
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mClient.logInfo(LOG_TAG, "IME: requestCursorUpdates(" + cursorUpdateMode + ")");
                 }
@@ -574,12 +625,16 @@ public final class TerminalView extends View {
             @Override
             public boolean setComposingText(CharSequence text, int newCursorPosition) {
                 if (!isCurrentConnection()) return false;
+                // Track whichever live connection in the current epoch is holding composing text
+                // so finalizeComposingIfActive() and session-switch cleanup act on its Editable.
+                mInputConnection = this;
                 return super.setComposingText(text, newCursorPosition);
             }
 
             @Override
             public boolean setComposingRegion(int start, int end) {
                 if (!isCurrentConnection()) return false;
+                mInputConnection = this;
                 return super.setComposingRegion(start, end);
             }
 
