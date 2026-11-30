@@ -392,6 +392,16 @@ public class TerminalBitmapTest extends TerminalTestCase {
         assertNull(TerminalSixel.build(null, 4096, 4096));
         // 2048x2048 ARGB_8888 = 16 MiB <= MAX_SINGLE_BITMAP_BYTES, allowed.
         assertTrue(TerminalBitmap.isValidBitmapSize(2048, 2048));
+
+        // Extreme source headers that still exceed budget/dimension even at max inSampleSize (1 << 15)
+        // must be rejected before calling BitmapFactory.decodeByteArray().
+        assertEquals(-1, TerminalBitmap.computeDecodeSampleSize(
+            500_000_000, 500_000_000, 200, 200, TerminalBitmap.MAX_SINGLE_BITMAP_BYTES));
+        assertEquals(-1, TerminalBitmap.computeDecodeSampleSize(
+            Integer.MAX_VALUE, 1, 200, 1, TerminalBitmap.MAX_SINGLE_BITMAP_BYTES));
+        // Moderate oversized image downsamples cleanly into the 32 MiB budget.
+        assertEquals(2, TerminalBitmap.computeDecodeSampleSize(
+            4096, 4096, 4096, 4096, TerminalBitmap.MAX_SINGLE_BITMAP_BYTES));
     }
 
     public void testITermMultipartCumulativeBudgetAndDeclaredSizeRejection() {

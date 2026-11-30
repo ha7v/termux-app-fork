@@ -86,7 +86,9 @@ public final class TerminalRow {
         SemanticRowMarkers m = mSemanticMarkers;
         switch (flag) {
             case SEMANTIC_PROMPT_START:
-                m.promptStartCol = clampedCol;
+                if (m.promptStartCol < 0) {
+                    m.promptStartCol = clampedCol;
+                }
                 if (m.outputStartCol >= 0 && m.nextPromptAfterOutputCol < 0) {
                     m.nextPromptAfterOutputCol = clampedCol;
                 }
@@ -104,6 +106,44 @@ public final class TerminalRow {
                 if (m.commandEndCol < 0) {
                     m.commandEndCol = clampedCol;
                 }
+                break;
+            default:
+                break;
+        }
+    }
+
+    /**
+     * Write a remapped {@code OSC 133} marker slot during {@link TerminalBuffer#resize} reflow
+     * without letting a later column replay of {@code C} wipe {@code D}/{@code nextA} markers that
+     * carriage return ({@code \r}) placed to the left of {@code C} on the original row.
+     */
+    void setRemappedSemanticMarker(int slot, int column) {
+        int clampedCol = Math.max(0, Math.min(mColumns, column));
+        if (mSemanticMarkers == null) {
+            mSemanticMarkers = new SemanticRowMarkers();
+        }
+        SemanticRowMarkers m = mSemanticMarkers;
+        switch (slot) {
+            case 0: // Initial prompt start (OSC 133;A)
+                mSemanticFlags |= SEMANTIC_PROMPT_START;
+                if (m.promptStartCol < 0) m.promptStartCol = clampedCol;
+                break;
+            case 1: // Command start (OSC 133;B)
+                mSemanticFlags |= SEMANTIC_COMMAND_START;
+                m.commandStartCol = clampedCol;
+                break;
+            case 2: // Output start (OSC 133;C)
+                mSemanticFlags |= SEMANTIC_OUTPUT_START;
+                m.outputStartCol = clampedCol;
+                break;
+            case 3: // Command finished (OSC 133;D)
+                mSemanticFlags |= SEMANTIC_COMMAND_FINISHED;
+                if (m.commandEndCol < 0) m.commandEndCol = clampedCol;
+                break;
+            case 4: // Post-output prompt start (OSC 133;A after C)
+                mSemanticFlags |= SEMANTIC_PROMPT_START;
+                if (m.promptStartCol < 0) m.promptStartCol = clampedCol;
+                if (m.nextPromptAfterOutputCol < 0) m.nextPromptAfterOutputCol = clampedCol;
                 break;
             default:
                 break;

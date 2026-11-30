@@ -161,6 +161,38 @@ public class SemanticOscTest extends TerminalTestCase {
         assertEquals("https://example.org/open", screen.getHyperlinkAt(1, 0));
     }
 
+    public void testHyperlinkIdCompactionHandlesEmptyTableAt31BitExhaustion() throws Exception {
+        withTerminalSized(12, 3);
+        enterString("\033]8;;https://example.org/old\007X\033]8;;\007");
+
+        TerminalBuffer screen = mTerminal.getScreen();
+        java.lang.reflect.Field tableField = TerminalBuffer.class.getDeclaredField("mHyperlinkTable");
+        tableField.setAccessible(true);
+        HyperlinkTable table = (HyperlinkTable) tableField.get(screen);
+        java.lang.reflect.Field nextIdField = HyperlinkTable.class.getDeclaredField("mNextId");
+        nextIdField.setAccessible(true);
+
+        // Emulate an empty table whose monotonic counter reached Integer.MAX_VALUE while row 0
+        // still retains an evicted numeric ID (1) from before clearHyperlinks().
+        screen.clearHyperlinks();
+        nextIdField.setInt(table, Integer.MAX_VALUE);
+
+        // Registering a new link must compact/reset mNextId to 1 and clear stale cell IDs so the
+        // old cell at (0, 0) cannot alias the newly registered URI.
+        int freshId = screen.registerHyperlink("https://example.org/fresh");
+        assertEquals(1, freshId);
+        assertNull(screen.getHyperlinkAt(0, 0));
+
+        // Direct HyperlinkTable.register() at exhaustion must NOT evict a live entry before returning -1.
+        HyperlinkTable direct = new HyperlinkTable();
+        for (int i = 0; i < HyperlinkTable.MAX_HYPERLINKS; i++) {
+            assertTrue(direct.register("https://direct.example/" + i, 0) > 0);
+        }
+        nextIdField.setInt(direct, Integer.MAX_VALUE);
+        assertEquals(-1, direct.register("https://direct.example/overflow", 0));
+        assertEquals(HyperlinkTable.MAX_HYPERLINKS, direct.size());
+    }
+
     public void testOsc7WorkingDirectoryParsingAndSshSafety() {
         withTerminalSized(10, 4);
         assertNull(mTerminal.getWorkingDirectory());
@@ -252,6 +284,39 @@ public class SemanticOscTest extends TerminalTestCase {
         // Reflow narrower than "hello$ " (4 columns -> "hell" + "o$ ") and verify boundaries stay exact.
         resize(4, 10);
         assertEquals("hello", mTerminal.getScreen().getLastCommandOutput());
+    }
+
+    public void testOsc133LeadingBlankLineIsPreservedWhenCStartsAtColumnZero() {
+        withTerminalSized(20, 6);
+        enterString("\033]133;A\007$ \033]133;B\007printf '\\nhello\\n'\r\n");
+        enterString("\033]133;C\007\r\nhello\r\n\033]133;D;0\007\033]133;A\007$ ");
+        assertEquals("\nhello", mTerminal.getScreen().getLastCommandOutput());
+    }
+
+    public void testOsc133PreservesInitialPromptAndCarriageReturnOrderAcrossReflow() {
+        // 1. Multiple prompts on the same row preserve initial prompt anchor across narrowing reflow.
+        withTerminalSized(30, 6);
+        enterString("\033]133;A\007$ \033]133;B\007printf ok\033]133;C\007ok\033]133;D;0\007\033]133;A\007$ ");
+        assertEquals("ok", mTerminal.getScreen().getLastCommandOutput());
+        resize(10, 10);
+        assertEquals("ok", mTerminal.getScreen().getLastCommandOutput());
+        assertTrue((mTerminal.getScreen().getSemanticFlags(0) & TerminalRow.SEMANTIC_PROMPT_START) != 0);
+
+        // 2. Carriage return moving D/A to the left of C on the same row survives reflow without
+        // turning the finished command back into a running command.
+        withTerminalSized(20, 4);
+        enterString("\033]133;A\007$ \033]133;B\007cmd\033]133;C\007\rx\033]133;D;0\007\033]133;A\007$ ");
+        assertEquals("", mTerminal.getScreen().getLastCommandOutput());
+        resize(12, 6);
+        assertEquals("", mTerminal.getScreen().getLastCommandOutput());
+    }
+
+    public void testOsc133DelayedWrapHonorsDecslrmRightMargin() {
+        withTerminalSized(12, 4);
+        // Enable DECLRMM (?69h), set margins to 1-based cols 1..5 (mRightMargin = 5), and put text right of margin.
+        enterString("\033[1;7HRIGHT\033[?69h\033[1;5s\033[1;1H");
+        enterString("\033]133;C\007abcde\033]133;D;0\007");
+        assertEquals("abcde", mTerminal.getScreen().getLastCommandOutput());
     }
 
     public void testOsc1337ReportCellSizeFixedPrefix() {

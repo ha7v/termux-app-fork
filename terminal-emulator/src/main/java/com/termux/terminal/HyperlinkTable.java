@@ -55,12 +55,12 @@ public final class HyperlinkTable {
             return existing;
         }
 
-        if (mIdToUri.size() >= MAX_HYPERLINKS) {
-            evictOldest(protectedId);
-        }
-
         if (mNextId == Integer.MAX_VALUE) {
             return -1;
+        }
+
+        if (mIdToUri.size() >= MAX_HYPERLINKS) {
+            evictOldest(protectedId);
         }
 
         int id = mNextId++;
