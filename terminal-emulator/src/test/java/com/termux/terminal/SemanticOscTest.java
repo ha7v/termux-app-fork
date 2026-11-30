@@ -60,19 +60,28 @@ public class SemanticOscTest extends TerminalTestCase {
     }
 
     public void testOsc8SchemeSecurityAndGarbageCollection() {
-        withTerminalSized(12, 3);
-        // Reject dangerous schemes
+        withTerminalSized(20, 4);
+        // Reject dangerous and malformed schemes
         enterString("\033]8;;javascript:alert(1)\007JS\033]8;;\007");
-        enterString("\033]8;;file:///etc/passwd\007F\033]8;;\007");
         enterString("\033]8;;intent://scan/#Intent;end\007I\033]8;;\007");
         enterString("\033]8;;content://media/external\007C\033]8;;\007");
-        for (int c = 0; c < 6; c++) {
+        enterString("\033]8;;data:text/html,hi\007D\033]8;;\007");
+        enterString("\033]8;;file://hostonly\007H\033]8;;\007");
+        enterString("\033]8;;file://host#a/b\007Q\033]8;;\007");
+        enterString("\033]8;;file:/etc/passwd\007S\033]8;;\007");
+        for (int c = 0; c < 8; c++) {
             assertNull(mTerminal.getScreen().getHyperlinkAt(c, 0));
         }
 
-        // Accept mailto: and https:
+        // Accept mailto:, OSC 8 file:// (empty or explicit host per RFC 8089), ssh://, and sftp://
         enterString("\r\n\033]8;;mailto:dev@termux.dev\007Mail\033]8;;\007");
         assertEquals("mailto:dev@termux.dev", mTerminal.getScreen().getHyperlinkAt(0, 1));
+        enterString("\r\n\033]8;id=f1;file:///home/lyra/TerminalRow.java#L80-L111\007Row\033]8;;\007 ");
+        enterString("\033]8;;file://devbox/etc/hosts\007H\033]8;;\007 ");
+        enterString("\033]8;;ssh://user@devbox:2222\007S\033]8;;\007");
+        assertEquals("file:///home/lyra/TerminalRow.java#L80-L111", mTerminal.getScreen().getHyperlinkAt(0, 2));
+        assertEquals("file://devbox/etc/hosts", mTerminal.getScreen().getHyperlinkAt(4, 2));
+        assertEquals("ssh://user@devbox:2222", mTerminal.getScreen().getHyperlinkAt(6, 2));
 
         // Verify GC reclaims scrolled-out links across > MAX_HYPERLINKS (1024) unique URLs
         withTerminalSized(12, 3);
@@ -84,6 +93,21 @@ public class SemanticOscTest extends TerminalTestCase {
         List<CharSequence> live = new ArrayList<>(mTerminal.getScreen().collectHyperlinks());
         assertTrue(live.contains("https://example.com/final"));
         assertFalse(live.contains("https://example.com/0"));
+    }
+
+    public void testGetWordAtLocationReturnsExactOffsetAcrossWrappedAndWideChars() {
+        withTerminalSized(10, 3);
+        // '详' (cols 0..1), '情' (cols 2..3), '：' (cols 4..5), then "https://a.co" wrapping to row 1.
+        enterString("详情：https://a.co");
+        int[] offset = new int[1];
+        assertEquals("详情：https://a.co", mTerminal.getScreen().getWordAtLocation(0, 0, offset));
+        assertEquals(0, offset[0]);
+
+        assertEquals("详情：https://a.co", mTerminal.getScreen().getWordAtLocation(6, 0, offset));
+        assertEquals(3, offset[0]); // 'h' is char index 3 after 3 BMP CJK chars
+
+        assertEquals("详情：https://a.co", mTerminal.getScreen().getWordAtLocation(0, 1, offset));
+        assertEquals(7, offset[0]); // 's' after "详情：http"
     }
 
     public void testActiveHyperlinkSurvivesClearTranscript() {

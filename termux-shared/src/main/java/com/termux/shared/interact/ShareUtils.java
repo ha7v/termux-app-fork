@@ -20,6 +20,7 @@ import com.termux.shared.file.FileUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.errors.Error;
 import com.termux.shared.android.PermissionUtils;
+import com.termux.shared.termux.data.TermuxUrlUtils;
 
 import java.nio.charset.Charset;
 
@@ -157,22 +158,55 @@ public class ShareUtils {
 
 
     /**
-     * Open a url.
+     * Copy a URL to the clipboard, extracting only the pure POSIX path for {@code file://} URIs.
+     */
+    public static void copyUrlToClipboard(final Context context, final String url) {
+        if (context == null || url == null || url.isEmpty()) return;
+        String filePath = TermuxUrlUtils.extractFilePath(url);
+        if (filePath != null) {
+            copyTextToClipboard(context, filePath, context.getString(R.string.msg_file_path_copied_to_clipboard));
+        } else {
+            copyTextToClipboard(context, url, context.getString(R.string.msg_url_copied_to_clipboard));
+        }
+    }
+
+    /**
+     * Copy a URL to the clipboard with an explicit toast, extracting only the pure POSIX path for
+     * {@code file://} URIs.
+     */
+    public static void copyUrlToClipboard(final Context context, final String url, final String toastString) {
+        if (context == null || url == null || url.isEmpty()) return;
+        String textToCopy = TermuxUrlUtils.getClipboardTextForUrl(url);
+        if (textToCopy == null || textToCopy.isEmpty()) return;
+        copyTextToClipboard(context, textToCopy, toastString);
+    }
+
+    /**
+     * Open a url, or gracefully fall back to copying to clipboard when the scheme must not be
+     * dispatched via {@code ACTION_VIEW} (e.g. {@code file://}, copying its pure path) or no
+     * installed app can handle the intent.
      *
      * @param context The context for operations.
      * @param url The url to open.
      */
     public static void openUrl(final Context context, final String url) {
         if (context == null || url == null || url.isEmpty()) return;
+        if (TermuxUrlUtils.isFileUrl(url)) {
+            copyUrlToClipboard(context, url);
+            return;
+        }
+        if (!TermuxUrlUtils.isExternalOpenAllowed(url)) {
+            return;
+        }
         Uri uri = Uri.parse(url);
         Intent intent = new Intent(Intent.ACTION_VIEW, uri);
         try {
             context.startActivity(intent);
         } catch (ActivityNotFoundException e) {
-            // If no activity found to handle intent, show system chooser
-            openSystemAppChooser(context, intent, context.getString(R.string.title_open_url_with));
+            copyUrlToClipboard(context, url, context.getString(R.string.msg_unable_to_open_url_copied_to_clipboard));
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Failed to open url \"" + url + "\"", e);
+            copyUrlToClipboard(context, url, context.getString(R.string.msg_unable_to_open_url_copied_to_clipboard));
         }
     }
 

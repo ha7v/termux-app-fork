@@ -3,7 +3,6 @@ package com.termux.terminal;
 import android.system.Os;
 import android.system.StructUtsname;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
@@ -3892,44 +3891,11 @@ public final class TerminalEmulator {
             return null;
         }
 
-        String decoded = percentDecodeUtf8(authorityAndPath.substring(slashIdx));
+        String decoded = HyperlinkTable.percentDecodeUtf8(authorityAndPath.substring(slashIdx));
         if (decoded == null || decoded.isEmpty() || decoded.indexOf('\0') >= 0) {
             return null;
         }
         return decoded;
-    }
-
-    static String percentDecodeUtf8(String input) {
-        if (input == null) return null;
-        if (input.indexOf('%') < 0) return input;
-
-        int len = input.length();
-        StringBuilder sb = new StringBuilder(len);
-        ByteArrayOutputStream utf8Buf = new ByteArrayOutputStream(32);
-
-        int i = 0;
-        while (i < len) {
-            char c = input.charAt(i);
-            if (c == '%' && i + 2 < len) {
-                int hi = Character.digit(input.charAt(i + 1), 16);
-                int lo = Character.digit(input.charAt(i + 2), 16);
-                if (hi >= 0 && lo >= 0) {
-                    utf8Buf.write((hi << 4) | lo);
-                    i += 3;
-                    continue;
-                }
-            }
-            if (utf8Buf.size() > 0) {
-                sb.append(new String(utf8Buf.toByteArray(), StandardCharsets.UTF_8));
-                utf8Buf.reset();
-            }
-            sb.append(c);
-            i++;
-        }
-        if (utf8Buf.size() > 0) {
-            sb.append(new String(utf8Buf.toByteArray(), StandardCharsets.UTF_8));
-        }
-        return sb.toString();
     }
 
     public String getSelectedText(int x1, int y1, int x2, int y2) {

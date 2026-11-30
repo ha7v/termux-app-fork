@@ -1,5 +1,7 @@
 package com.termux.terminal;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -16,8 +18,8 @@ import java.util.Set;
  * overhead at zero on plain rows. Because IDs are never reused across evictions, evicting the
  * oldest entry when the table is full is {@code O(1)} and does not require scanning or clearing
  * transcript rows (stale cell IDs simply resolve to {@code null}). Unsafe schemes (such as
- * {@code javascript:}, {@code file:}, {@code intent:}, {@code content:}, and {@code data:}) are
- * rejected at ingestion.
+ * {@code javascript:}, {@code intent:}, {@code content:}, and {@code data:}) are rejected at
+ * ingestion.
  */
 public final class HyperlinkTable {
 
@@ -151,9 +153,14 @@ public final class HyperlinkTable {
     }
 
     /**
-     * Allow only safe, external user-navigable URI schemes for {@code OSC 8} links so untrusted
-     * terminal output cannot smuggle {@code file://}, {@code intent://}, {@code content://}, or
-     * {@code javascript:} payloads.
+     * Validate an {@code OSC 8} URI per the OSC 8 Hyperlinks in Terminal Emulators specification.
+     *
+     * <p>Allows navigable schemes ({@code http}, {@code https}, {@code ftp}, {@code ftps},
+     * {@code mailto}, {@code tel}) and copy-safe schemes commonly emitted over local/SSH sessions
+     * ({@code file}, {@code ssh}, {@code sftp}), while rejecting dangerous payloads
+     * ({@code javascript:}, {@code intent:}, {@code content:}, {@code data:}) and control chars.
+     * External {@code ACTION_VIEW} dispatch enforces its own stricter scheme boundary so
+     * {@code file://} URIs are never passed to Android intents.
      */
     public static boolean isSafeHyperlinkUri(String uri) {
         if (uri == null) return false;
@@ -173,12 +180,89 @@ public final class HyperlinkTable {
             case "http":
             case "https":
             case "ftp":
+            case "ftps":
+            case "ssh":
+            case "sftp":
                 return uri.regionMatches(colonIdx + 1, "//", 0, 2) && len > colonIdx + 3;
+            case "file":
+                return uri.regionMatches(colonIdx + 1, "//", 0, 2)
+                    && hasValidFilePath(uri, colonIdx + 3, len);
             case "mailto":
             case "tel":
                 return len > colonIdx + 1;
             default:
                 return false;
         }
+    }
+
+    /**
+     * Check whether {@code text[authorityStart..end)} contains an RFC 8089 / OSC 8 {@code file://}
+     * path starting with {@code '/'} before any {@code '?'} query or {@code '#'} fragment.
+     */
+    public static boolean hasValidFilePath(String text, int authorityStart, int end) {
+        int pathEnd = findFilePathEnd(text, authorityStart, end);
+        int slashIdx = text.indexOf('/', authorityStart);
+        return slashIdx >= authorityStart && slashIdx < pathEnd;
+    }
+
+    /**
+     * Extract the pure decoded POSIX path from a {@code file://} URI (RFC 8089 / OSC 8), stripping
+     * the scheme, optional hostname authority, {@code ?query}, and {@code #fragment}, and
+     * percent-decoding UTF-8 bytes without altering literal {@code '+'}.
+     */
+    public static String extractFilePath(String uri) {
+        if (uri == null || !uri.regionMatches(true, 0, "file://", 0, 7)) return null;
+        int pathEnd = findFilePathEnd(uri, 7, uri.length());
+        int slashIdx = uri.indexOf('/', 7);
+        if (slashIdx < 7 || slashIdx >= pathEnd) return null;
+
+        String decoded = percentDecodeUtf8(uri.substring(slashIdx, pathEnd));
+        if (decoded == null || decoded.isEmpty() || decoded.indexOf('\0') >= 0) {
+            return null;
+        }
+        return decoded;
+    }
+
+    /** Percent-decode RFC 3986 UTF-8 {@code %XX} escapes while preserving literal {@code '+'}. */
+    public static String percentDecodeUtf8(String input) {
+        if (input == null) return null;
+        if (input.indexOf('%') < 0) return input;
+
+        int len = input.length();
+        StringBuilder sb = new StringBuilder(len);
+        ByteArrayOutputStream utf8Buf = new ByteArrayOutputStream(32);
+
+        int i = 0;
+        while (i < len) {
+            char c = input.charAt(i);
+            if (c == '%' && i + 2 < len) {
+                int hi = Character.digit(input.charAt(i + 1), 16);
+                int lo = Character.digit(input.charAt(i + 2), 16);
+                if (hi >= 0 && lo >= 0) {
+                    utf8Buf.write((hi << 4) | lo);
+                    i += 3;
+                    continue;
+                }
+            }
+            if (utf8Buf.size() > 0) {
+                sb.append(new String(utf8Buf.toByteArray(), StandardCharsets.UTF_8));
+                utf8Buf.reset();
+            }
+            sb.append(c);
+            i++;
+        }
+        if (utf8Buf.size() > 0) {
+            sb.append(new String(utf8Buf.toByteArray(), StandardCharsets.UTF_8));
+        }
+        return sb.toString();
+    }
+
+    private static int findFilePathEnd(String text, int authorityStart, int end) {
+        int pathEnd = end;
+        int qIdx = text.indexOf('?', authorityStart);
+        int hIdx = text.indexOf('#', authorityStart);
+        if (qIdx >= 0 && qIdx < pathEnd) pathEnd = qIdx;
+        if (hIdx >= 0 && hIdx < pathEnd) pathEnd = hIdx;
+        return pathEnd;
     }
 }
