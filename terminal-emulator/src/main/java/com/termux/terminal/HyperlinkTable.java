@@ -1,17 +1,23 @@
 package com.termux.terminal;
 
-import java.util.BitSet;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Bounded, deduplicated hyperlink table for {@code OSC 8} native terminal hyperlinks.
  * <p>
- * Valid URIs are assigned compact {@code short} IDs in {@code [1, MAX_HYPERLINKS]} stored lazily in
+ * Valid URIs are assigned monotonically increasing {@code int} IDs stored lazily in
  * {@link TerminalRow#mHyperlinkIds} only on rows that actually contain hyperlinks, keeping memory
- * overhead at zero on plain rows. Unsafe schemes (such as {@code javascript:}, {@code file:},
- * {@code intent:}, {@code content:}, and {@code data:}) are rejected at ingestion.
+ * overhead at zero on plain rows. Because IDs are never reused across evictions, evicting the
+ * oldest entry when the table is full is {@code O(1)} and does not require scanning or clearing
+ * transcript rows (stale cell IDs simply resolve to {@code null}). Unsafe schemes (such as
+ * {@code javascript:}, {@code file:}, {@code intent:}, {@code content:}, and {@code data:}) are
+ * rejected at ingestion.
  */
 public final class HyperlinkTable {
 
@@ -20,87 +26,122 @@ public final class HyperlinkTable {
     /** Maximum accepted URI length in UTF-16 code units. */
     public static final int MAX_URI_LENGTH = 2048;
 
-    private final String[] mIdToUri = new String[MAX_HYPERLINKS + 1];
-    private final HashMap<String, Short> mUriToId = new HashMap<>();
-    private int mSearchCursor = 1;
+    /** Insertion/recency-ordered map from monotonic ID to URI; reads do not mutate iteration order. */
+    private final LinkedHashMap<Integer, String> mIdToUri = new LinkedHashMap<>(64, 0.75f, false);
+    private final HashMap<String, Integer> mUriToId = new HashMap<>();
+    private int mNextId = 1;
+
+    /** Whether the monotonic ID space is exhausted and requires compaction before assigning a new ID. */
+    boolean isIdSpaceExhausted() {
+        return mNextId == Integer.MAX_VALUE;
+    }
 
     /**
-     * Validate and register an {@code OSC 8} URI, returning its positive {@code short} ID,
-     * {@code 0} if empty/unsafe/invalid, or {@code -1} if the table is currently full so the caller
-     * can run garbage collection and retry.
+     * Validate and register an {@code OSC 8} URI in {@code O(1)} time, returning its positive
+     * monotonic {@code int} ID, or {@code 0} if empty/unsafe/invalid.
+     *
+     * <p>If the URI is already present, its existing ID is returned and refreshed to most-recent
+     * position. If the table is at capacity, the oldest entry other than {@code protectedId} is
+     * evicted in {@code O(1)} without scanning rows.
      */
-    public short registerOrSignalFull(String rawUri) {
+    public int register(String rawUri, int protectedId) {
         if (!isSafeHyperlinkUri(rawUri)) return 0;
 
-        Short existing = mUriToId.get(rawUri);
-        if (existing != null) return existing;
+        Integer existing = mUriToId.get(rawUri);
+        if (existing != null) {
+            // Refresh recency order on write while keeping getUri() strictly read-only.
+            mIdToUri.remove(existing);
+            mIdToUri.put(existing, rawUri);
+            return existing;
+        }
 
-        if (mUriToId.size() >= MAX_HYPERLINKS) {
+        if (mIdToUri.size() >= MAX_HYPERLINKS) {
+            evictOldest(protectedId);
+        }
+
+        if (mNextId == Integer.MAX_VALUE) {
             return -1;
         }
 
-        for (int i = 0; i < MAX_HYPERLINKS; i++) {
-            int candidate = ((mSearchCursor - 1 + i) % MAX_HYPERLINKS) + 1;
-            if (mIdToUri[candidate] == null) {
-                short id = (short) candidate;
-                mIdToUri[candidate] = rawUri;
-                mUriToId.put(rawUri, id);
-                mSearchCursor = (candidate % MAX_HYPERLINKS) + 1;
-                return id;
-            }
-        }
-        return -1;
+        int id = mNextId++;
+        mIdToUri.put(id, rawUri);
+        mUriToId.put(rawUri, id);
+        return id;
     }
 
-    public String getUri(short id) {
-        if (id <= 0 || id > MAX_HYPERLINKS) return null;
-        return mIdToUri[id];
+    private void evictOldest(int protectedId) {
+        Iterator<Map.Entry<Integer, String>> it = mIdToUri.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Integer, String> entry = it.next();
+            if (entry.getKey() != protectedId) {
+                it.remove();
+                mUriToId.remove(entry.getValue());
+                return;
+            }
+        }
+    }
+
+    public String getUri(int id) {
+        if (id <= 0) return null;
+        return mIdToUri.get(id);
     }
 
     public boolean isEmpty() {
-        return mUriToId.isEmpty();
+        return mIdToUri.isEmpty();
     }
 
     public int size() {
-        return mUriToId.size();
+        return mIdToUri.size();
     }
 
     public void clear() {
-        for (int i = 1; i <= MAX_HYPERLINKS; i++) {
-            mIdToUri[i] = null;
-        }
+        mIdToUri.clear();
         mUriToId.clear();
-        mSearchCursor = 1;
     }
 
-    public void removeId(short id) {
-        if (id <= 0 || id > MAX_HYPERLINKS) return;
-        String uri = mIdToUri[id];
-        if (uri != null) {
-            mIdToUri[id] = null;
-            mUriToId.remove(uri);
-            mSearchCursor = id;
-        }
-    }
-
-    /** Sweep any hyperlink IDs not marked in {@code referencedIds}. */
-    public void retainOnly(BitSet referencedIds) {
-        if (mUriToId.isEmpty()) return;
-        for (int id = 1; id <= MAX_HYPERLINKS; id++) {
-            String uri = mIdToUri[id];
-            if (uri != null && !referencedIds.get(id)) {
-                mIdToUri[id] = null;
-                mUriToId.remove(uri);
+    /** Sweep any hyperlink IDs not in {@code referencedIds} and not equal to {@code protectedId}. */
+    public void retainOnly(Set<Integer> referencedIds, int protectedId) {
+        if (mIdToUri.isEmpty()) return;
+        Iterator<Map.Entry<Integer, String>> it = mIdToUri.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Integer, String> entry = it.next();
+            int id = entry.getKey();
+            if (id != protectedId && !referencedIds.contains(id)) {
+                it.remove();
+                mUriToId.remove(entry.getValue());
             }
         }
+    }
+
+    /**
+     * Reassign compact contiguous IDs {@code 1..N} for all live entries, returning the mapping from
+     * old ID to new ID so the owning {@link TerminalBuffer} can rewrite live cells on rare 31-bit
+     * ID exhaustion.
+     */
+    HashMap<Integer, Integer> compactIds() {
+        HashMap<Integer, Integer> remap = new HashMap<>(mIdToUri.size());
+        LinkedHashMap<Integer, String> rebuilt = new LinkedHashMap<>(mIdToUri.size());
+        mUriToId.clear();
+        int next = 1;
+        for (Map.Entry<Integer, String> entry : mIdToUri.entrySet()) {
+            int newId = next++;
+            String uri = entry.getValue();
+            remap.put(entry.getKey(), newId);
+            rebuilt.put(newId, uri);
+            mUriToId.put(uri, newId);
+        }
+        mIdToUri.clear();
+        mIdToUri.putAll(rebuilt);
+        mNextId = next;
+        return remap;
     }
 
     /** Append URIs referenced on {@code row} in left-to-right order. */
     public void collectRowHyperlinks(TerminalRow row, LinkedHashSet<CharSequence> out) {
-        if (row == null || row.mHyperlinkIds == null || mUriToId.isEmpty()) return;
-        short prevId = 0;
+        if (row == null || row.mHyperlinkIds == null || mIdToUri.isEmpty()) return;
+        int prevId = 0;
         for (int col = 0; col < row.mHyperlinkIds.length; col++) {
-            short id = row.mHyperlinkIds[col];
+            int id = row.mHyperlinkIds[col];
             if (id > 0 && id != prevId) {
                 String uri = getUri(id);
                 if (uri != null) out.add(uri);

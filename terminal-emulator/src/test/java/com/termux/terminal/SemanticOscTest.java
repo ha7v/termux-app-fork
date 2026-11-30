@@ -86,6 +86,81 @@ public class SemanticOscTest extends TerminalTestCase {
         assertFalse(live.contains("https://example.com/0"));
     }
 
+    public void testActiveHyperlinkSurvivesClearTranscript() {
+        withTerminalSized(12, 3);
+        enterString("\033]8;;https://example.org/active\007\033[3JA");
+        assertEquals("https://example.org/active", mTerminal.getScreen().getHyperlinkAt(0, 0));
+    }
+
+    public void testReflowKeepsLinksWhoseOldRowsHaveNotYetBeenCopied() {
+        mTerminal = new TerminalEmulator(mOutput, 80, 3, 10, 20, 100, null);
+        StringBuilder data = new StringBuilder();
+        for (int i = 0; i < HyperlinkTable.MAX_HYPERLINKS; i++) {
+            data.append("\033]8;;https://example.org/").append(i).append('\007').append('X');
+        }
+        data.append("\033]8;;\007");
+        enterString(data.toString());
+        assertTrue(mTerminal.getScreen().collectHyperlinks().contains("https://example.org/1023"));
+        mTerminal.resize(2, 3, 10, 20);
+        assertTrue("Last hyperlink must remain live after reflow",
+            mTerminal.getScreen().collectHyperlinks().contains("https://example.org/1023"));
+    }
+
+    public void testHyperlinkEvictionDoesNotReuseIdsOrScanFullHistory() throws Exception {
+        final int totalRows = 20000;
+        final int cols = 80;
+        TerminalBuffer buffer = new TerminalBuffer(cols, totalRows, 24);
+        int[] ids = new int[HyperlinkTable.MAX_HYPERLINKS];
+        for (int i = 0; i < ids.length; i++) {
+            ids[i] = buffer.registerHyperlink("https://example.org/" + i);
+        }
+        for (int i = 0; i < totalRows; i++) {
+            TerminalRow row = buffer.allocateFullLineIfNecessary(i);
+            row.mHyperlinkIds = new int[cols];
+            java.util.Arrays.fill(row.mHyperlinkIds, ids[i % ids.length]);
+        }
+        java.lang.reflect.Field historyField = TerminalBuffer.class.getDeclaredField("mActiveTranscriptRows");
+        historyField.setAccessible(true);
+        historyField.setInt(buffer, totalRows - 24);
+
+        // Registering 64 brand-new links when the table is full must stay O(1) without scanning all 20k rows.
+        long startNs = System.nanoTime();
+        for (int i = 0; i < 64; i++) {
+            int newId = buffer.registerHyperlink("https://fresh.example/" + i);
+            assertTrue(newId > ids[ids.length - 1]);
+        }
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        assertTrue("Full-table eviction took too long (" + elapsedMs + "ms), expected O(1)", elapsedMs < 200L);
+
+        // Evicted cells retain their old monotonic ID and safely resolve to null instead of aliasing new links.
+        assertNull(buffer.getHyperlinkAt(0, 0));
+        // internalRow 64 maps to externalRow (64 - totalRows) since mScreenFirstRow == 0.
+        assertEquals("https://example.org/64", buffer.getHyperlinkAt(0, 64 - totalRows));
+    }
+
+    public void testHyperlinkIdCompactionHandles31BitExhaustion() throws Exception {
+        withTerminalSized(12, 3);
+        enterString("\033]8;;https://example.org/kept\007K\033]8;;\007");
+        enterString("\033]8;;https://example.org/open\007");
+
+        TerminalBuffer screen = mTerminal.getScreen();
+        java.lang.reflect.Field tableField = TerminalBuffer.class.getDeclaredField("mHyperlinkTable");
+        tableField.setAccessible(true);
+        HyperlinkTable table = (HyperlinkTable) tableField.get(screen);
+        java.lang.reflect.Field nextIdField = HyperlinkTable.class.getDeclaredField("mNextId");
+        nextIdField.setAccessible(true);
+        nextIdField.setInt(table, Integer.MAX_VALUE);
+
+        // Trigger compaction via registering a new link while keeping existing cell & open link intact.
+        int postCompactId = screen.registerHyperlink("https://example.org/after");
+        assertTrue(postCompactId > 0 && postCompactId < 10);
+        assertEquals("https://example.org/kept", screen.getHyperlinkAt(0, 0));
+
+        // Write a character under the previously open active link to confirm its ID was remapped too.
+        enterString("O");
+        assertEquals("https://example.org/open", screen.getHyperlinkAt(1, 0));
+    }
+
     public void testOsc7WorkingDirectoryParsingAndSshSafety() {
         withTerminalSized(10, 4);
         assertNull(mTerminal.getWorkingDirectory());
