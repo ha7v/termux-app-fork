@@ -278,9 +278,6 @@ public final class TerminalEmulator {
     /** Kitty Keyboard Protocol and xterm modifyOtherKeys state machine. */
     private final KeyboardProtocol mKeyboardProtocol = new KeyboardProtocol();
 
-    /** Currently active {@code OSC 8} hyperlink ID on {@link #mScreen} ({@code 0} when inactive). */
-    private short mCurrentHyperlinkId = 0;
-
     /** Last local working directory reported via {@code OSC 7}, or {@code null}. */
     private String mWorkingDirectory = null;
 
@@ -2043,7 +2040,8 @@ public final class TerminalEmulator {
                     mAltBuffer.sixelClear();
                     // Reset alternate-screen Kitty keyboard stack on entry/exit so crashed TUIs cannot leak state:
                     mKeyboardProtocol.clearAltScreenState();
-                    mCurrentHyperlinkId = 0;
+                    mMainBuffer.setActiveHyperlinkId(0);
+                    mAltBuffer.clearHyperlinks();
                 }
                 break;
             }
@@ -3030,7 +3028,10 @@ public final class TerminalEmulator {
                     return;
                 }
                 String uri = textParameter.substring(semiIdx + 1);
-                mCurrentHyperlinkId = uri.isEmpty() ? 0 : mScreen.registerHyperlink(uri);
+                mScreen.setActiveHyperlinkId(0);
+                if (!uri.isEmpty()) {
+                    mScreen.setActiveHyperlinkId(mScreen.registerHyperlink(uri));
+                }
                 break;
             }
             case 4:
@@ -3731,7 +3732,7 @@ public final class TerminalEmulator {
         // so was mCursorCol changed after the offsetDueToCombiningChar conditional by another thread?
         // TODO: Check if there are thread synchronization issues with mCursorCol and mCursorRow, possibly causing others bugs too.
         if (column < 0) column = 0;
-        mScreen.setChar(column, mCursorRow, codePoint, getStyle(), mCurrentHyperlinkId);
+        mScreen.setChar(column, mCursorRow, codePoint, getStyle(), mScreen.getActiveHyperlinkId());
 
         if (autoWrap && displayWidth > 0)
             mAboutToAutoWrap = (mCursorCol == mRightMargin - displayWidth);
@@ -3842,7 +3843,8 @@ public final class TerminalEmulator {
         clearDcsTypeVariables();
         mITermImage = null;
         mKeyboardProtocol.reset();
-        mCurrentHyperlinkId = 0;
+        mMainBuffer.setActiveHyperlinkId(0);
+        mAltBuffer.setActiveHyperlinkId(0);
         mWorkingDirectory = null;
     }
 

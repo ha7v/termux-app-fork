@@ -1,7 +1,6 @@
 package com.termux.terminal;
 
 import java.util.Arrays;
-import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -48,6 +47,9 @@ public final class TerminalBuffer {
 
     /** Bounded deduplicated table of {@code OSC 8} hyperlinks live in this buffer (lazily allocated). */
     private HyperlinkTable mHyperlinkTable;
+
+    /** Currently open {@code OSC 8} hyperlink ID on this screen (protected as a GC root before cells are written). */
+    private int mActiveHyperlinkId;
 
     /** Monotonic timestamp (ms) of the last {@link TerminalBitmap} garbage collection pass. */
     private volatile long mTerminalBitmapsLastGC;
@@ -454,7 +456,7 @@ public final class TerminalBuffer {
 
                 int currentOldCol = 0;
                 long styleAtCol = 0;
-                short hyperlinkAtCol = 0;
+                int hyperlinkAtCol = 0;
                 for (int i = 0; i < lastNonSpaceIndex; i++) {
                     // Note that looping over java character, not cells.
                     char c = oldLine.mText[i];
@@ -565,11 +567,7 @@ public final class TerminalBuffer {
             if(mLines[blankRow].mHasTerminalBitmap) {
                 removeScrolledOutTerminalBitmaps(blankRow);
             }
-            boolean evictedHadHyperlinks = mLines[blankRow].mHyperlinkIds != null;
             mLines[blankRow].clear(style);
-            if (evictedHadHyperlinks && mHyperlinkTable != null && mHyperlinkTable.size() >= HyperlinkTable.MAX_HYPERLINKS / 2) {
-                gcHyperlinks();
-            }
         }
     }
 
@@ -621,10 +619,10 @@ public final class TerminalBuffer {
     }
 
     public void setChar(int column, int row, int codePoint, long style) {
-        setChar(column, row, codePoint, style, (short) 0);
+        setChar(column, row, codePoint, style, 0);
     }
 
-    public void setChar(int column, int row, int codePoint, long style, short hyperlinkId) {
+    public void setChar(int column, int row, int codePoint, long style, int hyperlinkId) {
         if (row  < 0 || row >= mScreenRows || column < 0 || column >= mColumns)
             throw new IllegalArgumentException("TerminalBuffer.setChar(): row=" + row + ", column=" + column + ", mScreenRows=" + mScreenRows + ", mColumns=" + mColumns);
         row = externalToInternalRow(row);
@@ -675,48 +673,72 @@ public final class TerminalBuffer {
         gcHyperlinks();
     }
 
-    /** Register an {@code OSC 8} URI in this buffer's hyperlink table, running GC or FIFO eviction if needed. */
-    public short registerHyperlink(String uri) {
+    /** Return the currently open {@code OSC 8} hyperlink ID for this buffer, or {@code 0} if closed. */
+    public int getActiveHyperlinkId() {
+        return mActiveHyperlinkId;
+    }
+
+    /** Update the currently open {@code OSC 8} hyperlink ID for this buffer (protected from GC). */
+    public void setActiveHyperlinkId(int hyperlinkId) {
+        mActiveHyperlinkId = hyperlinkId > 0 ? hyperlinkId : 0;
+    }
+
+    /** Clear all {@code OSC 8} hyperlink entries and active link state (e.g. on alt-screen entry/exit). */
+    public void clearHyperlinks() {
+        mActiveHyperlinkId = 0;
+        if (mHyperlinkTable != null) {
+            mHyperlinkTable.clear();
+        }
+    }
+
+    /**
+     * Register an {@code OSC 8} URI in this buffer's hyperlink table in {@code O(1)} time,
+     * evicting the oldest entry if the table is full without scanning history rows.
+     */
+    public int registerHyperlink(String uri) {
         if (mHyperlinkTable == null) {
             mHyperlinkTable = new HyperlinkTable();
         }
-        short id = mHyperlinkTable.registerOrSignalFull(uri);
-        if (id == -1) {
-            gcHyperlinks();
-            id = mHyperlinkTable.registerOrSignalFull(uri);
+        if (mHyperlinkTable.isIdSpaceExhausted()) {
+            compactHyperlinkIds();
         }
-        if (id == -1 && evictOldestHyperlink()) {
-            id = mHyperlinkTable.registerOrSignalFull(uri);
+        int id = mHyperlinkTable.register(uri, mActiveHyperlinkId);
+        if (id == -1) {
+            compactHyperlinkIds();
+            id = mHyperlinkTable.register(uri, mActiveHyperlinkId);
         }
         return id > 0 ? id : 0;
     }
 
-    private boolean evictOldestHyperlink() {
-        if (mHyperlinkTable == null) return false;
-        short victimId = 0;
-        for (int extRow = -mActiveTranscriptRows; extRow < mScreenRows && victimId == 0; extRow++) {
-            TerminalRow line = mLines[externalToInternalRow(extRow)];
-            if (line == null || line.mHyperlinkIds == null) continue;
-            for (int col = 0; col < line.mHyperlinkIds.length; col++) {
-                if (line.mHyperlinkIds[col] > 0) {
-                    victimId = line.mHyperlinkIds[col];
-                    break;
-                }
-            }
-        }
-        if (victimId <= 0) return false;
-
+    private void compactHyperlinkIds() {
+        if (mHyperlinkTable == null || mHyperlinkTable.isEmpty()) return;
+        gcHyperlinks();
+        HashMap<Integer, Integer> remap = mHyperlinkTable.compactIds();
         for (int extRow = -mActiveTranscriptRows; extRow < mScreenRows; extRow++) {
             TerminalRow line = mLines[externalToInternalRow(extRow)];
             if (line == null || line.mHyperlinkIds == null) continue;
-            for (int col = 0; col < line.mHyperlinkIds.length; col++) {
-                if (line.mHyperlinkIds[col] == victimId) {
-                    line.mHyperlinkIds[col] = 0;
+            int[] ids = line.mHyperlinkIds;
+            boolean hasLive = false;
+            for (int col = 0; col < ids.length; col++) {
+                int oldId = ids[col];
+                if (oldId > 0) {
+                    Integer mapped = remap.get(oldId);
+                    if (mapped != null) {
+                        ids[col] = mapped;
+                        hasLive = true;
+                    } else {
+                        ids[col] = 0;
+                    }
                 }
             }
+            if (!hasLive) {
+                line.mHyperlinkIds = null;
+            }
         }
-        mHyperlinkTable.removeId(victimId);
-        return true;
+        if (mActiveHyperlinkId > 0) {
+            Integer mapped = remap.get(mActiveHyperlinkId);
+            mActiveHyperlinkId = mapped != null ? mapped : 0;
+        }
     }
 
     /** Return the {@code OSC 8} hyperlink URI at {@code (column, externalRow)}, or {@code null}. */
@@ -740,20 +762,23 @@ public final class TerminalBuffer {
         return out;
     }
 
-    /** Reclaim hyperlink table entries no longer referenced by any active transcript or screen row. */
+    /**
+     * Reclaim hyperlink table entries no longer referenced by any active row or open {@code OSC 8}
+     * link state. Called on explicit transcript clears (when only visible screen rows remain).
+     */
     public void gcHyperlinks() {
         if (mHyperlinkTable == null || mHyperlinkTable.isEmpty()) return;
-        BitSet referenced = new BitSet(HyperlinkTable.MAX_HYPERLINKS + 1);
+        HashSet<Integer> referenced = new HashSet<>();
         for (int extRow = -mActiveTranscriptRows; extRow < mScreenRows; extRow++) {
             TerminalRow line = mLines[externalToInternalRow(extRow)];
             if (line == null || line.mHyperlinkIds == null) continue;
-            short[] ids = line.mHyperlinkIds;
+            int[] ids = line.mHyperlinkIds;
             for (int col = 0; col < ids.length; col++) {
-                short id = ids[col];
-                if (id > 0) referenced.set(id);
+                int id = ids[col];
+                if (id > 0) referenced.add(id);
             }
         }
-        mHyperlinkTable.retainOnly(referenced);
+        mHyperlinkTable.retainOnly(referenced, mActiveHyperlinkId);
     }
 
     /** Record an {@code OSC 133} semantic flag on {@code externalRow}. */
