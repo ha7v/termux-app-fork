@@ -9,6 +9,7 @@ import android.app.Application;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.SystemClock;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,9 +19,11 @@ import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
 import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.termux.extrakeys.SpecialButton;
+import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalOutput;
+import com.termux.terminal.TerminalSession;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -150,5 +153,141 @@ public class TerminalViewMotionTest {
         assertEquals(Color.YELLOW, extraKeysView.getButtonTextColor());
         assertEquals(Color.YELLOW, escView.getCurrentTextColor());
         assertEquals(ExtraKeyButtonView.DANGER_TEXT_COLOR, killView.getCurrentTextColor());
+    }
+
+    private static final class PasteCountingSessionClient extends TermuxTerminalSessionClientBase {
+        int pasteRequests;
+
+        @Override
+        public void onPasteTextFromClipboard(TerminalSession session) {
+            pasteRequests++;
+        }
+    }
+
+    private static TerminalView createAttachedTouchView(PasteCountingSessionClient sessionClient) throws Exception {
+        Activity activity = Robolectric.buildActivity(Activity.class).create().start().resume().visible().get();
+        TerminalView view = new TerminalView(activity, null);
+        view.setTerminalViewClient(NO_OP_CLIENT);
+        view.setTextSize(20);
+        view.setTypeface(Typeface.MONOSPACE);
+        ensureNonZeroFontMetrics(view.mRenderer);
+        TerminalSession session = new TerminalSession("/unused", "/unused", new String[0], new String[0], 100, sessionClient);
+        int cols = Math.max(4, (int) (400 / view.mRenderer.mFontWidth));
+        int rows = Math.max(4, (400 - view.mRenderer.mFontLineSpacingAndAscent) / view.mRenderer.mFontLineSpacing);
+        int cellW = Math.max(1, Math.round(view.mRenderer.getFontWidth()));
+        int cellH = view.mRenderer.getFontLineSpacing();
+        // Match the 400x400 layout geometry so updateSize() does not call JNI.setPtyWindowSize.
+        TerminalEmulator emulator = new TerminalEmulator(session, cols, rows, cellW, cellH, 100, sessionClient);
+        Field pidField = TerminalSession.class.getDeclaredField("mShellPid");
+        pidField.setAccessible(true);
+        pidField.set(session, 424242);
+        Field emuField = TerminalSession.class.getDeclaredField("mEmulator");
+        emuField.setAccessible(true);
+        emuField.set(session, emulator);
+
+        // Attach while view is 0x0 so updateSize() skips JNI, then lay out to match 40x20.
+        view.attachSession(session);
+        view.mEmulator = emulator;
+        activity.setContentView(view, new ViewGroup.LayoutParams(400, 400));
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY));
+        view.layout(0, 0, 400, 400);
+        return view;
+    }
+
+    private static void sendMultiTouch(TerminalView view, long downTime, long eventTime, int action,
+                                       int[] pointerIds, float[][] positions) {
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[positions.length];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[positions.length];
+        for (int i = 0; i < positions.length; i++) {
+            props[i] = new MotionEvent.PointerProperties();
+            props[i].id = pointerIds[i];
+            props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coords[i] = new MotionEvent.PointerCoords();
+            coords[i].x = positions[i][0];
+            coords[i].y = positions[i][1];
+            coords[i].pressure = 1f;
+            coords[i].size = 1f;
+        }
+        MotionEvent event = MotionEvent.obtain(downTime, eventTime, action, positions.length, props, coords,
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            view.onTouchEvent(event);
+        } finally {
+            event.recycle();
+        }
+    }
+
+    @Test
+    public void movingSecondFingerMustCancelTwoFingerPaste() throws Exception {
+        PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(sessionClient);
+        int[] both = {0, 1};
+        float[][] start = {{100, 100}, {300, 100}};
+        float[][] moved = {{100, 100}, {300, 180}};
+
+        sendMultiTouch(view, 1000, 1000, MotionEvent.ACTION_DOWN, new int[] {0}, new float[][] {{100, 100}});
+        sendMultiTouch(view, 1000, 1010, MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), both, start);
+        sendMultiTouch(view, 1000, 1050, MotionEvent.ACTION_MOVE, both, moved);
+        sendMultiTouch(view, 1000, 1100, MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), both, moved);
+        sendMultiTouch(view, 1000, 1120, MotionEvent.ACTION_UP, new int[] {0}, new float[][] {{100, 100}});
+
+        assertEquals("Moving a secondary finger by 80px must not paste clipboard", 0, sessionClient.pasteRequests);
+    }
+
+    @Test
+    public void liftingPrimaryFingerThenMovingSecondCancelsTwoFingerPaste() throws Exception {
+        PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(sessionClient);
+        int[] both = {0, 1};
+        float[][] start = {{100, 100}, {300, 100}};
+
+        sendMultiTouch(view, 1000, 1000, MotionEvent.ACTION_DOWN, new int[] {0}, new float[][] {{100, 100}});
+        sendMultiTouch(view, 1000, 1010, MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), both, start);
+        sendMultiTouch(view, 1000, 1040, MotionEvent.ACTION_POINTER_UP, both, start);
+        sendMultiTouch(view, 1000, 1080, MotionEvent.ACTION_MOVE, new int[] {1}, new float[][] {{300, 190}});
+        sendMultiTouch(view, 1000, 1100, MotionEvent.ACTION_UP, new int[] {1}, new float[][] {{300, 190}});
+
+        assertEquals("Moving remaining finger after primary lifts must not paste clipboard", 0, sessionClient.pasteRequests);
+    }
+
+    @Test
+    public void longHoldOwnershipThenSecondFingerMustNotTriggerTwoFingerPaste() throws Exception {
+        PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(sessionClient);
+        byte[] text = "hello world\r\n".getBytes(StandardCharsets.UTF_8);
+        view.mEmulator.append(text, text.length);
+
+        long t0 = SystemClock.uptimeMillis();
+        sendMultiTouch(view, t0, t0, MotionEvent.ACTION_DOWN, new int[] {0}, new float[][] {{20, 10}});
+        // Advance past stage-1 hold timeout (450ms) so single-finger hold claims gesture ownership.
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertTrue(view.mHoldDetector.consumedCurrentGesture());
+        assertTrue(view.mHoldDetector.isDraggingTextSelection());
+        assertTrue(!view.mMultiFingerTapDetector.isTracking());
+
+        int[] both = {0, 1};
+        float[][] pos = {{20, 10}, {300, 10}};
+        sendMultiTouch(view, t0, t0 + 500, MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), both, pos);
+        sendMultiTouch(view, t0, t0 + 530, MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), both, pos);
+        sendMultiTouch(view, t0, t0 + 550, MotionEvent.ACTION_UP, new int[] {0}, new float[][] {{20, 10}});
+
+        assertEquals("A second finger after long-hold ownership must not paste", 0, sessionClient.pasteRequests);
+    }
+
+    @Test
+    public void cleanTwoFingerTapTriggersPaste() throws Exception {
+        PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(sessionClient);
+        int[] both = {0, 1};
+        float[][] pos = {{100, 100}, {300, 100}};
+
+        sendMultiTouch(view, 1000, 1000, MotionEvent.ACTION_DOWN, new int[] {0}, new float[][] {{100, 100}});
+        sendMultiTouch(view, 1000, 1015, MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), both, pos);
+        sendMultiTouch(view, 1000, 1070, MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), both, pos);
+        sendMultiTouch(view, 1000, 1090, MotionEvent.ACTION_UP, new int[] {0}, new float[][] {{100, 100}});
+
+        assertEquals(1, sessionClient.pasteRequests);
     }
 }

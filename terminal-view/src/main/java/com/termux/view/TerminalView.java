@@ -202,8 +202,6 @@ public final class TerminalView extends View {
         mCursorAnchorInfoUpdatePending = false;
         updateCursorAnchorInfo(false);
     };
-    /** Pointer ID of the first finger in an active touch gesture for {@link #mMultiFingerTapDetector}. */
-    private int mMultiFingerTapPrimaryPointerId = MotionEvent.INVALID_POINTER_ID;
 
     /**
      * The current AutoFill type returned for {@link View#getAutofillType()} by {@link #getAutofillType()}.
@@ -256,9 +254,8 @@ public final class TerminalView extends View {
         super(context, attributes);
         ViewConfiguration viewConfiguration = ViewConfiguration.get(context);
         final int touchSlop = viewConfiguration.getScaledTouchSlop();
-        // A multi-finger tap is forgiving: a generous slop and duration so a natural two-finger tap
-        // is not rejected for a little movement or a slightly slow lift.
-        mMultiFingerTapDetector = new MultiFingerTapDetector(touchSlop * 4, 1500);
+        // A multi-finger tap allows modest touch slop across every finger, bounded to a short tap window.
+        mMultiFingerTapDetector = new MultiFingerTapDetector(touchSlop * 4, 600);
         mMultiFingerSwipeDetector = new MultiFingerSwipeDetector(2, touchSlop * 3, touchSlop * 4);
         mHoldDetector = new SingleFingerHoldDetector(touchSlop, touchSlop * 1.25f);
         mMousePrimaryDetector = new MousePrimaryGestureDetector(touchSlop, touchSlop * 1.25f);
@@ -320,6 +317,7 @@ public final class TerminalView extends View {
                 if (e.getPointerCount() == 1 && mMultiFingerTapDetector.getMaxPointerCount() < 2) {
                     // Immediate single-finger drag (< 0.45s) scrolls, in every mode.
                     scrolledWithFinger = true;
+                    mMultiFingerTapDetector.onCancel();
                     distanceY += mScrollRemainder;
                     int deltaRows = (int) (distanceY / mRenderer.mFontLineSpacing);
                     mScrollRemainder = distanceY - deltaRows * mRenderer.mFontLineSpacing;
@@ -337,6 +335,7 @@ public final class TerminalView extends View {
                 mScaleFactor *= scale;
                 if (mMultiFingerSwipeDetector.isScaleLocked()) {
                     mGestureWasScale = true;
+                    mMultiFingerTapDetector.onCancel();
                     mScaleFactor = mClient.onScale(mScaleFactor);
                 }
                 return true;
@@ -1012,12 +1011,12 @@ public final class TerminalView extends View {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 cancelMousePrimaryGesture();
-                mMultiFingerTapPrimaryPointerId = event.getPointerId(0);
-                mMultiFingerTapDetector.onDown(event.getEventTime(), event.getX(), event.getY());
+                mMultiFingerTapDetector.onDown(event.getEventTime(), event.getPointerId(0), event.getX(), event.getY());
                 mMultiFingerSwipeDetector.onDown();
                 mGestureWasSwipe = false;
                 stopHoldTimersAndAutoScroll();
                 if (isSelectingText()) {
+                    mMultiFingerTapDetector.onCancel();
                     mHoldDetector.reset();
                 } else {
                     mHoldDetector.onDown(event.getX(), event.getY(), mEmulator.isMouseTrackingActive());
@@ -1029,25 +1028,33 @@ public final class TerminalView extends View {
                 // ROMs its drag helper otherwise sends ACTION_CANCEL as soon as a second finger is
                 // down, which would drop the two/three-finger gesture before it can be recognised.
                 requestParentDisallowIntercept(true);
+                if (mHoldDetector.consumedCurrentGesture()) {
+                    // Single-finger hold already claimed ownership (selection or mouse hold/drag),
+                    // so a subsequent second finger must not convert it into a multi-finger tap.
+                    mMultiFingerTapDetector.onCancel();
+                }
                 cancelSingleFingerHold(true);
                 int pointerCount = event.getPointerCount();
-                mMultiFingerTapDetector.onPointerCount(pointerCount);
+                int downIdx = event.getActionIndex();
+                mMultiFingerTapDetector.onPointerDown(
+                    event.getPointerId(downIdx), event.getX(downIdx), event.getY(downIdx), pointerCount);
                 mMultiFingerSwipeDetector.onPointerCount(pointerCount, centroidX(event), centroidY(event), fingerSpan(event));
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "pointer down, count=" + pointerCount);
                 break;
             case MotionEvent.ACTION_MOVE:
-                if (mMultiFingerTapPrimaryPointerId != MotionEvent.INVALID_POINTER_ID) {
-                    int primaryIdx = event.findPointerIndex(mMultiFingerTapPrimaryPointerId);
-                    if (primaryIdx >= 0) {
-                        mMultiFingerTapDetector.onMove(event.getX(primaryIdx), event.getY(primaryIdx));
-                    }
+                for (int i = 0, count = event.getPointerCount(); i < count; i++) {
+                    mMultiFingerTapDetector.onPointerMove(event.getPointerId(i), event.getX(i), event.getY(i));
                 }
                 if (event.getPointerCount() == 1 && mMultiFingerTapDetector.getMaxPointerCount() == 1) {
                     handleHoldAction(mHoldDetector.onMove(event.getX(), event.getY()));
                 } else {
                     int swipe = mMultiFingerSwipeDetector.onMove(event.getPointerCount(), centroidX(event), centroidY(event), fingerSpan(event));
+                    if (mMultiFingerSwipeDetector.isScaleLocked()) {
+                        mMultiFingerTapDetector.onCancel();
+                    }
                     if (swipe != MultiFingerSwipeDetector.SWIPE_NONE) {
                         mGestureWasSwipe = true;
+                        mMultiFingerTapDetector.onCancel();
                         if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                             mClient.logInfo(LOG_TAG, "two-finger swipe " + (swipe == MultiFingerSwipeDetector.SWIPE_RIGHT ? "right" : "left"));
                         }
@@ -1055,16 +1062,18 @@ public final class TerminalView extends View {
                     }
                 }
                 break;
-            case MotionEvent.ACTION_POINTER_UP:
-                if (event.getPointerId(event.getActionIndex()) == mMultiFingerTapPrimaryPointerId) {
-                    mMultiFingerTapPrimaryPointerId = MotionEvent.INVALID_POINTER_ID;
-                }
+            case MotionEvent.ACTION_POINTER_UP: {
+                int upIdx = event.getActionIndex();
+                int upPointerId = event.getPointerId(upIdx);
+                mMultiFingerTapDetector.onPointerMove(upPointerId, event.getX(upIdx), event.getY(upIdx));
+                mMultiFingerTapDetector.onPointerUp(upPointerId);
                 if (mForwardedButtonDown) {
                     releaseForwardedButton();
                 }
                 break;
+            }
             case MotionEvent.ACTION_UP:
-                mMultiFingerTapPrimaryPointerId = MotionEvent.INVALID_POINTER_ID;
+                mMultiFingerTapDetector.onPointerMove(event.getPointerId(0), event.getX(), event.getY());
                 stopHoldTimersAndAutoScroll();
                 if (mMultiFingerTapDetector.getMaxPointerCount() == 1) {
                     handleHoldAction(mHoldDetector.onUp(event.getX(), event.getY()));
@@ -1083,7 +1092,6 @@ public final class TerminalView extends View {
                 break;
             case MotionEvent.ACTION_CANCEL:
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "touch cancelled");
-                mMultiFingerTapPrimaryPointerId = MotionEvent.INVALID_POINTER_ID;
                 mMultiFingerTapDetector.onCancel();
                 mMultiFingerSwipeDetector.onCancel();
                 cancelSingleFingerHold(true);
@@ -1112,11 +1120,13 @@ public final class TerminalView extends View {
                 stopHoldTimersAndAutoScroll();
                 break;
             case ARM_MOUSE_HOLD:
+                mMultiFingerTapDetector.onCancel();
                 performLightHoldHaptic();
                 postDelayed(mHoldStage2Runnable, HOLD_STAGE_2_TIMEOUT_MS - HOLD_STAGE_1_TIMEOUT_MS);
                 break;
             case START_TEXT_SELECTION:
             case ESCALATE_TO_TEXT_SELECTION:
+                mMultiFingerTapDetector.onCancel();
                 stopHoldTimersAndAutoScroll();
                 if (dispatchClientLongPress(mHoldDetector.getAnchorX(), mHoldDetector.getAnchorY())) {
                     mHoldDetector.onCancel(false);
@@ -1127,6 +1137,7 @@ public final class TerminalView extends View {
                 beginHoldDragSelection(mHoldDetector.getAnchorX(), mHoldDetector.getAnchorY());
                 break;
             case START_MOUSE_DRAG:
+                mMultiFingerTapDetector.onCancel();
                 stopHoldTimersAndAutoScroll();
                 requestParentDisallowIntercept(true);
                 if (mEmulator.isMouseTrackingActive()) {
@@ -2485,7 +2496,6 @@ public final class TerminalView extends View {
         removeCallbacks(mCursorAnchorInfoUpdateRunnable);
         mCursorAnchorInfoUpdatePending = false;
         mHasLastCursorAnchorInfo = false;
-        mMultiFingerTapPrimaryPointerId = MotionEvent.INVALID_POINTER_ID;
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
         stopDragAutoScroll();

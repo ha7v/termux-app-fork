@@ -103,4 +103,44 @@ public class MultiFingerTapDetectorTest {
         assertEquals(1, d.getMaxPointerCount());
         assertEquals(MultiFingerTapDetector.TAP_NONE, d.onUp(2050L));
     }
+
+    @Test
+    public void secondFingerMovingBeyondSlopCancelsTap() {
+        MultiFingerTapDetector d = detector();
+        d.onDown(1000L, 0, 100f, 100f);
+        d.onPointerDown(1, 300f, 100f, 2);
+        d.onPointerMove(0, 100f, 100f);
+        d.onPointerMove(1, 300f, 100f + SLOP + 5f);
+        assertEquals(MultiFingerTapDetector.TAP_NONE, d.onUp(1100L));
+    }
+
+    @Test
+    public void secondFingerMovingAfterFirstFingerLiftsCancelsTap() {
+        MultiFingerTapDetector d = detector();
+        d.onDown(1000L, 0, 100f, 100f);
+        d.onPointerDown(1, 300f, 100f, 2);
+        d.onPointerUp(0);
+        d.onPointerMove(1, 300f, 100f + SLOP + 5f);
+        assertEquals(MultiFingerTapDetector.TAP_NONE, d.onUp(1100L));
+    }
+
+    @Test
+    public void pointerDownAfterPointerUpCancelsTap() {
+        MultiFingerTapDetector d = detector();
+        d.onDown(1000L, 0, 100f, 100f);
+        d.onPointerDown(1, 300f, 100f, 2);
+        d.onPointerUp(1);
+        d.onPointerDown(2, 320f, 100f, 2);
+        assertEquals(MultiFingerTapDetector.TAP_NONE, d.onUp(1100L));
+    }
+
+    @Test
+    public void cancelledTapStillTracksMaxPointerCount() {
+        MultiFingerTapDetector d = detector();
+        d.onDown(1000L, 0, 100f, 100f);
+        d.onCancel();
+        d.onPointerDown(1, 300f, 100f, 2);
+        assertEquals(2, d.getMaxPointerCount());
+        assertEquals(MultiFingerTapDetector.TAP_NONE, d.onUp(1100L));
+    }
 }
