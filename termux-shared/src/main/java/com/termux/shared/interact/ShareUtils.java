@@ -158,8 +158,7 @@ public class ShareUtils {
 
 
     /**
-     * Silently copy a URL to the clipboard, extracting only the pure POSIX path for
-     * {@code file://} URIs.
+     * Copy a URL to the clipboard, extracting only the pure POSIX path for {@code file://} URIs.
      */
     public static void copyUrlToClipboard(final Context context, final String url) {
         if (context == null || url == null || url.isEmpty()) return;
@@ -169,9 +168,9 @@ public class ShareUtils {
     }
 
     /**
-     * Open a url, or silently fall back to copying to clipboard when the scheme must not be
-     * dispatched via {@code ACTION_VIEW} (e.g. {@code file://}, copying its pure path) or no
-     * installed app can handle the intent.
+     * Open a url, or fall back to copying to clipboard when the scheme must not be dispatched via
+     * {@code ACTION_VIEW} (e.g. {@code file://}, copying its pure path) or no installed app can
+     * handle the intent.
      *
      * @param context The context for operations.
      * @param url The url to open.
