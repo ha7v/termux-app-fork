@@ -37,19 +37,21 @@ import com.termux.terminal.TerminalSession;
 
 public class TerminalToolbarViewPager extends ViewPager {
 
-    /** Matches {@code ViewPager.MIN_DISTANCE_FOR_FLING} (25dp). */
-    private static final float MIN_FLING_DISTANCE_DP = 25f;
+    /** Minimum horizontal drag distance required for a fast flick to switch sessions (~1 key width). */
+    private static final float MIN_FLING_DISTANCE_DP = 48f;
     /** Matches {@code ViewPager.MIN_FLING_VELOCITY} (400dp/s). */
     private static final float MIN_FLING_VELOCITY_DP_PER_SEC = 400f;
-    /** Distance required to trigger a session switch when released without fling velocity. */
+    /** Distance required to arm and trigger a session switch when released without fling velocity. */
     private static final float MIN_SESSION_DRAG_DISTANCE_DP = 56f;
+    /** Hysteresis ratio below {@link #MIN_SESSION_DRAG_DISTANCE_DP} where an armed drag disarms. */
+    static final float SESSION_DISARM_FRACTION = 0.78f;
     /**
-     * Reduced horizontal sensitivity on page 0 so diagonal corner-swipes on extra keys are not
-     * prematurely intercepted as ViewPager page switches or session-switch swipes.
+     * Horizontal interception geometry on page 0, shared with {@link ExtraKeysView}'s horizontal
+     * yield corridor so every key has a uniform ±18.4° ({@code |dx| > 3 * |dy|}) horizontal band.
      */
-    private static final float MIN_HORIZONTAL_INTERCEPT_DP = 28f;
-    private static final float VERTICAL_LOCKOUT_SLOP_DP = 12f;
-    private static final float HORIZONTAL_AXIS_RATIO = 2.5f;
+    static final float MIN_HORIZONTAL_INTERCEPT_DP = 24f;
+    static final float VERTICAL_LOCKOUT_SLOP_DP = 12f;
+    static final float HORIZONTAL_AXIS_RATIO = 3.0f;
 
     /** Fraction of toolbar width required to pull left past native edge stretch into text-input page. */
     static final float LEFT_BREAKAWAY_FRACTION = 0.55f;
@@ -70,7 +72,6 @@ public class TerminalToolbarViewPager extends ViewPager {
     private static final long SPRING_BACK_DURATION_MS = 180L;
 
     private final PageZeroSwipeController mPageZeroController;
-    private final HorizontalPagerSwipeGate mPagerSwipeGate;
     private final EdgeEffect mStartStretchEdge;
     private final EdgeEffect mEndStretchEdge;
     private final int mMaxFlingVelocity;
@@ -85,8 +86,6 @@ public class TerminalToolbarViewPager extends ViewPager {
     private int mDetachStartScrollX;
     private float mLastStartPull;
     private float mLastEndPull;
-    private boolean mPageZeroIntercepted;
-    private boolean mPageZeroTouchSuppressed;
     private int mPageOnePointerId = MotionEvent.INVALID_POINTER_ID;
     private float mPageOneDownX;
 
@@ -104,7 +103,11 @@ public class TerminalToolbarViewPager extends ViewPager {
         ViewConfiguration vc = ViewConfiguration.get(context);
         float density = context.getResources().getDisplayMetrics().density;
         float touchSlop = vc.getScaledTouchSlop();
-        float minInterceptPx = Math.max(touchSlop * 3f, MIN_HORIZONTAL_INTERCEPT_DP * density);
+        float minInterceptPx = Math.max(touchSlop * 2f, MIN_HORIZONTAL_INTERCEPT_DP * density);
+        float verticalLockoutPx = Math.max(touchSlop * 1.5f, VERTICAL_LOCKOUT_SLOP_DP * density);
+        // Guarantee strict monotonic ordering: intercept < fast-flick < slow-drag detent.
+        float minFlingDistancePx = Math.max(minInterceptPx + 16f * density, MIN_FLING_DISTANCE_DP * density);
+        float minSessionDragPx = Math.max(minFlingDistancePx + 8f * density, MIN_SESSION_DRAG_DISTANCE_DP * density);
         mMaxFlingVelocity = vc.getScaledMaximumFlingVelocity();
         mStartStretchEdge = new EdgeEffect(context);
         mEndStretchEdge = new EdgeEffect(context);
@@ -112,16 +115,13 @@ public class TerminalToolbarViewPager extends ViewPager {
         mPageZeroController = new PageZeroSwipeController(
             touchSlop,
             minInterceptPx,
-            MIN_FLING_DISTANCE_DP * density,
+            verticalLockoutPx,
+            HORIZONTAL_AXIS_RATIO,
+            minFlingDistancePx,
             MIN_FLING_VELOCITY_DP_PER_SEC * density,
-            Math.max(touchSlop * 4f, MIN_SESSION_DRAG_DISTANCE_DP * density),
+            minSessionDragPx,
             ViewConfiguration.getLongPressTimeout(),
             FALLBACK_TOOLBAR_WIDTH_DP * density
-        );
-        mPagerSwipeGate = new HorizontalPagerSwipeGate(
-            minInterceptPx,
-            Math.max(touchSlop * 1.5f, VERTICAL_LOCKOUT_SLOP_DP * density),
-            HORIZONTAL_AXIS_RATIO
         );
     }
 
@@ -139,6 +139,22 @@ public class TerminalToolbarViewPager extends ViewPager {
      */
     public void setOnSwipeLeftAtStartListener(@Nullable Runnable listener) {
         mOnSwipeLeftAtStartListener = listener;
+    }
+
+    @Override
+    public void onViewAdded(View child) {
+        super.onViewAdded(child);
+        if (child instanceof ExtraKeysView) {
+            ((ExtraKeysView) child).setHorizontalSwipeCorridorRatio(HORIZONTAL_AXIS_RATIO);
+        }
+    }
+
+    @Override
+    public void onViewRemoved(View child) {
+        if (child instanceof ExtraKeysView) {
+            ((ExtraKeysView) child).setHorizontalSwipeCorridorRatio(0f);
+        }
+        super.onViewRemoved(child);
     }
 
     @Override
@@ -168,7 +184,6 @@ public class TerminalToolbarViewPager extends ViewPager {
     }
 
     private void activatePageZeroTracking(boolean onRestingPageZero, @NonNull MotionEvent ev) {
-        mPagerSwipeGate.onDown(onRestingPageZero, ev.getPointerId(0), ev.getX(0), ev.getY(0));
         mPageZeroController.onDown(
             onRestingPageZero, ev.getPointerId(0), ev.getEventTime(), ev.getX(0), ev.getY(0));
         if (onRestingPageZero && mVelocityTracker == null) {
@@ -195,29 +210,28 @@ public class TerminalToolbarViewPager extends ViewPager {
             case MotionEvent.ACTION_POINTER_DOWN: {
                 // Observe secondary pointers at dispatch level so child FLAG_DISALLOW_INTERCEPT
                 // cannot mask multi-touch transitions.
-                mPagerSwipeGate.onSecondaryPointerDown();
+                boolean wasCaptured = mPageZeroController.isCaptured();
                 mPageZeroController.onSecondaryPointerDown();
                 recycleVelocityTracker();
+                if (wasCaptured) {
+                    cancelCatchUpAnimator();
+                    releaseStretchEdges();
+                    requestParentDisallowIntercept(false);
+                    animateScrollToZero();
+                    return true;
+                }
                 return super.dispatchTouchEvent(ev);
             }
 
             case MotionEvent.ACTION_MOVE: {
-                if (mPageZeroController.isEligible()) {
-                    if (mVelocityTracker != null) {
-                        mVelocityTracker.addMovement(ev);
-                    }
-                    if (!mPageZeroIntercepted) {
-                        int idx = ev.findPointerIndex(mPageZeroController.getActivePointerId());
-                        if (idx >= 0) {
-                            mPageZeroController.onPreCaptureMove(ev.getX(idx));
-                        }
-                    }
+                if (mVelocityTracker != null && mPageZeroController.isActive()) {
+                    mVelocityTracker.addMovement(ev);
                 }
                 return super.dispatchTouchEvent(ev);
             }
 
             case MotionEvent.ACTION_UP: {
-                if (mVelocityTracker != null && mPageZeroController.isEligible()) {
+                if (mVelocityTracker != null && mPageZeroController.isActive()) {
                     mVelocityTracker.addMovement(ev);
                 }
                 boolean handled = super.dispatchTouchEvent(ev);
@@ -242,7 +256,7 @@ public class TerminalToolbarViewPager extends ViewPager {
             case MotionEvent.ACTION_DOWN: {
                 boolean superIntercepted = superOnInterceptTouchEventSafe(ev);
                 if (!superIntercepted && getCurrentItem() == 0 && getScrollX() == 0) {
-                    if (!mPagerSwipeGate.isActive()) {
+                    if (!mPageZeroController.isTrackingPageZero()) {
                         // ViewPager snapped a <= mCloseEnough settle tail to scrollX == 0.
                         activatePageZeroTracking(true, ev);
                     }
@@ -252,17 +266,17 @@ public class TerminalToolbarViewPager extends ViewPager {
             }
 
             case MotionEvent.ACTION_POINTER_DOWN: {
-                if (mPagerSwipeGate.isActive()) {
+                if (mPageZeroController.isTrackingPageZero()) {
                     return false;
                 }
                 break;
             }
 
             case MotionEvent.ACTION_MOVE: {
-                if (mPagerSwipeGate.isActive()) {
-                    // Gestures starting on page 0 are owned exclusively by our gate & controller
+                if (mPageZeroController.isTrackingPageZero()) {
+                    // Gestures starting on page 0 are owned exclusively by our unified controller
                     // and never fall through to raw ViewPager.onInterceptTouchEvent().
-                    return tryCapturePageZeroMove(ev);
+                    return mPageZeroController.isPending() && tryCapturePageZeroMove(ev);
                 }
 
                 // On resting page 1 (the last page), do not intercept leftward drags so EditText
@@ -289,74 +303,32 @@ public class TerminalToolbarViewPager extends ViewPager {
     public boolean onTouchEvent(MotionEvent ev) {
         int action = ev.getActionMasked();
 
-        if (mPageZeroTouchSuppressed) {
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                mPageZeroTouchSuppressed = false;
-                requestParentDisallowIntercept(false);
+        if (mPageZeroController.isBlocked()) {
+            return true;
+        }
+
+        if (mPageZeroController.isPending()) {
+            // Direct touch on page 0 when no child button consumed ACTION_DOWN (e.g. empty matrix).
+            if (action == MotionEvent.ACTION_MOVE) {
+                tryCapturePageZeroMove(ev);
             }
             return true;
         }
 
-        if (!mPageZeroIntercepted && mPagerSwipeGate.isActive()) {
-            // Direct touch on page 0 when no child button consumed ACTION_DOWN (e.g. empty matrix).
-            switch (action) {
-                case MotionEvent.ACTION_DOWN:
-                    return true;
-
-                case MotionEvent.ACTION_POINTER_DOWN:
-                    mPageZeroTouchSuppressed = true;
-                    return true;
-
-                case MotionEvent.ACTION_MOVE: {
-                    if (!tryCapturePageZeroMove(ev)) {
-                        if (mPagerSwipeGate.isBlocked()) {
-                            mPageZeroTouchSuppressed = true;
-                        }
-                        return true;
-                    }
-                    break;
-                }
-
-                default:
-                    return true;
-            }
-        }
-
-        if (mPageZeroIntercepted) {
+        if (mPageZeroController.isCaptured()) {
             switch (action) {
                 case MotionEvent.ACTION_MOVE: {
                     int idx = ev.findPointerIndex(mPageZeroController.getActivePointerId());
                     if (idx >= 0) {
                         PageZeroSwipeController.MoveEvent moveEvent = mPageZeroController.onCapturedMove(
-                            ev.getX(idx), getClientWidthPx());
-                        if (moveEvent == PageZeroSwipeController.MoveEvent.JUST_DETACHED_LEFT) {
-                            int startScroll = getScrollX();
-                            cancelSpringAnimatorOnly();
-                            releaseStretchEdges();
-                            performDetentHapticFeedback();
-                            startBreakawayCatchUpAnimator(startScroll);
-                        } else if (moveEvent == PageZeroSwipeController.MoveEvent.JUST_REATTACHED) {
-                            cancelCatchUpAnimator();
-                            mCatchUpFraction = 1f;
-                            animateScrollToZero();
-                        }
+                            ev.getX(idx), ev.getY(idx), getClientWidthPx());
+                        handlePageZeroMoveEvent(moveEvent);
                         applyPageZeroFeedback();
                     }
                     return true;
                 }
 
-                case MotionEvent.ACTION_POINTER_DOWN: {
-                    mPageZeroIntercepted = false;
-                    mPageZeroTouchSuppressed = true;
-                    cancelCatchUpAnimator();
-                    releaseStretchEdges();
-                    requestParentDisallowIntercept(false);
-                    animateScrollToZero();
-                    return true;
-                }
-
                 case MotionEvent.ACTION_UP: {
-                    mPageZeroIntercepted = false;
                     float vx = 0f;
                     if (mVelocityTracker != null) {
                         mVelocityTracker.computeCurrentVelocity(1000, mMaxFlingVelocity);
@@ -400,11 +372,11 @@ public class TerminalToolbarViewPager extends ViewPager {
                 }
 
                 case MotionEvent.ACTION_CANCEL: {
-                    mPageZeroIntercepted = false;
                     cancelCatchUpAnimator();
                     releaseStretchEdges();
                     requestParentDisallowIntercept(false);
                     animateScrollToZero();
+                    mPageZeroController.reset();
                     return true;
                 }
 
@@ -416,34 +388,50 @@ public class TerminalToolbarViewPager extends ViewPager {
         return superOnTouchEventSafe(ev);
     }
 
-    /** Evaluate {@link #mPagerSwipeGate} and attempt to capture a horizontal page-0 drag. */
+    /** Evaluate pending horizontal capture and apply immediate stretch/detent feedback if captured. */
     private boolean tryCapturePageZeroMove(@NonNull MotionEvent ev) {
-        int idx = ev.findPointerIndex(mPagerSwipeGate.getActivePointerId());
+        int idx = ev.findPointerIndex(mPageZeroController.getActivePointerId());
         if (idx < 0) {
             return false;
         }
-        HorizontalPagerSwipeGate.Decision decision =
-            mPagerSwipeGate.onMove(ev.getPointerId(idx), ev.getX(idx), ev.getY(idx));
-        if (decision != HorizontalPagerSwipeGate.Decision.ALLOW) {
+        PageZeroSwipeController.MoveEvent moveEvent = mPageZeroController.onPendingMove(
+            ev.getPointerId(idx), ev.getEventTime(), ev.getX(idx), ev.getY(idx), getClientWidthPx());
+        if (!mPageZeroController.isCaptured()) {
             return false;
         }
-        if (mPageZeroController.isEligible()) {
-            if (mPageZeroController.onCapture(ev.getEventTime())) {
-                mPageZeroIntercepted = true;
-                requestParentDisallowIntercept(true);
-                return true;
+        requestParentDisallowIntercept(true);
+        handlePageZeroMoveEvent(moveEvent);
+        applyPageZeroFeedback();
+        return true;
+    }
+
+    private void handlePageZeroMoveEvent(@NonNull PageZeroSwipeController.MoveEvent moveEvent) {
+        switch (moveEvent) {
+            case JUST_ARMED_SESSION_SWITCH:
+                performDetentHapticFeedback();
+                break;
+            case JUST_DETACHED_LEFT: {
+                int startScroll = getScrollX();
+                cancelSpringAnimatorOnly();
+                releaseStretchEdges();
+                performDetentHapticFeedback();
+                startBreakawayCatchUpAnimator(startScroll);
+                break;
             }
+            case JUST_REATTACHED:
+                cancelCatchUpAnimator();
+                mCatchUpFraction = 1f;
+                animateScrollToZero();
+                break;
+            case NONE:
+            default:
+                break;
         }
-        mPagerSwipeGate.block();
-        return false;
     }
 
     private void resetPageZeroTouchTracking() {
-        mPageZeroIntercepted = false;
-        mPageZeroTouchSuppressed = false;
         mPageOnePointerId = MotionEvent.INVALID_POINTER_ID;
         mPageZeroController.reset();
-        mPagerSwipeGate.reset();
         recycleVelocityTracker();
     }
 
@@ -709,14 +697,6 @@ public class TerminalToolbarViewPager extends ViewPager {
         return mLastEndPull;
     }
 
-    boolean isPageZeroIntercepted() {
-        return mPageZeroIntercepted;
-    }
-
-    boolean isPageZeroDetachedLeft() {
-        return mPageZeroController.isDetachedLeft();
-    }
-
     boolean isCatchUpAnimatorRunning() {
         return mCatchUpAnimator != null && mCatchUpAnimator.isRunning();
     }
@@ -726,125 +706,36 @@ public class TerminalToolbarViewPager extends ViewPager {
     }
 
     /**
-     * Pure-Java gate that lowers horizontal {@link ViewPager} interception sensitivity on page 0
-     * (the extra-keys toolbar) so 5-way directional corner swipes (NW, UP, NE, SW, SE) are not
-     * hijacked by page switches or start-edge session switches, while deliberate horizontal swipes
-     * continue to work smoothly.
-     */
-    static final class HorizontalPagerSwipeGate {
-
-        enum Decision {
-            DEFER,
-            ALLOW,
-            BLOCK
-        }
-
-        private static final int INVALID_POINTER = -1;
-
-        private final float mMinHorizontalPx;
-        private final float mVerticalLockoutPx;
-        private final float mHorizontalAxisRatio;
-
-        private boolean mActive;
-        private boolean mAllowed;
-        private boolean mBlocked;
-        private int mActivePointerId = INVALID_POINTER;
-        private float mDownX;
-        private float mDownY;
-
-        HorizontalPagerSwipeGate(float minHorizontalPx, float verticalLockoutPx, float horizontalAxisRatio) {
-            mMinHorizontalPx = minHorizontalPx;
-            mVerticalLockoutPx = verticalLockoutPx;
-            mHorizontalAxisRatio = horizontalAxisRatio;
-        }
-
-        void onDown(boolean onExtraKeysPage, int pointerId, float x, float y) {
-            mActive = onExtraKeysPage;
-            mAllowed = !onExtraKeysPage;
-            mBlocked = false;
-            mActivePointerId = onExtraKeysPage ? pointerId : INVALID_POINTER;
-            mDownX = x;
-            mDownY = y;
-        }
-
-        void onSecondaryPointerDown() {
-            if (mActive) {
-                block();
-            }
-        }
-
-        void block() {
-            mBlocked = true;
-            mAllowed = false;
-        }
-
-        Decision onMove(int pointerId, float x, float y) {
-            if (!mActive) {
-                return Decision.ALLOW;
-            }
-            if (mBlocked || pointerId != mActivePointerId) {
-                return Decision.BLOCK;
-            }
-            if (mAllowed) {
-                return Decision.ALLOW;
-            }
-            float absDx = Math.abs(x - mDownX);
-            float absDy = Math.abs(y - mDownY);
-            if (absDx >= mMinHorizontalPx && absDx > absDy * mHorizontalAxisRatio) {
-                mAllowed = true;
-                return Decision.ALLOW;
-            }
-            if (absDy >= mVerticalLockoutPx && absDx <= absDy * mHorizontalAxisRatio) {
-                mBlocked = true;
-                return Decision.BLOCK;
-            }
-            return Decision.DEFER;
-        }
-
-        void reset() {
-            mActive = false;
-            mAllowed = false;
-            mBlocked = false;
-            mActivePointerId = INVALID_POINTER;
-        }
-
-        boolean isActive() {
-            return mActive;
-        }
-
-        boolean isBlocked() {
-            return mBlocked;
-        }
-
-        int getActivePointerId() {
-            return mActivePointerId;
-        }
-    }
-
-    /**
-     * Pure-Java physics and gesture state machine for horizontal drags starting on page 0:
+     * Unified pure-Java state machine and physics controller for page-0 horizontal drags:
      * <ul>
-     *   <li><b>Symmetric S-curve native edge stretch</b>: pulling either left (before 55% width)
-     *       or right drives Android's native {@link EdgeEffect} stretch symmetrically via
-     *       {@link #computeEdgePullFraction()} using a quintic {@code smootherstep} S-curve with
-     *       a soft C1 over-travel tail, keeping {@code scrollX == 0}. Its flat initial toe
-     *       cancels Android 12+ {@link EdgeEffect}'s steep initial slope to protect 4-corner key
-     *       swipes, ramps briskly through the session-switch band, and plateaus cleanly on deep
-     *       pulls.</li>
-     *   <li><b>Symmetric session switching</b>: releasing a short right swipe switches to the
-     *       next session; releasing a short left swipe (before breakaway) switches to the previous
-     *       session unless the gesture previously crossed breakaway or reversed direction.</li>
-     *   <li><b>55% left breakaway detent</b>: pulling left past {@code 55%} of the toolbar width
-     *       releases the edge stretch ({@link MoveEvent#JUST_DETACHED_LEFT}), smoothly catches up
-     *       {@code scrollX} to the live finger position, and commits to opening page 1 unless
-     *       dragged back right within the {@code 38%} hysteresis zone (which cancels cleanly back
-     *       to page 0 without firing a session switch).</li>
+     *   <li><b>Single explicit lifecycle</b> ({@link State#IDLE} → {@link State#PENDING} →
+     *       {@link State#BLOCKED} or {@link State#STRETCHING} ↔ {@link State#DETACHED_LEFT}):
+     *       decides horizontal capture within the uniform ±18.4° ({@code |dx| > 3 * |dy|}) window
+     *       while rejecting diagonal/vertical key gestures, multi-touch, and post-long-press slips.</li>
+     *   <li><b>Symmetric S-curve native edge stretch &amp; detent ladder</b>: pulling left or right
+     *       past intercept drives Android's native {@link EdgeEffect} symmetrically via a quintic
+     *       {@code smootherstep} S-curve ({@code scrollX == 0}). Crossing the session-drag detent
+     *       emits {@link MoveEvent#JUST_ARMED_SESSION_SWITCH} for light haptic confirmation with
+     *       retraction hysteresis so lifting reliably matches what the thumb felt.</li>
+     *   <li><b>55% left breakaway detent</b>: pulling left past {@code 55%} of toolbar width emits
+     *       {@link MoveEvent#JUST_DETACHED_LEFT}, smoothly catches up {@code scrollX} to live finger
+     *       displacement, and commits to opening page 1 unless retreated within the {@code 38%}
+     *       hysteresis zone (which cancels cleanly without firing a session switch).</li>
      * </ul>
      */
     static final class PageZeroSwipeController {
 
+        enum State {
+            IDLE,
+            PENDING,
+            BLOCKED,
+            STRETCHING,
+            DETACHED_LEFT
+        }
+
         enum MoveEvent {
             NONE,
+            JUST_ARMED_SESSION_SWITCH,
             JUST_DETACHED_LEFT,
             JUST_REATTACHED
         }
@@ -860,14 +751,15 @@ public class TerminalToolbarViewPager extends ViewPager {
 
         private final float mTouchSlop;
         private final float mMinInterceptPx;
+        private final float mVerticalLockoutPx;
+        private final float mHorizontalAxisRatio;
         private final float mMinFlingDistance;
         private final float mMinFlingVelocity;
         private final float mMinSessionDragDistance;
         private final long mLongPressTimeoutMs;
         private final float mFallbackWidthPx;
 
-        private boolean mEligible;
-        private boolean mCaptured;
+        private State mState = State.IDLE;
         private int mActivePointerId = INVALID_POINTER;
         private long mDownTimeMs;
         private float mDownX;
@@ -875,13 +767,16 @@ public class TerminalToolbarViewPager extends ViewPager {
 
         private boolean mDraggedLeft;
         private boolean mDraggedRight;
-        private boolean mDetachedLeft;
+        private boolean mSessionArmed;
         private boolean mHasEverDetachedLeft;
         private float mCurrentDx;
+        private float mCurrentDy;
         private int mLastWidthPx;
 
         PageZeroSwipeController(float touchSlop,
                                 float minInterceptPx,
+                                float verticalLockoutPx,
+                                float horizontalAxisRatio,
                                 float minFlingDistance,
                                 float minFlingVelocity,
                                 float minSessionDragDistance,
@@ -889,6 +784,8 @@ public class TerminalToolbarViewPager extends ViewPager {
                                 float fallbackWidthPx) {
             mTouchSlop = touchSlop;
             mMinInterceptPx = minInterceptPx;
+            mVerticalLockoutPx = verticalLockoutPx;
+            mHorizontalAxisRatio = horizontalAxisRatio;
             mMinFlingDistance = minFlingDistance;
             mMinFlingVelocity = minFlingVelocity;
             mMinSessionDragDistance = minSessionDragDistance;
@@ -897,29 +794,70 @@ public class TerminalToolbarViewPager extends ViewPager {
         }
 
         void onDown(boolean onRestingPageZero, int pointerId, long eventTimeMs, float x, float y) {
-            mEligible = onRestingPageZero;
-            mCaptured = false;
+            mState = onRestingPageZero ? State.PENDING : State.IDLE;
             mActivePointerId = onRestingPageZero ? pointerId : INVALID_POINTER;
             mDownTimeMs = eventTimeMs;
             mDownX = x;
             mDownY = y;
             mDraggedLeft = false;
             mDraggedRight = false;
-            mDetachedLeft = false;
+            mSessionArmed = false;
             mHasEverDetachedLeft = false;
             mCurrentDx = 0f;
+            mCurrentDy = 0f;
             mLastWidthPx = 0;
         }
 
         void onSecondaryPointerDown() {
-            reset();
+            if (mState != State.IDLE) {
+                mState = State.BLOCKED;
+                mSessionArmed = false;
+                mCurrentDx = 0f;
+                mCurrentDy = 0f;
+            }
         }
 
-        void onPreCaptureMove(float x) {
-            if (!mEligible) {
-                return;
+        /**
+         * Evaluate a move while in {@link State#PENDING}. Transitions to {@link State#STRETCHING}
+         * (or {@link State#DETACHED_LEFT} on a large single-frame jump) once inside the horizontal
+         * corridor past {@code mMinInterceptPx}, or to {@link State#BLOCKED} on vertical/diagonal
+         * movement or post-long-press slip.
+         */
+        MoveEvent onPendingMove(int pointerId, long eventTimeMs, float x, float y, int toolbarWidthPx) {
+            if (mState != State.PENDING || pointerId != mActivePointerId) {
+                return MoveEvent.NONE;
             }
             float dx = x - mDownX;
+            float dy = y - mDownY;
+            recordHorizontalDirection(dx);
+
+            float absDx = Math.abs(dx);
+            float absDy = Math.abs(dy);
+            if (absDx >= mMinInterceptPx && absDx > absDy * mHorizontalAxisRatio) {
+                if (eventTimeMs - mDownTimeMs >= mLongPressTimeoutMs) {
+                    mState = State.BLOCKED;
+                    return MoveEvent.NONE;
+                }
+                mState = State.STRETCHING;
+                return updateCapturedPosition(dx, dy, toolbarWidthPx);
+            }
+            if (absDy >= mVerticalLockoutPx && absDx <= absDy * mHorizontalAxisRatio) {
+                mState = State.BLOCKED;
+            }
+            return MoveEvent.NONE;
+        }
+
+        MoveEvent onCapturedMove(float x, float y, int toolbarWidthPx) {
+            if (!isCaptured()) {
+                return MoveEvent.NONE;
+            }
+            float dx = x - mDownX;
+            float dy = y - mDownY;
+            recordHorizontalDirection(dx);
+            return updateCapturedPosition(dx, dy, toolbarWidthPx);
+        }
+
+        private void recordHorizontalDirection(float dx) {
             if (dx < -mTouchSlop) {
                 mDraggedLeft = true;
             } else if (dx > mTouchSlop) {
@@ -927,50 +865,45 @@ public class TerminalToolbarViewPager extends ViewPager {
             }
         }
 
-        /** Called after the horizontal swipe gate has accepted the intercept threshold. */
-        boolean onCapture(long eventTimeMs) {
-            if (!mEligible) return false;
-            if (mCaptured) return true;
-            if (eventTimeMs - mDownTimeMs >= mLongPressTimeoutMs) {
-                // Finger stayed on a button long enough to trigger auto-repeat or modifier lock.
-                reset();
-                return false;
-            }
-            mCaptured = true;
-            return true;
-        }
-
-        MoveEvent onCapturedMove(float x, int toolbarWidthPx) {
-            if (!mEligible || !mCaptured) {
-                return MoveEvent.NONE;
-            }
-            mCurrentDx = x - mDownX;
+        private MoveEvent updateCapturedPosition(float dx, float dy, int toolbarWidthPx) {
+            mCurrentDx = dx;
+            mCurrentDy = dy;
             mLastWidthPx = toolbarWidthPx;
-            if (mCurrentDx < -mTouchSlop) {
-                mDraggedLeft = true;
-            } else if (mCurrentDx > mTouchSlop) {
-                mDraggedRight = true;
-            }
 
             float width = effectiveWidth(toolbarWidthPx);
             float breakawayPx = breakawayThreshold(width);
             float reattachPx = reattachThreshold(width, breakawayPx);
             float leftPull = -mCurrentDx;
 
-            if (!mDetachedLeft) {
+            if (mState == State.STRETCHING) {
                 if (leftPull >= breakawayPx) {
-                    mDetachedLeft = true;
+                    mState = State.DETACHED_LEFT;
                     mHasEverDetachedLeft = true;
+                    mSessionArmed = false;
                     return MoveEvent.JUST_DETACHED_LEFT;
                 }
-                return MoveEvent.NONE;
-            } else {
-                if (leftPull <= reattachPx) {
-                    mDetachedLeft = false;
-                    return MoveEvent.JUST_REATTACHED;
+                float absDx = Math.abs(mCurrentDx);
+                float absDy = Math.abs(mCurrentDy);
+                boolean eligibleDirection = !mHasEverDetachedLeft
+                    && absDx > absDy * 1.5f
+                    && ((mCurrentDx > 0f && !mDraggedLeft) || (mCurrentDx < 0f && !mDraggedRight));
+                if (!mSessionArmed) {
+                    if (eligibleDirection && absDx >= mMinSessionDragDistance) {
+                        mSessionArmed = true;
+                        return MoveEvent.JUST_ARMED_SESSION_SWITCH;
+                    }
+                } else if (!eligibleDirection || absDx < sessionDisarmThreshold()) {
+                    mSessionArmed = false;
                 }
                 return MoveEvent.NONE;
             }
+
+            if (mState == State.DETACHED_LEFT && leftPull <= reattachPx) {
+                mState = State.STRETCHING;
+                mSessionArmed = false;
+                return MoveEvent.JUST_REATTACHED;
+            }
+            return MoveEvent.NONE;
         }
 
         /**
@@ -979,7 +912,7 @@ public class TerminalToolbarViewPager extends ViewPager {
          * edge symmetrically when dragging left before breakaway; {@code 0} once detached.
          */
         float computeEdgePullFraction() {
-            if (!mEligible || !mCaptured || mDetachedLeft) {
+            if (mState != State.STRETCHING) {
                 return 0f;
             }
             float width = effectiveWidth(mLastWidthPx);
@@ -1019,7 +952,7 @@ public class TerminalToolbarViewPager extends ViewPager {
          * bridging from {@code startScrollX} (typically 0) to the live finger displacement.
          */
         int computeDetachedScrollX(int startScrollX, float catchUpFraction) {
-            if (!mEligible || !mCaptured || !mDetachedLeft) {
+            if (mState != State.DETACHED_LEFT) {
                 return 0;
             }
             float width = effectiveWidth(mLastWidthPx);
@@ -1029,8 +962,9 @@ public class TerminalToolbarViewPager extends ViewPager {
         }
 
         ReleaseAction onUp(int pointerId, float x, float y, float velocityX, int toolbarWidthPx) {
-            boolean valid = mEligible && mCaptured && pointerId == mActivePointerId;
-            boolean detachedLeft = mDetachedLeft;
+            boolean valid = isCaptured() && pointerId == mActivePointerId;
+            boolean detachedLeft = mState == State.DETACHED_LEFT;
+            boolean wasSessionArmed = mSessionArmed;
             boolean hasEverDetachedLeft = mHasEverDetachedLeft;
             boolean draggedLeft = mDraggedLeft;
             boolean draggedRight = mDraggedRight;
@@ -1056,13 +990,13 @@ public class TerminalToolbarViewPager extends ViewPager {
             }
 
             if (!draggedLeft && dx > 0f && dx > Math.abs(dy) * 1.5f) {
-                if (isSessionSwipeTriggered(dx, velocityX)) {
+                if (isSessionSwipeTriggered(dx, velocityX, wasSessionArmed)) {
                     return ReleaseAction.SWITCH_NEXT_SESSION;
                 }
             }
 
             if (!hasEverDetachedLeft && !draggedRight && dx < 0f && -dx > Math.abs(dy) * 1.5f) {
-                if (isSessionSwipeTriggered(-dx, -velocityX)) {
+                if (isSessionSwipeTriggered(-dx, -velocityX, wasSessionArmed)) {
                     return ReleaseAction.SWITCH_PREV_SESSION;
                 }
             }
@@ -1070,36 +1004,59 @@ public class TerminalToolbarViewPager extends ViewPager {
             return ReleaseAction.SPRING_BACK;
         }
 
-        private boolean isSessionSwipeTriggered(float absDx, float directedVelocity) {
+        private boolean isSessionSwipeTriggered(float absDx, float directedVelocity, boolean wasSessionArmed) {
             if (directedVelocity < -mMinFlingVelocity) {
                 return false;
             }
             boolean isFling = absDx >= mMinFlingDistance && directedVelocity >= mMinFlingVelocity;
-            boolean isDrag = absDx >= mMinSessionDragDistance;
+            boolean isDrag = absDx >= mMinSessionDragDistance
+                || (wasSessionArmed && absDx >= sessionDisarmThreshold());
             return isFling || isDrag;
         }
 
         void reset() {
-            mEligible = false;
-            mCaptured = false;
+            mState = State.IDLE;
             mActivePointerId = INVALID_POINTER;
             mDraggedLeft = false;
             mDraggedRight = false;
-            mDetachedLeft = false;
+            mSessionArmed = false;
             mHasEverDetachedLeft = false;
             mCurrentDx = 0f;
+            mCurrentDy = 0f;
         }
 
-        boolean isEligible() {
-            return mEligible;
+        State getState() {
+            return mState;
+        }
+
+        /** {@code true} for any gesture that started on resting page 0 (including blocked). */
+        boolean isTrackingPageZero() {
+            return mState != State.IDLE;
+        }
+
+        /** {@code true} while tracking velocity/movement on an unblocked page-0 gesture. */
+        boolean isActive() {
+            return mState == State.PENDING || mState == State.STRETCHING || mState == State.DETACHED_LEFT;
+        }
+
+        boolean isPending() {
+            return mState == State.PENDING;
+        }
+
+        boolean isBlocked() {
+            return mState == State.BLOCKED;
         }
 
         boolean isCaptured() {
-            return mCaptured;
+            return mState == State.STRETCHING || mState == State.DETACHED_LEFT;
         }
 
         boolean isDetachedLeft() {
-            return mDetachedLeft;
+            return mState == State.DETACHED_LEFT;
+        }
+
+        boolean isSessionArmed() {
+            return mSessionArmed;
         }
 
         int getActivePointerId() {
@@ -1108,6 +1065,10 @@ public class TerminalToolbarViewPager extends ViewPager {
 
         private float effectiveWidth(int toolbarWidthPx) {
             return toolbarWidthPx > 0 ? toolbarWidthPx : mFallbackWidthPx;
+        }
+
+        private float sessionDisarmThreshold() {
+            return mMinSessionDragDistance * SESSION_DISARM_FRACTION;
         }
 
         private float breakawayThreshold(float width) {

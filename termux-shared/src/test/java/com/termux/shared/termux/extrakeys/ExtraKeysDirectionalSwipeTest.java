@@ -284,4 +284,89 @@ public class ExtraKeysDirectionalSwipeTest {
         keys[0] = "mutated";
         assertEquals(original, ExtraKeyDirection.NORTH_WEST.getJsonKeys()[0]);
     }
+
+    @Test
+    public void horizontalMoveYieldsToToolbarWithoutActivatingSubKeyOrMisfiringPrimary() throws JSONException {
+        ExtraKeysInfo info = new ExtraKeysInfo(
+            "[[{key: 'BKSP', nw: 'HOME', up: 'DEL', ne: 'END', sw: 'PGUP', se: 'PGDN'}]]",
+            "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
+        ExtraKeyButton bksp = info.getMatrix()[0][0];
+
+        ExtraKeySwipeTracker tracker = new ExtraKeySwipeTracker(16f, 10f, 3.0f);
+
+        // 1) Pure horizontal move past 16dp activates no sub-key; releasing cancels silently.
+        tracker.onDown(50f, 50f);
+        ExtraKeySwipeTracker.MoveResult horiz = tracker.onMove(70f, 52f, bksp);
+        assertNull(horiz.activeDirection);
+        assertFalse(horiz.directionChanged);
+        ExtraKeySwipeTracker.ReleaseResult aborted = tracker.finish();
+        assertFalse(aborted.firePrimaryClick);
+        assertNull(aborted.swipeDirection);
+
+        // 2) Sliding back into center (< 10dp) before release restores the primary key tap.
+        tracker.onDown(50f, 50f);
+        assertNull(tracker.onMove(68f, 51f, bksp).activeDirection);
+        assertNull(tracker.onMove(54f, 51f, bksp).activeDirection);
+        ExtraKeySwipeTracker.ReleaseResult tap = tracker.finish();
+        assertTrue(tap.firePrimaryClick);
+        assertNull(tap.swipeDirection);
+
+        // 3) Curving from horizontal into NE activates NE and releases as NE.
+        tracker.onDown(50f, 50f);
+        assertNull(tracker.onMove(68f, 50f, bksp).activeDirection);
+        ExtraKeySwipeTracker.MoveResult curved = tracker.onMove(68f, 42f, bksp);
+        assertEquals(ExtraKeyDirection.NORTH_EAST, curved.activeDirection);
+        assertTrue(curved.directionChanged);
+        ExtraKeySwipeTracker.ReleaseResult subKey = tracker.finish();
+        assertFalse(subKey.firePrimaryClick);
+        assertEquals(ExtraKeyDirection.NORTH_EAST, subKey.swipeDirection);
+    }
+
+    @Test
+    public void flatCornerSwipeActivatesCornerAndSlidesSmoothlyAcrossEastToSouthEast() throws JSONException {
+        ExtraKeysInfo info = new ExtraKeysInfo(
+            "[[{key: 'BKSP', nw: 'HOME', up: 'DEL', ne: 'END', sw: 'PGUP', se: 'PGDN'}]]",
+            "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
+        ExtraKeyButton bksp = info.getMatrix()[0][0];
+
+        ExtraKeySwipeTracker tracker = new ExtraKeySwipeTracker(16f, 10f, 3.0f);
+        tracker.onDown(50f, 50f);
+
+        // 20-degree flat NE swipe activates NE directly.
+        assertEquals(ExtraKeyDirection.NORTH_EAST, tracker.onMove(65f, 44.5f, bksp).activeDirection);
+
+        // Sliding vertically across East switches cleanly to SE without a dead zone.
+        ExtraKeySwipeTracker.MoveResult se = tracker.onMove(65f, 52f, bksp);
+        assertEquals(ExtraKeyDirection.SOUTH_EAST, se.activeDirection);
+        assertTrue(se.directionChanged);
+
+        // Sliding back to center cancels sub-key and restores primary tap.
+        assertNull(tracker.onMove(52f, 51f, bksp).activeDirection);
+        ExtraKeySwipeTracker.ReleaseResult centerTap = tracker.finish();
+        assertTrue(centerTap.firePrimaryClick);
+        assertNull(centerTap.swipeDirection);
+
+        // With horizontal yielding disabled (multi-touch chording), shallow horizontal snaps to corner.
+        tracker.onDown(50f, 50f);
+        assertEquals(ExtraKeyDirection.NORTH_EAST, tracker.onMove(70f, 49f, bksp, false).activeDirection);
+        ExtraKeySwipeTracker.ReleaseResult chord = tracker.finish();
+        assertFalse(chord.firePrimaryClick);
+        assertEquals(ExtraKeyDirection.NORTH_EAST, chord.swipeDirection);
+    }
+
+    @Test
+    public void swipingIntoUnmappedDirectionCancelsSilentlyWithoutPrimaryClick() throws JSONException {
+        ExtraKeysInfo info = new ExtraKeysInfo(
+            "[[{key: 'LEFT', up: {macro: 'CTRL LEFT', display: 'C-←'}}]]",
+            "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
+        ExtraKeyButton left = info.getMatrix()[0][0];
+
+        ExtraKeySwipeTracker tracker = new ExtraKeySwipeTracker(16f, 10f, 3.0f);
+        tracker.onDown(50f, 50f);
+        assertNull(tracker.onMove(50f, 72f, left).activeDirection);
+
+        ExtraKeySwipeTracker.ReleaseResult release = tracker.finish();
+        assertFalse(release.firePrimaryClick);
+        assertNull(release.swipeDirection);
+    }
 }

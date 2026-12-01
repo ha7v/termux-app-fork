@@ -2,22 +2,32 @@ package com.termux.app.terminal.io;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.Context;
 import android.os.SystemClock;
+import android.provider.Settings;
+import android.view.HapticFeedbackConstants;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.EditText;
-import android.widget.FrameLayout;
+import android.widget.PopupWindow;
 
 import androidx.annotation.NonNull;
 import androidx.viewpager.widget.PagerAdapter;
 
+import com.google.android.material.button.MaterialButton;
 import com.termux.R;
+import com.termux.shared.termux.extrakeys.ExtraKeyButton;
+import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
+import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
+import com.termux.shared.termux.extrakeys.ExtraKeysView;
+import com.termux.shared.termux.extrakeys.SpecialButton;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.shared.termux.settings.properties.TermuxSharedProperties;
 
@@ -27,53 +37,102 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * L2 Robolectric white-box interaction & 60Hz motion-timeline tests for {@link TerminalToolbarViewPager}.
+ * End-to-end Robolectric behavioral and 60Hz motion tests running the real
+ * {@link TerminalToolbarViewPager} hosting a real {@link ExtraKeysView} on page 0 and a real
+ * {@link EditText} on page 1.
  *
- * <p>Runs the real {@link TerminalToolbarViewPager} widget completely decoupled from
- * {@code TermuxActivity} (using a minimal 2-page harness), feeding real {@link MotionEvent}
- * streams and stepping 16ms VSync frames via {@link ShadowChoreographer} + {@link ShadowLooper}
- * to verify S-curve {@code EdgeEffect} pull progression, 4-corner swipe isolation, symmetric
- * session-switch callbacks, and smooth breakaway catch-up / spring-back {@code ValueAnimator}
- * trajectories.
+ * <p>All tests feed fixed physical touch trajectories (without mirroring production threshold
+ * formulas) and assert strictly observable outcomes: fired keys, session switches, page switches,
+ * real {@link PopupWindow} previews, haptic feedback ticks, and smooth 60Hz motion trajectories.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class)
 public class TerminalToolbarViewPagerMotionTest {
 
-    private static final int TOOLBAR_WIDTH = 400; // 1dp = 1px in default Robolectric mdpi
+    // 400x132 mdpi (1dp == 1px) hosting 4 equal 100px-wide keys:
+    //   [0..100]:   BKSP (full 5-way: nw=HOME, up=DEL, ne=END, sw=PGUP, se=PGDN)
+    //   [100..200]: CTRL (modifier with 220ms lock)
+    //   [200..300]: LEFT (up-only: up=C-←)
+    //   [300..400]: TAB  (full 5-way: nw=HOME, up=DEL, ne=END, sw=PGUP, se=PGDN)
+    private static final int TOOLBAR_WIDTH = 400;
     private static final int TOOLBAR_HEIGHT = 132;
+    private static final float BKSP_CENTER_X = 50f;
+    private static final float CTRL_CENTER_X = 150f;
+    private static final float LEFT_CENTER_X = 250f;
+    private static final float TAB_CENTER_X = 350f;
+    private static final float BAR_CENTER_Y = 66f;
 
-    private TerminalToolbarViewPager mPager;
-    private float mMinInterceptPx;
-    private float mVerticalLockoutPx;
+    /** Recording subclass that observes real View.performHapticFeedback() calls from the pager. */
+    private static final class RecordingToolbarViewPager extends TerminalToolbarViewPager {
+        final List<Integer> hapticEvents = new ArrayList<>();
+
+        RecordingToolbarViewPager(@NonNull Context context) {
+            super(context);
+        }
+
+        @Override
+        public boolean performHapticFeedback(int feedbackConstant) {
+            hapticEvents.add(feedbackConstant);
+            return true;
+        }
+    }
+
+    private RecordingToolbarViewPager mPager;
+    private ExtraKeysView mExtraKeysView;
     private AtomicInteger mNextSessionCount;
     private AtomicInteger mPrevSessionCount;
-    private AtomicInteger mChildTouchMoveCount;
+    private List<String> mFiredKeys;
+    private AtomicInteger mKeyHapticCount;
 
     @Before
-    public void setUp() {
+    public void setUp() throws Exception {
         Activity activity = Robolectric.buildActivity(Activity.class).create().start().resume().visible().get();
-        float density = activity.getResources().getDisplayMetrics().density;
-        float touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
-        mMinInterceptPx = Math.max(touchSlop * 3f, 28f * density);
-        mVerticalLockoutPx = Math.max(touchSlop * 1.5f, 12f * density);
+        Settings.System.putInt(activity.getContentResolver(), Settings.System.HAPTIC_FEEDBACK_ENABLED, 1);
 
-        mPager = new TerminalToolbarViewPager(activity);
         mNextSessionCount = new AtomicInteger();
         mPrevSessionCount = new AtomicInteger();
-        mChildTouchMoveCount = new AtomicInteger();
+        mFiredKeys = new ArrayList<>();
+        mKeyHapticCount = new AtomicInteger();
 
+        // Do NOT manually configure horizontal corridor ratio here: TerminalToolbarViewPager must
+        // wire it automatically via onViewAdded() when mounting ExtraKeysView.
+        mExtraKeysView = new ExtraKeysView(activity, null);
+        mExtraKeysView.setExtraKeysViewClient(new ExtraKeysView.IExtraKeysView() {
+            @Override
+            public void onExtraKeyButtonClick(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
+                mFiredKeys.add(buttonInfo.getKey());
+            }
+
+            @Override
+            public boolean performExtraKeyButtonHapticFeedback(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
+                mKeyHapticCount.incrementAndGet();
+                return true;
+            }
+        });
+        ExtraKeysInfo info = new ExtraKeysInfo(
+            "[["
+                + "{key: 'BKSP', nw: 'HOME', up: 'DEL', ne: 'END', sw: 'PGUP', se: 'PGDN'},"
+                + "'CTRL',"
+                + "{key: 'LEFT', up: {macro: 'CTRL LEFT', display: 'C-←'}},"
+                + "{key: 'TAB',  nw: 'HOME', up: 'DEL', ne: 'END', sw: 'PGUP', se: 'PGDN'}"
+                + "]]",
+            "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
+        mExtraKeysView.reload(info, TOOLBAR_HEIGHT);
+
+        mPager = new RecordingToolbarViewPager(activity);
         mPager.setAdapter(new PagerAdapter() {
             @Override
             public int getCount() {
@@ -90,15 +149,7 @@ public class TerminalToolbarViewPagerMotionTest {
             public Object instantiateItem(@NonNull ViewGroup container, int position) {
                 View page;
                 if (position == 0) {
-                    FrameLayout page0 = new FrameLayout(activity);
-                    page0.setClickable(true);
-                    page0.setOnTouchListener((v, ev) -> {
-                        if (ev.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                            mChildTouchMoveCount.incrementAndGet();
-                        }
-                        return true;
-                    });
-                    page = page0;
+                    page = mExtraKeysView;
                 } else {
                     EditText editText = new EditText(activity);
                     editText.setId(R.id.terminal_toolbar_text_input);
@@ -120,7 +171,6 @@ public class TerminalToolbarViewPagerMotionTest {
             View.MeasureSpec.makeMeasureSpec(TOOLBAR_WIDTH, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(TOOLBAR_HEIGHT, View.MeasureSpec.EXACTLY));
         mPager.layout(0, 0, TOOLBAR_WIDTH, TOOLBAR_HEIGHT);
-        assertTrue("Page 0 child view must be populated and laid out", mPager.getChildCount() >= 1);
 
         mPager.setOnSwipeRightAtStartListener(mNextSessionCount::incrementAndGet);
         mPager.setOnSwipeLeftAtStartListener(mPrevSessionCount::incrementAndGet);
@@ -140,160 +190,374 @@ public class TerminalToolbarViewPagerMotionTest {
         }
     }
 
-    @Test
-    public void diagonalCornerSwipeNeverHijacksChildOrDeformsToolbar() {
-        float diag = mVerticalLockoutPx + 4f; // 45-deg corner swipe past vertical lockout slop
-        long t0 = SystemClock.uptimeMillis();
-        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, 200f, 66f);
-        dispatchTouch(t0, t0 + 16, MotionEvent.ACTION_MOVE, 200f - diag, 66f - diag); // NW
-        dispatchTouch(t0, t0 + 32, MotionEvent.ACTION_MOVE, 200f - diag - 80f, 66f - diag); // later horizontal drift
-        assertFalse("Diagonal corner swipe must never be intercepted by pager", mPager.isPageZeroIntercepted());
-        assertEquals(0f, mPager.getLastStartPull(), 0f);
-        assertEquals(0f, mPager.getLastEndPull(), 0f);
-        assertTrue("Child key view must keep receiving move events", mChildTouchMoveCount.get() >= 2);
-        dispatchTouch(t0, t0 + 48, MotionEvent.ACTION_UP, 200f - diag - 80f, 66f - diag);
+    private void dispatchMultiTouch(long downTime, long eventTime, int action,
+                                    int[] pointerIds, float[][] positions) {
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[positions.length];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[positions.length];
+        for (int i = 0; i < positions.length; i++) {
+            props[i] = new MotionEvent.PointerProperties();
+            props[i].id = pointerIds[i];
+            props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coords[i] = new MotionEvent.PointerCoords();
+            coords[i].x = positions[i][0];
+            coords[i].y = positions[i][1];
+            coords[i].pressure = 1f;
+            coords[i].size = 1f;
+        }
+        MotionEvent ev = MotionEvent.obtain(downTime, eventTime, action, positions.length, props, coords,
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            mPager.dispatchTouchEvent(ev);
+        } finally {
+            ev.recycle();
+        }
+    }
 
-        assertEquals(0, mNextSessionCount.get());
-        assertEquals(0, mPrevSessionCount.get());
-        assertEquals(0, mPager.getCurrentItem());
+    private boolean isAnyPopupShowing() {
+        PopupWindow latest = Shadows.shadowOf((Application) mPager.getContext().getApplicationContext())
+            .getLatestPopupWindow();
+        return latest != null && latest.isShowing();
+    }
+
+    private String getShowingPopupText() {
+        PopupWindow latest = Shadows.shadowOf((Application) mPager.getContext().getApplicationContext())
+            .getLatestPopupWindow();
+        assertNotNull("Expected a PopupWindow to be created", latest);
+        assertTrue("Expected PopupWindow to be showing", latest.isShowing());
+        View content = latest.getContentView();
+        assertTrue("Expected popup content to be a MaterialButton", content instanceof MaterialButton);
+        return ((MaterialButton) content).getText().toString();
     }
 
     @Test
-    public void shortLeftAndRightSwipesDriveSymmetricSCurveStretchAndSwitchSessions() {
-        float interceptDx = mMinInterceptPx + 4f;
-        float toeDx = mMinInterceptPx + 12f;
-        float midDx = mMinInterceptPx + 70f;
-        float deepDx = mMinInterceptPx + 110f; // still well below 55% = 220px
-
-        // 1) Short right drag -> symmetric start EdgeEffect S-curve + next session
+    public void horizontalSessionSwipesOnFiveWayKeysEmitDetentTickWithoutPopupFlashOrKeyMisfire() {
+        // 1) Slow deliberate right drag (+64px) starting on 5-way BKSP -> next session + 1 CLOCK_TICK
         long t0 = SystemClock.uptimeMillis();
-        float startRight = 100f;
-        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, startRight, 66f);
-        dispatchTouch(t0, t0 + 16, MotionEvent.ACTION_MOVE, startRight + interceptDx, 66f);
-        assertTrue("Horizontal drag past intercept threshold must capture", mPager.isPageZeroIntercepted());
-        dispatchTouch(t0, t0 + 32, MotionEvent.ACTION_MOVE, startRight + toeDx, 66f);
-        float rightToe = mPager.getLastStartPull();
-        dispatchTouch(t0, t0 + 48, MotionEvent.ACTION_MOVE, startRight + midDx, 66f);
-        float rightMid = mPager.getLastStartPull();
-        dispatchTouch(t0, t0 + 64, MotionEvent.ACTION_MOVE, startRight + deepDx, 66f);
-        float rightDeep = mPager.getLastStartPull();
-        assertEquals("Pre-breakaway stretch keeps scrollX == 0", 0, mPager.getScrollX());
-        dispatchTouch(t0, t0 + 80, MotionEvent.ACTION_UP, startRight + deepDx, 66f);
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 20, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 20f, BAR_CENTER_Y + 1f);
+        assertFalse("Horizontal start must not flash sub-key PopupWindow", isAnyPopupShowing());
+        assertEquals("Horizontal start must not trigger sub-key haptic", 0, mKeyHapticCount.get());
+        dispatchTouch(t0, t0 + 40, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 40f, BAR_CENTER_Y + 1f);
+        assertTrue("Pre-detent pull should show rubber stretch without tick yet", mPager.hapticEvents.isEmpty());
+        dispatchTouch(t0, t0 + 80, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 64f, BAR_CENTER_Y + 2f);
+        assertEquals(Arrays.asList(HapticFeedbackConstants.CLOCK_TICK), mPager.hapticEvents);
+        dispatchTouch(t0, t0 + 160, MotionEvent.ACTION_UP, BKSP_CENTER_X + 64f, BAR_CENTER_Y + 2f);
 
         assertEquals(1, mNextSessionCount.get());
         assertEquals(0, mPrevSessionCount.get());
         assertEquals(0, mPager.getCurrentItem());
+        assertTrue("No key or sub-key may fire: " + mFiredKeys, mFiredKeys.isEmpty());
+        assertEquals(0, mKeyHapticCount.get());
+        assertFalse(isAnyPopupShowing());
 
-        // 2) Mirror short left drag (< 55% = 220px) -> identical end EdgeEffect S-curve + prev session
-        long t1 = SystemClock.uptimeMillis() + 500;
-        float startLeft = 300f;
-        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, startLeft, 66f);
-        dispatchTouch(t1, t1 + 16, MotionEvent.ACTION_MOVE, startLeft - interceptDx, 66f);
-        assertTrue(mPager.isPageZeroIntercepted());
-        dispatchTouch(t1, t1 + 32, MotionEvent.ACTION_MOVE, startLeft - toeDx, 66f);
-        float leftToe = mPager.getLastEndPull();
-        dispatchTouch(t1, t1 + 48, MotionEvent.ACTION_MOVE, startLeft - midDx, 66f);
-        float leftMid = mPager.getLastEndPull();
-        dispatchTouch(t1, t1 + 64, MotionEvent.ACTION_MOVE, startLeft - deepDx, 66f);
-        float leftDeep = mPager.getLastEndPull();
-        assertEquals("Pre-breakaway left stretch keeps scrollX == 0", 0, mPager.getScrollX());
-        dispatchTouch(t1, t1 + 80, MotionEvent.ACTION_UP, startLeft - deepDx, 66f);
+        // 2) Mirror slow deliberate left drag (-64px) starting on 5-way TAB -> prev session + 1 CLOCK_TICK
+        mPager.hapticEvents.clear();
+        long t1 = t0 + 500;
+        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, TAB_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 20, MotionEvent.ACTION_MOVE, TAB_CENTER_X - 20f, BAR_CENTER_Y - 1f);
+        assertFalse("Left horizontal start must not flash sub-key PopupWindow", isAnyPopupShowing());
+        assertEquals(0, mKeyHapticCount.get());
+        dispatchTouch(t1, t1 + 60, MotionEvent.ACTION_MOVE, TAB_CENTER_X - 64f, BAR_CENTER_Y - 1f);
+        assertEquals(Arrays.asList(HapticFeedbackConstants.CLOCK_TICK), mPager.hapticEvents);
+        dispatchTouch(t1, t1 + 140, MotionEvent.ACTION_UP, TAB_CENTER_X - 64f, BAR_CENTER_Y - 1f);
 
         assertEquals(1, mNextSessionCount.get());
         assertEquals(1, mPrevSessionCount.get());
         assertEquals(0, mPager.getCurrentItem());
+        assertTrue(mFiredKeys.isEmpty());
+        assertEquals(0, mKeyHapticCount.get());
+    }
 
-        // Verify strict symmetry and S-curve progression through the real View pipeline
-        assertTrue("S-curve toe must be tiny and mid-ramp steeply higher (toe=" + rightToe
+    @Test
+    public void fastFlickSpringsBackInsideElasticBufferAndSwitchesPastOneKeyWidth() {
+        // 1) Brisk short 40px flick (past intercept, below 48px buffer) -> springs back without switching
+        long t0 = SystemClock.uptimeMillis();
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 12, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 40f, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 24, MotionEvent.ACTION_UP, BKSP_CENTER_X + 40f, BAR_CENTER_Y);
+        assertEquals(0, mNextSessionCount.get());
+        assertEquals(0, mPrevSessionCount.get());
+        assertTrue(mFiredKeys.isEmpty());
+        assertTrue(mPager.hapticEvents.isEmpty());
+
+        // 2) Brisk 50px right flick (48px <= 50px < 56px drag threshold) -> switches next session
+        long t1 = t0 + 300;
+        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 10, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 36f, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 20, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 50f, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 28, MotionEvent.ACTION_UP, BKSP_CENTER_X + 50f, BAR_CENTER_Y);
+        assertEquals(1, mNextSessionCount.get());
+        assertEquals(0, mPrevSessionCount.get());
+        assertTrue(mFiredKeys.isEmpty());
+
+        // 3) Brisk 50px left flick -> switches previous session
+        long t2 = t1 + 300;
+        dispatchTouch(t2, t2, MotionEvent.ACTION_DOWN, TAB_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t2, t2 + 10, MotionEvent.ACTION_MOVE, TAB_CENTER_X - 36f, BAR_CENTER_Y);
+        dispatchTouch(t2, t2 + 20, MotionEvent.ACTION_MOVE, TAB_CENTER_X - 50f, BAR_CENTER_Y);
+        dispatchTouch(t2, t2 + 28, MotionEvent.ACTION_UP, TAB_CENTER_X - 50f, BAR_CENTER_Y);
+        assertEquals(1, mNextSessionCount.get());
+        assertEquals(1, mPrevSessionCount.get());
+        assertTrue(mFiredKeys.isEmpty());
+    }
+
+    @Test
+    public void abortedShortHorizontalMoveCancelsSilentlyWhileReturningToCenterTapsPrimaryKey() {
+        // 1) Move +20px horizontally (past 16px deadzone, shy of bar intercept) and lift -> silent no-op
+        long t0 = SystemClock.uptimeMillis();
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 16, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 20f, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 32, MotionEvent.ACTION_UP, BKSP_CENTER_X + 20f, BAR_CENTER_Y);
+        assertTrue("Aborted horizontal move must not misfire BKSP or any sub-key: " + mFiredKeys, mFiredKeys.isEmpty());
+        assertEquals(0, mNextSessionCount.get());
+        assertEquals(0, mKeyHapticCount.get());
+        assertFalse(isAnyPopupShowing());
+
+        // 2) Move +20px horizontally, then slide back within < 10px of start and lift -> fires BKSP
+        long t1 = t0 + 300;
+        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 16, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 20f, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 32, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 4f, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 48, MotionEvent.ACTION_UP, BKSP_CENTER_X + 4f, BAR_CENTER_Y);
+        assertEquals(Arrays.asList("BKSP"), mFiredKeys);
+        assertEquals(0, mNextSessionCount.get());
+    }
+
+    @Test
+    public void armedDragSurvivesThumbLiftRollbackAndCancelsOnDeliberateRetreat() {
+        // 1) Slow drag to +62px (feels CLOCK_TICK), then thumb rolls back 10px to +52px on lift -> commits
+        long t0 = SystemClock.uptimeMillis();
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 20, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 36f, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 60, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 62f, BAR_CENTER_Y);
+        assertEquals(1, mPager.hapticEvents.size());
+        dispatchTouch(t0, t0 + 160, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 52f, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 220, MotionEvent.ACTION_UP, BKSP_CENTER_X + 52f, BAR_CENTER_Y);
+        assertEquals(1, mNextSessionCount.get());
+
+        // 2) Slow drag to +62px (feels CLOCK_TICK), then deliberately retreat to +36px and lift -> cancels
+        mPager.hapticEvents.clear();
+        long t1 = t0 + 500;
+        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 20, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 36f, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 60, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 62f, BAR_CENTER_Y);
+        assertEquals(1, mPager.hapticEvents.size());
+        dispatchTouch(t1, t1 + 140, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 36f, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 200, MotionEvent.ACTION_UP, BKSP_CENTER_X + 36f, BAR_CENTER_Y);
+        assertEquals(1, mNextSessionCount.get());
+        assertTrue(mFiredKeys.isEmpty());
+    }
+
+    @Test
+    public void flatTwentyDegreeCornerSwipeAndVerticalSlideAcrossEastStayOwnedByKey() {
+        // 1) Flat 20-degree NE corner swipe on BKSP shooting past 60px: shows END popup, never switches session
+        long t0 = SystemClock.uptimeMillis();
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 16, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 15f, BAR_CENTER_Y - 5.5f);
+        assertEquals("END", getShowingPopupText());
+        assertEquals(1, mKeyHapticCount.get());
+        dispatchTouch(t0, t0 + 32, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 65f, BAR_CENTER_Y - 24f);
+        assertEquals("END", getShowingPopupText());
+        assertEquals("Key gesture must not deform toolbar stretch", 0f, mPager.getLastStartPull(), 0f);
+        dispatchTouch(t0, t0 + 48, MotionEvent.ACTION_UP, BKSP_CENTER_X + 65f, BAR_CENTER_Y - 24f);
+
+        assertFalse("PopupWindow must dismiss on release", isAnyPopupShowing());
+        assertEquals(Arrays.asList("END"), mFiredKeys);
+        assertEquals(0, mNextSessionCount.get());
+        assertTrue(mPager.hapticEvents.isEmpty());
+
+        // 2) Aim NE then slide vertically down across East to SE: updates popup cleanly and fires PGDN
+        mFiredKeys.clear();
+        long t1 = t0 + 300;
+        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 16, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 15f, BAR_CENTER_Y - 15f);
+        assertEquals("END", getShowingPopupText());
+        dispatchTouch(t1, t1 + 32, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 15f, BAR_CENTER_Y + 2f);
+        assertEquals("PGDN", getShowingPopupText());
+        dispatchTouch(t1, t1 + 48, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 15f, BAR_CENTER_Y + 15f);
+        dispatchTouch(t1, t1 + 64, MotionEvent.ACTION_UP, BKSP_CENTER_X + 15f, BAR_CENTER_Y + 15f);
+
+        assertFalse(isAnyPopupShowing());
+        assertEquals(Arrays.asList("PGDN"), mFiredKeys);
+        assertEquals(0, mNextSessionCount.get());
+    }
+
+    @Test
+    public void multiTouchChordingNeverSwitchesSessionEvenAfterFirstThumbLifts() {
+        // Left thumb holds CTRL, right thumb lands on BKSP, left thumb lifts first,
+        // then right thumb swipes shallow 15-deg horizontally on BKSP -> must fire END, never switch session.
+        long t0 = SystemClock.uptimeMillis();
+        int[] both = {0, 1};
+        float[][] downBoth = {{CTRL_CENTER_X, BAR_CENTER_Y}, {BKSP_CENTER_X, BAR_CENTER_Y}};
+
+        dispatchMultiTouch(t0, t0, MotionEvent.ACTION_DOWN,
+            new int[]{0}, new float[][]{{CTRL_CENTER_X, BAR_CENTER_Y}});
+        dispatchMultiTouch(t0, t0 + 16,
+            MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), both, downBoth);
+        // Primary pointer (CTRL) lifts first while secondary pointer (BKSP) remains down
+        dispatchMultiTouch(t0, t0 + 32, MotionEvent.ACTION_POINTER_UP, both, downBoth);
+        // Remaining pointer swipes shallowly right (+55px, -14px = 14.3 deg)
+        dispatchMultiTouch(t0, t0 + 48, MotionEvent.ACTION_MOVE,
+            new int[]{1}, new float[][]{{BKSP_CENTER_X + 20f, BAR_CENTER_Y - 5f}});
+        dispatchMultiTouch(t0, t0 + 64, MotionEvent.ACTION_MOVE,
+            new int[]{1}, new float[][]{{BKSP_CENTER_X + 55f, BAR_CENTER_Y - 14f}});
+        dispatchMultiTouch(t0, t0 + 80, MotionEvent.ACTION_UP,
+            new int[]{1}, new float[][]{{BKSP_CENTER_X + 55f, BAR_CENTER_Y - 14f}});
+
+        assertEquals(0, mNextSessionCount.get());
+        assertEquals(0, mPrevSessionCount.get());
+        assertEquals(Arrays.asList("END"), mFiredKeys);
+    }
+
+    @Test
+    public void longPressModifierLockAndAutoRepeatRejectSubsequentHorizontalSlip() {
+        // 1) Hold CTRL past 220ms lock timeout, then slip right +85px -> CTRL stays locked, no session switch
+        long t0 = SystemClock.uptimeMillis();
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, CTRL_CENTER_X, BAR_CENTER_Y);
+        ShadowLooper.idleMainLooper(250, TimeUnit.MILLISECONDS);
+        dispatchTouch(t0, t0 + 260, MotionEvent.ACTION_MOVE, CTRL_CENTER_X + 85f, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 280, MotionEvent.ACTION_UP, CTRL_CENTER_X + 85f, BAR_CENTER_Y);
+
+        assertEquals(0, mNextSessionCount.get());
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+        // Clear locked CTRL before next scenario
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, true));
+
+        // 2) Hold BKSP past 400ms auto-repeat timeout, then slip right +85px -> repeats BKSP only, no switch
+        long t1 = SystemClock.uptimeMillis() + 500;
+        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        ShadowLooper.idleMainLooper(520, TimeUnit.MILLISECONDS);
+        dispatchTouch(t1, t1 + 540, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 85f, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 560, MotionEvent.ACTION_UP, BKSP_CENTER_X + 85f, BAR_CENTER_Y);
+
+        assertEquals(0, mNextSessionCount.get());
+        assertFalse("BKSP auto-repeat should have fired at least once", mFiredKeys.isEmpty());
+        for (String key : mFiredKeys) {
+            assertEquals("Slip after BKSP repeat must not fire any sub-key", "BKSP", key);
+        }
+    }
+
+    @Test
+    public void shortLeftAndRightSwipesDriveSymmetricSCurveStretch() {
+        // Fixed physical pulls: 40px (toe), 100px (mid-ramp), 140px (upper ramp), all < 55% (220px)
+        long t0 = SystemClock.uptimeMillis();
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 16, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 40f, BAR_CENTER_Y);
+        float rightToe = mPager.getLastStartPull();
+        dispatchTouch(t0, t0 + 32, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 100f, BAR_CENTER_Y);
+        float rightMid = mPager.getLastStartPull();
+        dispatchTouch(t0, t0 + 48, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 140f, BAR_CENTER_Y);
+        float rightDeep = mPager.getLastStartPull();
+        assertEquals(0, mPager.getScrollX());
+        dispatchTouch(t0, t0 + 64, MotionEvent.ACTION_UP, BKSP_CENTER_X + 140f, BAR_CENTER_Y);
+
+        long t1 = t0 + 500;
+        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, TAB_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 16, MotionEvent.ACTION_MOVE, TAB_CENTER_X - 40f, BAR_CENTER_Y);
+        float leftToe = mPager.getLastEndPull();
+        dispatchTouch(t1, t1 + 32, MotionEvent.ACTION_MOVE, TAB_CENTER_X - 100f, BAR_CENTER_Y);
+        float leftMid = mPager.getLastEndPull();
+        dispatchTouch(t1, t1 + 48, MotionEvent.ACTION_MOVE, TAB_CENTER_X - 140f, BAR_CENTER_Y);
+        float leftDeep = mPager.getLastEndPull();
+        assertEquals(0, mPager.getScrollX());
+        dispatchTouch(t1, t1 + 64, MotionEvent.ACTION_UP, TAB_CENTER_X - 140f, BAR_CENTER_Y);
+
+        assertTrue("S-curve toe must stay gentle and mid-ramp rise steeply (toe=" + rightToe
             + ", mid=" + rightMid + ", deep=" + rightDeep + ")",
             rightToe > 0f && rightToe < 0.01f && rightMid > rightToe * 20f && rightDeep > rightMid);
         assertEquals(rightToe, leftToe, 1e-5f);
         assertEquals(rightMid, leftMid, 1e-5f);
         assertEquals(rightDeep, leftDeep, 1e-5f);
+        assertEquals(1, mNextSessionCount.get());
+        assertEquals(1, mPrevSessionCount.get());
+        assertTrue(mFiredKeys.isEmpty());
     }
 
     @Test
-    public void deepLeftPullPastFiftyFivePercentAnimatesCatchUpSmoothlyAndOpensTextInput() {
+    public void deepLeftPullPastFiftyFivePercentAnimatesCatchUpOpensPageOneAndRightSwipeReturnsCleanly() {
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
 
-        float interceptDx = mMinInterceptPx + 4f;
         long t0 = SystemClock.uptimeMillis();
-        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, 360f, 66f);
-        dispatchTouch(t0, t0 + 16, MotionEvent.ACTION_MOVE, 360f - interceptDx, 66f);
-        assertTrue(mPager.isPageZeroIntercepted());
-        dispatchTouch(t0, t0 + 32, MotionEvent.ACTION_MOVE, 160f, 66f); // -200px (50% < 55%)
-        assertFalse(mPager.isPageZeroDetachedLeft());
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, 360f, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 16, MotionEvent.ACTION_MOVE, 320f, BAR_CENTER_Y); // -40px
+        dispatchTouch(t0, t0 + 32, MotionEvent.ACTION_MOVE, 160f, BAR_CENTER_Y); // -200px (50% < 55%, armed)
+        assertEquals(1, mPager.hapticEvents.size());
         assertTrue(mPager.getLastEndPull() > 0.35f);
         assertEquals(0, mPager.getScrollX());
 
-        // Cross 55% breakaway (220px): drag to x = 120 (-240px)
-        dispatchTouch(t0, t0 + 48, MotionEvent.ACTION_MOVE, 120f, 66f);
-        assertTrue(mPager.isPageZeroDetachedLeft());
-        assertEquals("Edge stretch must release on breakaway", 0f, mPager.getLastEndPull(), 0f);
-        assertTrue("Breakaway catch-up animator must start", mPager.isCatchUpAnimatorRunning());
+        // Cross 55% breakaway (220px): drag to x=120 (-240px) -> 2nd detent tick + 140ms catch-up
+        dispatchTouch(t0, t0 + 48, MotionEvent.ACTION_MOVE, 120f, BAR_CENTER_Y);
+        assertEquals(2, mPager.hapticEvents.size());
+        assertEquals(0f, mPager.getLastEndPull(), 0f);
+        assertTrue(mPager.isCatchUpAnimatorRunning());
 
-        // Step the 140ms catch-up ValueAnimator at 60Hz (16ms/frame) and verify smooth monotonic progression
         List<Integer> scrollSamples = new ArrayList<>();
         scrollSamples.add(mPager.getScrollX());
         for (int frame = 0; frame < 12; frame++) {
             ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS);
             scrollSamples.add(mPager.getScrollX());
         }
-
         assertEquals(0, (int) scrollSamples.get(0));
-        int finalScroll = scrollSamples.get(scrollSamples.size() - 1);
-        assertEquals("Catch-up must land cleanly at 1:1 finger displacement (240px)", 240, finalScroll);
+        assertEquals(240, (int) scrollSamples.get(scrollSamples.size() - 1));
         int intermediateFrames = 0;
         for (int i = 1; i < scrollSamples.size(); i++) {
-            assertTrue("Catch-up scrollX must be monotonically non-decreasing: " + scrollSamples,
-                scrollSamples.get(i) >= scrollSamples.get(i - 1));
-            int s = scrollSamples.get(i);
-            if (s > 10 && s < 230) {
+            assertTrue(scrollSamples.get(i) >= scrollSamples.get(i - 1));
+            if (scrollSamples.get(i) > 10 && scrollSamples.get(i) < 230) {
                 intermediateFrames++;
             }
         }
-        assertTrue("Expected multiple smooth 60Hz catch-up frames, got: " + scrollSamples,
-            intermediateFrames >= 4);
+        assertTrue("Expected smooth 60Hz catch-up frames, got: " + scrollSamples, intermediateFrames >= 4);
 
-        // Release commits to page 1 (text input) without firing session listeners
-        dispatchTouch(t0, t0 + 260, MotionEvent.ACTION_UP, 120f, 66f);
+        // Release opens Page 1 (text input) without firing session switches or keys
+        dispatchTouch(t0, t0 + 260, MotionEvent.ACTION_UP, 120f, BAR_CENTER_Y);
         ShadowChoreographer.setPaused(false);
         ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
         assertEquals(1, mPager.getCurrentItem());
         assertEquals(0, mNextSessionCount.get());
         assertEquals(0, mPrevSessionCount.get());
+        assertTrue(mFiredKeys.isEmpty());
+
+        // Right-swiping from the right half of Page 1 EditText returns smoothly to Page 0 without switching session
+        long t1 = t0 + 1000;
+        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, 180f, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 16, MotionEvent.ACTION_MOVE, 240f, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 32, MotionEvent.ACTION_MOVE, 360f, BAR_CENTER_Y);
+        dispatchTouch(t1, t1 + 48, MotionEvent.ACTION_UP, 360f, BAR_CENTER_Y);
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+
+        assertEquals("Right swipe anywhere on Page 1 must return to Page 0", 0, mPager.getCurrentItem());
+        assertEquals("Returning from Page 1 must not trigger next-session switch", 0, mNextSessionCount.get());
+        assertEquals(0, mPrevSessionCount.get());
+        assertTrue(mFiredKeys.isEmpty());
     }
 
     @Test
-    public void breakawayThenRetreatAnimatesSpringBackSmoothlyAndNeverFiresPrevSession() {
+    public void breakawayThenRetreatAnimatesSpringBackSmoothlyWithoutFiringPrevSessionOrKey() {
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
 
-        float interceptDx = mMinInterceptPx + 4f;
         long t0 = SystemClock.uptimeMillis();
-        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, 360f, 66f);
-        dispatchTouch(t0, t0 + 16, MotionEvent.ACTION_MOVE, 360f - interceptDx, 66f);
-        dispatchTouch(t0, t0 + 32, MotionEvent.ACTION_MOVE, 120f, 66f); // -240px -> detached
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, 360f, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 16, MotionEvent.ACTION_MOVE, 320f, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 32, MotionEvent.ACTION_MOVE, 120f, BAR_CENTER_Y); // -240px -> breakaway
         for (int frame = 0; frame < 12; frame++) {
             ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS);
         }
         assertEquals(240, mPager.getScrollX());
 
-        // Retreat back right to -120px (30% <= 38% hysteresis -> re-attach!)
-        dispatchTouch(t0, t0 + 220, MotionEvent.ACTION_MOVE, 240f, 66f);
-        assertFalse(mPager.isPageZeroDetachedLeft());
-        assertTrue("Spring-back animator must run on re-attach", mPager.isSpringAnimatorRunning());
-        assertEquals("Re-attach must not snap end EdgeEffect while spring-back runs", 0f, mPager.getLastEndPull(), 0f);
+        // Retreat right to -120px (30% <= 38%) -> spring-back to 0 without re-engaging EdgeEffect
+        dispatchTouch(t0, t0 + 220, MotionEvent.ACTION_MOVE, 240f, BAR_CENTER_Y);
+        assertTrue(mPager.isSpringAnimatorRunning());
+        assertEquals(0f, mPager.getLastEndPull(), 0f);
 
-        // Step the 180ms spring-back ValueAnimator at 60Hz back to 0, verifying mid-spring MOVE keeps EdgeEffect off
         List<Integer> springSamples = new ArrayList<>();
         springSamples.add(mPager.getScrollX());
         for (int frame = 0; frame < 14; frame++) {
             ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS);
             if (frame == 2 && mPager.isSpringAnimatorRunning()) {
-                dispatchTouch(t0, t0 + 268, MotionEvent.ACTION_MOVE, 242f, 66f);
-                assertEquals("Mid-spring MOVE must not re-engage EdgeEffect stretch", 0f, mPager.getLastEndPull(), 0f);
+                dispatchTouch(t0, t0 + 268, MotionEvent.ACTION_MOVE, 242f, BAR_CENTER_Y);
+                assertEquals(0f, mPager.getLastEndPull(), 0f);
             }
             springSamples.add(mPager.getScrollX());
         }
@@ -302,21 +566,30 @@ public class TerminalToolbarViewPagerMotionTest {
         assertEquals(0, (int) springSamples.get(springSamples.size() - 1));
         int intermediateFrames = 0;
         for (int i = 1; i < springSamples.size(); i++) {
-            assertTrue("Spring-back must decrease monotonically: " + springSamples,
-                springSamples.get(i) <= springSamples.get(i - 1));
-            int s = springSamples.get(i);
-            if (s > 10 && s < 230) {
+            assertTrue(springSamples.get(i) <= springSamples.get(i - 1));
+            if (springSamples.get(i) > 10 && springSamples.get(i) < 230) {
                 intermediateFrames++;
             }
         }
-        assertTrue("Expected multiple smooth 60Hz spring-back frames, got: " + springSamples,
-            intermediateFrames >= 5);
+        assertTrue("Expected smooth 60Hz spring-back frames, got: " + springSamples, intermediateFrames >= 5);
 
-        // Lift finger while still at -120px (> session drag distance): must stay on page 0 and NOT fire prev session
-        dispatchTouch(t0, t0 + 460, MotionEvent.ACTION_UP, 240f, 66f);
+        dispatchTouch(t0, t0 + 460, MotionEvent.ACTION_UP, 240f, BAR_CENTER_Y);
         assertEquals(0, mPager.getCurrentItem());
         assertEquals(0, mPrevSessionCount.get());
         assertEquals(0, mNextSessionCount.get());
+        assertTrue(mFiredKeys.isEmpty());
+    }
+
+    @Test
+    public void unmappedDownSwipeOnUpOnlyKeyCancelsSilentlyWithoutPrimaryClick() {
+        long t0 = SystemClock.uptimeMillis();
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, LEFT_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(t0, t0 + 16, MotionEvent.ACTION_MOVE, LEFT_CENTER_X, BAR_CENTER_Y + 25f);
+        dispatchTouch(t0, t0 + 32, MotionEvent.ACTION_UP, LEFT_CENTER_X, BAR_CENTER_Y + 25f);
+
+        assertTrue("Swiping down on UP-only LEFT key must not fire LEFT: " + mFiredKeys, mFiredKeys.isEmpty());
+        assertEquals(0, mNextSessionCount.get());
+        assertEquals(0, mPrevSessionCount.get());
     }
 
     @Test

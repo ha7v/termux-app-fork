@@ -191,6 +191,12 @@ public final class ExtraKeysView extends GridLayout {
     @NonNull
     protected ExtraKeySubLabelLayout.Spec mSubLabelLayoutSpec = ExtraKeySubLabelLayout.Spec.DEFAULT;
 
+    /**
+     * Horizontal {@code |dx| / |dy|} corridor ratio yielded to a hosting toolbar pager before
+     * activating directional corner swipes ({@code <= 0} disables yielding).
+     */
+    protected float mHorizontalSwipeCorridorRatio = 0f;
+
 
     /**
      * Defines the duration in milliseconds before a press turns into a long press. The default
@@ -237,6 +243,7 @@ public final class ExtraKeysView extends GridLayout {
     protected int mLongPressCount;
 
     private final List<ButtonPressSession> mButtonSessions = new ArrayList<>();
+    private boolean mMultiTouchObserved;
 
     @Nullable
     private String mDangerKey;
@@ -404,6 +411,17 @@ public final class ExtraKeysView extends GridLayout {
         }
     }
 
+    /**
+     * Configure the pure-horizontal {@code |dx| / |dy|} corridor ratio reserved for a hosting
+     * toolbar pager (e.g. {@code 3.0f} = ±18.4°). Pass {@code <= 0} to disable yielding.
+     */
+    public void setHorizontalSwipeCorridorRatio(float ratio) {
+        mHorizontalSwipeCorridorRatio = (Float.isFinite(ratio) && ratio > 0f) ? ratio : 0f;
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            mButtonSessions.get(i).swipeTracker.setHorizontalCorridorRatio(mHorizontalSwipeCorridorRatio);
+        }
+    }
+
 
     /** Get {@link #mLongPressTimeout}. */
     public int getLongPressTimeout() {
@@ -532,7 +550,8 @@ public final class ExtraKeysView extends GridLayout {
                 });
 
                 final ButtonPressSession session = new ButtonPressSession(
-                    button, buttonInfo, new ExtraKeySwipeTracker(swipeEnterPx, swipeExitPx));
+                    button, buttonInfo,
+                    new ExtraKeySwipeTracker(swipeEnterPx, swipeExitPx, mHorizontalSwipeCorridorRatio));
                 mButtonSessions.add(session);
 
                 button.setOnTouchListener((view, event) -> handleButtonTouch(session, view, event));
@@ -612,6 +631,16 @@ public final class ExtraKeysView extends GridLayout {
         }
     }
 
+    private int countActiveButtonSessions() {
+        int active = 0;
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            if (mButtonSessions.get(i).activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                active++;
+            }
+        }
+        return active;
+    }
+
     private boolean handleButtonTouch(@NonNull ButtonPressSession session,
                                       @NonNull View view,
                                       @NonNull MotionEvent event) {
@@ -622,8 +651,15 @@ public final class ExtraKeysView extends GridLayout {
             case MotionEvent.ACTION_DOWN: {
                 session.cancelScheduled();
                 session.activePointerId = event.getPointerId(0);
+                if (countActiveButtonSessions() > 1) {
+                    mMultiTouchObserved = true;
+                }
                 session.longPressCount = 0;
-                view.setBackgroundColor(mButtonActiveBackgroundColor);
+                if (session.disallowingParentIntercept) {
+                    session.disallowingParentIntercept = false;
+                    syncParentDisallowIntercept();
+                }
+                session.setCenterHighlighted(true);
                 button.setActiveSwipeDirection(null);
                 dismissPopupIfAnchoredTo(view);
                 session.swipeTracker.onDown(event.getX(0), event.getY(0));
@@ -639,10 +675,15 @@ public final class ExtraKeysView extends GridLayout {
                 if (idx < 0) {
                     return true;
                 }
+                boolean allowHorizontalYield = !mMultiTouchObserved && countActiveButtonSessions() <= 1;
                 ExtraKeySwipeTracker.MoveResult move = session.swipeTracker.onMove(
-                    event.getX(idx), event.getY(idx), buttonInfo);
+                    event.getX(idx), event.getY(idx), buttonInfo, allowHorizontalYield);
+                if (move.lockParentIntercept && !session.disallowingParentIntercept) {
+                    session.disallowingParentIntercept = true;
+                    syncParentDisallowIntercept();
+                }
                 if (move.leftCenter && move.activeDirection == null && !move.directionChanged) {
-                    // Left deadzone without matching a swipe key; cancel center long press.
+                    // Left center deadzone without matching a swipe key; cancel center long press.
                     session.cancelScheduled();
                 }
                 if (move.directionChanged) {
@@ -653,15 +694,17 @@ public final class ExtraKeysView extends GridLayout {
                         session.longPressCount = 0;
                         ExtraKeyButton swipeButton = buttonInfo.getSwipeKey(dir);
                         if (swipeButton != null) {
-                            view.setBackgroundColor(mButtonBackgroundColor);
+                            session.setCenterHighlighted(false);
                             updatePopup(view, swipeButton);
                             performExtraKeyButtonHapticFeedback(view, swipeButton, button);
                             session.startScheduledForButton(swipeButton, false);
                         }
                     } else {
                         dismissPopupIfAnchoredTo(view);
-                        view.setBackgroundColor(mButtonActiveBackgroundColor);
                     }
+                }
+                if (move.activeDirection == null) {
+                    session.setCenterHighlighted(move.inCenter);
                 }
                 return true;
             }
@@ -692,16 +735,19 @@ public final class ExtraKeysView extends GridLayout {
     }
 
     private void completeButtonTouch(@NonNull ButtonPressSession session, @NonNull View view) {
-        ExtraKeyDirection finalDir = session.swipeTracker.onUp();
+        ExtraKeySwipeTracker.ReleaseResult release = session.swipeTracker.finish();
         int repeatCount = session.longPressCount;
         session.releaseTouchState();
 
-        if (finalDir != null) {
-            ExtraKeyButton swipeButton = session.primaryButtonInfo.getSwipeKey(finalDir);
-            if (swipeButton != null && repeatCount == 0) {
+        if (repeatCount != 0) {
+            return;
+        }
+        if (release.swipeDirection != null) {
+            ExtraKeyButton swipeButton = session.primaryButtonInfo.getSwipeKey(release.swipeDirection);
+            if (swipeButton != null) {
                 onAnyExtraKeyButtonClick(view, swipeButton, session.buttonView);
             }
-        } else if (repeatCount == 0) {
+        } else if (release.firePrimaryClick) {
             view.performClick();
         }
     }
@@ -826,6 +872,7 @@ public final class ExtraKeysView extends GridLayout {
         int activePointerId = MotionEvent.INVALID_POINTER_ID;
         int longPressCount = 0;
         boolean disallowingParentIntercept = false;
+        boolean centerHighlighted = false;
         @Nullable
         Runnable scheduledRunnable;
 
@@ -835,6 +882,12 @@ public final class ExtraKeysView extends GridLayout {
             this.buttonView = buttonView;
             this.primaryButtonInfo = primaryButtonInfo;
             this.swipeTracker = swipeTracker;
+        }
+
+        void setCenterHighlighted(boolean highlighted) {
+            if (centerHighlighted == highlighted) return;
+            centerHighlighted = highlighted;
+            buttonView.setBackgroundColor(highlighted ? mButtonActiveBackgroundColor : mButtonBackgroundColor);
         }
 
         void startScheduledForButton(@NonNull ExtraKeyButton targetInfo, boolean isCenterKey) {
@@ -903,10 +956,14 @@ public final class ExtraKeysView extends GridLayout {
 
         void releaseTouchState() {
             activePointerId = MotionEvent.INVALID_POINTER_ID;
+            if (countActiveButtonSessions() == 0) {
+                mMultiTouchObserved = false;
+            }
             longPressCount = 0;
             cancelScheduled();
             swipeTracker.reset();
             buttonView.setActiveSwipeDirection(null);
+            centerHighlighted = false;
             buttonView.setBackgroundColor(mButtonBackgroundColor);
             dismissPopupIfAnchoredTo(buttonView);
             if (disallowingParentIntercept) {
