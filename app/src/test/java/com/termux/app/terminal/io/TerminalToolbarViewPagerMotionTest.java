@@ -172,8 +172,8 @@ public class TerminalToolbarViewPagerMotionTest {
             View.MeasureSpec.makeMeasureSpec(TOOLBAR_HEIGHT, View.MeasureSpec.EXACTLY));
         mPager.layout(0, 0, TOOLBAR_WIDTH, TOOLBAR_HEIGHT);
 
-        mPager.setOnSwipeRightAtStartListener(mNextSessionCount::incrementAndGet);
-        mPager.setOnSwipeLeftAtStartListener(mPrevSessionCount::incrementAndGet);
+        mPager.setOnSessionSwipeListener(
+            forward -> (forward ? mNextSessionCount : mPrevSessionCount).incrementAndGet());
     }
 
     @After
@@ -231,7 +231,7 @@ public class TerminalToolbarViewPagerMotionTest {
 
     @Test
     public void horizontalSessionSwipesOnFiveWayKeysEmitDetentTickWithoutPopupFlashOrKeyMisfire() {
-        // 1) Slow deliberate right drag (+64px) starting on 5-way BKSP -> next session + 1 CLOCK_TICK
+        // 1) Slow deliberate right drag (+64px) starting on 5-way BKSP -> prev session + 1 CLOCK_TICK
         long t0 = SystemClock.uptimeMillis();
         dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
         dispatchTouch(t0, t0 + 20, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 20f, BAR_CENTER_Y + 1f);
@@ -243,14 +243,14 @@ public class TerminalToolbarViewPagerMotionTest {
         assertEquals(Arrays.asList(HapticFeedbackConstants.CLOCK_TICK), mPager.hapticEvents);
         dispatchTouch(t0, t0 + 160, MotionEvent.ACTION_UP, BKSP_CENTER_X + 64f, BAR_CENTER_Y + 2f);
 
-        assertEquals(1, mNextSessionCount.get());
-        assertEquals(0, mPrevSessionCount.get());
+        assertEquals(0, mNextSessionCount.get());
+        assertEquals(1, mPrevSessionCount.get());
         assertEquals(0, mPager.getCurrentItem());
         assertTrue("No key or sub-key may fire: " + mFiredKeys, mFiredKeys.isEmpty());
         assertEquals(0, mKeyHapticCount.get());
         assertFalse(isAnyPopupShowing());
 
-        // 2) Mirror slow deliberate left drag (-64px) starting on 5-way TAB -> prev session + 1 CLOCK_TICK
+        // 2) Mirror slow deliberate left drag (-64px) starting on 5-way TAB -> next session + 1 CLOCK_TICK
         mPager.hapticEvents.clear();
         long t1 = t0 + 500;
         dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, TAB_CENTER_X, BAR_CENTER_Y);
@@ -280,17 +280,17 @@ public class TerminalToolbarViewPagerMotionTest {
         assertTrue(mFiredKeys.isEmpty());
         assertTrue(mPager.hapticEvents.isEmpty());
 
-        // 2) Brisk 50px right flick (48px <= 50px < 56px drag threshold) -> switches next session
+        // 2) Brisk 50px right flick (48px <= 50px < 56px drag threshold) -> switches previous session
         long t1 = t0 + 300;
         dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
         dispatchTouch(t1, t1 + 10, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 36f, BAR_CENTER_Y);
         dispatchTouch(t1, t1 + 20, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 50f, BAR_CENTER_Y);
         dispatchTouch(t1, t1 + 28, MotionEvent.ACTION_UP, BKSP_CENTER_X + 50f, BAR_CENTER_Y);
-        assertEquals(1, mNextSessionCount.get());
-        assertEquals(0, mPrevSessionCount.get());
+        assertEquals(0, mNextSessionCount.get());
+        assertEquals(1, mPrevSessionCount.get());
         assertTrue(mFiredKeys.isEmpty());
 
-        // 3) Brisk 50px left flick -> switches previous session
+        // 3) Brisk 50px left flick -> switches next session
         long t2 = t1 + 300;
         dispatchTouch(t2, t2, MotionEvent.ACTION_DOWN, TAB_CENTER_X, BAR_CENTER_Y);
         dispatchTouch(t2, t2 + 10, MotionEvent.ACTION_MOVE, TAB_CENTER_X - 36f, BAR_CENTER_Y);
@@ -333,7 +333,8 @@ public class TerminalToolbarViewPagerMotionTest {
         assertEquals(1, mPager.hapticEvents.size());
         dispatchTouch(t0, t0 + 160, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 52f, BAR_CENTER_Y);
         dispatchTouch(t0, t0 + 220, MotionEvent.ACTION_UP, BKSP_CENTER_X + 52f, BAR_CENTER_Y);
-        assertEquals(1, mNextSessionCount.get());
+        assertEquals(1, mPrevSessionCount.get());
+        assertEquals(0, mNextSessionCount.get());
 
         // 2) Slow drag to +62px (feels CLOCK_TICK), then deliberately retreat to +36px and lift -> cancels
         mPager.hapticEvents.clear();
@@ -344,7 +345,8 @@ public class TerminalToolbarViewPagerMotionTest {
         assertEquals(1, mPager.hapticEvents.size());
         dispatchTouch(t1, t1 + 140, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 36f, BAR_CENTER_Y);
         dispatchTouch(t1, t1 + 200, MotionEvent.ACTION_UP, BKSP_CENTER_X + 36f, BAR_CENTER_Y);
-        assertEquals(1, mNextSessionCount.get());
+        assertEquals(1, mPrevSessionCount.get());
+        assertEquals(0, mNextSessionCount.get());
         assertTrue(mFiredKeys.isEmpty());
     }
 
@@ -527,13 +529,13 @@ public class TerminalToolbarViewPagerMotionTest {
         ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
 
         assertEquals("Right swipe anywhere on Page 1 must return to Page 0", 0, mPager.getCurrentItem());
-        assertEquals("Returning from Page 1 must not trigger next-session switch", 0, mNextSessionCount.get());
-        assertEquals(0, mPrevSessionCount.get());
+        assertEquals("Returning from Page 1 must not trigger session switch", 0, mPrevSessionCount.get());
+        assertEquals(0, mNextSessionCount.get());
         assertTrue(mFiredKeys.isEmpty());
     }
 
     @Test
-    public void breakawayThenRetreatAnimatesSpringBackSmoothlyWithoutFiringPrevSessionOrKey() {
+    public void breakawayThenRetreatAnimatesSpringBackSmoothlyWithoutFiringNextSessionOrKey() {
         ShadowChoreographer.setPaused(true);
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
 

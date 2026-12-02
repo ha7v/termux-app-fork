@@ -89,10 +89,17 @@ public class TerminalToolbarViewPager extends ViewPager {
     private int mPageOnePointerId = MotionEvent.INVALID_POINTER_ID;
     private float mPageOneDownX;
 
+    /** Listener invoked when a horizontal swipe on page 0 triggers a session switch. */
+    public interface OnSessionSwipeListener {
+        /**
+         * @param forward {@code true} for next session (left swipe by default),
+         *                {@code false} for previous session (right swipe by default).
+         */
+        void onSessionSwipe(boolean forward);
+    }
+
     @Nullable
-    private Runnable mOnSwipeRightAtStartListener;
-    @Nullable
-    private Runnable mOnSwipeLeftAtStartListener;
+    private OnSessionSwipeListener mOnSessionSwipeListener;
 
     public TerminalToolbarViewPager(@NonNull Context context) {
         this(context, null);
@@ -126,19 +133,13 @@ public class TerminalToolbarViewPager extends ViewPager {
     }
 
     /**
-     * Listener invoked when the user performs a horizontal right swipe starting on page 0 (the
-     * extra keys toolbar), where {@link ViewPager} otherwise hits its left boundary with no effect.
+     * Listener invoked when a horizontal swipe on page 0 (extra keys toolbar) triggers a session
+     * switch: short left swipe before the {@link #LEFT_BREAKAWAY_FRACTION} text-input detent maps
+     * to next session ({@code forward = true}), right swipe maps to previous session
+     * ({@code forward = false}), matching two-finger horizontal session swipes.
      */
-    public void setOnSwipeRightAtStartListener(@Nullable Runnable listener) {
-        mOnSwipeRightAtStartListener = listener;
-    }
-
-    /**
-     * Listener invoked when the user performs a short horizontal left swipe starting on page 0
-     * (released before crossing the {@link #LEFT_BREAKAWAY_FRACTION} text-input detent).
-     */
-    public void setOnSwipeLeftAtStartListener(@Nullable Runnable listener) {
-        mOnSwipeLeftAtStartListener = listener;
+    public void setOnSessionSwipeListener(@Nullable OnSessionSwipeListener listener) {
+        mOnSessionSwipeListener = listener;
     }
 
     @Override
@@ -352,15 +353,11 @@ public class TerminalToolbarViewPager extends ViewPager {
                             setCurrentItem(1, true);
                             break;
                         case SWITCH_NEXT_SESSION:
-                            animateScrollToZero();
-                            if (mOnSwipeRightAtStartListener != null) {
-                                mOnSwipeRightAtStartListener.run();
-                            }
-                            break;
                         case SWITCH_PREV_SESSION:
                             animateScrollToZero();
-                            if (mOnSwipeLeftAtStartListener != null) {
-                                mOnSwipeLeftAtStartListener.run();
+                            if (mOnSessionSwipeListener != null) {
+                                mOnSessionSwipeListener.onSessionSwipe(
+                                    releaseAction == PageZeroSwipeController.ReleaseAction.SWITCH_NEXT_SESSION);
                             }
                             break;
                         case SPRING_BACK:
@@ -989,14 +986,14 @@ public class TerminalToolbarViewPager extends ViewPager {
                 return ReleaseAction.OPEN_TEXT_INPUT;
             }
 
-            if (!draggedLeft && dx > 0f && dx > Math.abs(dy) * 1.5f) {
-                if (isSessionSwipeTriggered(dx, velocityX, wasSessionArmed)) {
+            if (!hasEverDetachedLeft && !draggedRight && dx < 0f && -dx > Math.abs(dy) * 1.5f) {
+                if (isSessionSwipeTriggered(-dx, -velocityX, wasSessionArmed)) {
                     return ReleaseAction.SWITCH_NEXT_SESSION;
                 }
             }
 
-            if (!hasEverDetachedLeft && !draggedRight && dx < 0f && -dx > Math.abs(dy) * 1.5f) {
-                if (isSessionSwipeTriggered(-dx, -velocityX, wasSessionArmed)) {
+            if (!draggedLeft && dx > 0f && dx > Math.abs(dy) * 1.5f) {
+                if (isSessionSwipeTriggered(dx, velocityX, wasSessionArmed)) {
                     return ReleaseAction.SWITCH_PREV_SESSION;
                 }
             }

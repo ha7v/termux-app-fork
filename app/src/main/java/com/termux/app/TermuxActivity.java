@@ -605,16 +605,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         terminalToolbarViewPager.setAdapter(new TerminalToolbarViewPager.PageAdapter(this, savedTextInput));
         terminalToolbarViewPager.addOnPageChangeListener(new TerminalToolbarViewPager.OnPageChangeListener(this, terminalToolbarViewPager));
-        terminalToolbarViewPager.setOnSwipeRightAtStartListener(() -> {
-            if (mTermuxTerminalSessionActivityClient != null) {
-                mTermuxTerminalSessionActivityClient.switchToSession(true);
-            }
-        });
-        terminalToolbarViewPager.setOnSwipeLeftAtStartListener(() -> {
-            if (mTermuxTerminalSessionActivityClient != null) {
-                mTermuxTerminalSessionActivityClient.switchToSession(false);
-            }
-        });
+        if (mTermuxTerminalViewClient != null) {
+            terminalToolbarViewPager.setOnSessionSwipeListener(mTermuxTerminalViewClient::onSessionSwipe);
+        }
     }
 
     private void setTerminalToolbarHeight() {
