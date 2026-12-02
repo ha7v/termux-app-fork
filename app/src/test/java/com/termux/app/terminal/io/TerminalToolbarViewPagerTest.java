@@ -39,19 +39,19 @@ public class TerminalToolbarViewPagerTest {
         assertEquals(MoveEvent.NONE, move(shortLeft, 115L, 264f, 20f));
         assertEquals(ReleaseAction.SPRING_BACK, shortLeft.onUp(0, 264f, 20f, -1000f, TOOLBAR_WIDTH));
 
-        // 50px flick right -> next session
+        // 50px flick right -> previous session
         PageZeroSwipeController flickRight = controller();
         flickRight.onDown(true, 0, 100L, 40f, 20f);
         move(flickRight, 115L, 68f, 20f);
         move(flickRight, 125L, 90f, 22f);
-        assertEquals(ReleaseAction.SWITCH_NEXT_SESSION, flickRight.onUp(0, 90f, 22f, 500f, TOOLBAR_WIDTH));
+        assertEquals(ReleaseAction.SWITCH_PREV_SESSION, flickRight.onUp(0, 90f, 22f, 500f, TOOLBAR_WIDTH));
 
-        // 50px flick left -> prev session
+        // 50px flick left -> next session
         PageZeroSwipeController flickLeft = controller();
         flickLeft.onDown(true, 0, 100L, 300f, 20f);
         move(flickLeft, 115L, 272f, 20f);
         move(flickLeft, 125L, 250f, 22f);
-        assertEquals(ReleaseAction.SWITCH_PREV_SESSION, flickLeft.onUp(0, 250f, 22f, -500f, TOOLBAR_WIDTH));
+        assertEquals(ReleaseAction.SWITCH_NEXT_SESSION, flickLeft.onUp(0, 250f, 22f, -500f, TOOLBAR_WIDTH));
     }
 
     @Test
@@ -63,7 +63,7 @@ public class TerminalToolbarViewPagerTest {
         assertEquals(MoveEvent.NONE, move(commit, 140L, 88f, 21f));
         assertEquals(MoveEvent.JUST_ARMED_SESSION_SWITCH, move(commit, 160L, 98f, 22f));
         assertEquals(MoveEvent.NONE, move(commit, 180L, 104f, 22f));
-        assertEquals(ReleaseAction.SWITCH_NEXT_SESSION, commit.onUp(0, 92f, 22f, 0f, TOOLBAR_WIDTH));
+        assertEquals(ReleaseAction.SWITCH_PREV_SESSION, commit.onUp(0, 92f, 22f, 0f, TOOLBAR_WIDTH));
 
         // Cross detent then deliberately retreat -> cancels; re-crossing signals detent again
         PageZeroSwipeController retreat = controller();
@@ -79,7 +79,7 @@ public class TerminalToolbarViewPagerTest {
         assertEquals(MoveEvent.JUST_ARMED_SESSION_SWITCH, move(rearm, 340L, 100f, 20f));
         assertEquals(MoveEvent.NONE, move(rearm, 360L, 75f, 20f));
         assertEquals(MoveEvent.JUST_ARMED_SESSION_SWITCH, move(rearm, 380L, 100f, 20f));
-        assertEquals(ReleaseAction.SWITCH_NEXT_SESSION, rearm.onUp(0, 100f, 20f, 0f, TOOLBAR_WIDTH));
+        assertEquals(ReleaseAction.SWITCH_PREV_SESSION, rearm.onUp(0, 100f, 20f, 0f, TOOLBAR_WIDTH));
     }
 
     @Test
@@ -148,13 +148,13 @@ public class TerminalToolbarViewPagerTest {
     }
 
     @Test
-    public void leftPullBeforeFiftyFivePercentSwitchesPrevAndPastFiftyFivePercentOpensTextInput() {
+    public void leftPullBeforeFiftyFivePercentSwitchesNextAndPastFiftyFivePercentOpensTextInput() {
         // Fast left flick at 45% (180px < 220px) stays in session-switch band
-        PageZeroSwipeController prev = controller();
-        prev.onDown(true, 0, 100L, 350f, 20f);
-        assertEquals(MoveEvent.JUST_ARMED_SESSION_SWITCH, move(prev, 120L, 170f, 20f));
-        assertTrue(prev.computeEdgePullFraction() < 0f);
-        assertEquals(ReleaseAction.SWITCH_PREV_SESSION, prev.onUp(0, 170f, 20f, -1800f, TOOLBAR_WIDTH));
+        PageZeroSwipeController next = controller();
+        next.onDown(true, 0, 100L, 350f, 20f);
+        assertEquals(MoveEvent.JUST_ARMED_SESSION_SWITCH, move(next, 120L, 170f, 20f));
+        assertTrue(next.computeEdgePullFraction() < 0f);
+        assertEquals(ReleaseAction.SWITCH_NEXT_SESSION, next.onUp(0, 170f, 20f, -1800f, TOOLBAR_WIDTH));
 
         // Pull past 55% (225px >= 220px) detaches, releases edge stretch, tracks scrollX, opens Page 1
         PageZeroSwipeController open = controller();
@@ -171,7 +171,7 @@ public class TerminalToolbarViewPagerTest {
 
     @Test
     public void breakawayRetreatCancelsCleanlyAndRePullingStillOpensTextInput() {
-        // Retreat into 38% hysteresis cancels cleanly without surprise-switching prev session
+        // Retreat into 38% hysteresis cancels cleanly without surprise-switching next session
         PageZeroSwipeController cancel = controller();
         cancel.onDown(true, 0, 100L, 360f, 20f);
         assertEquals(MoveEvent.JUST_DETACHED_LEFT, move(cancel, 120L, 130f, 20f));
@@ -230,7 +230,7 @@ public class TerminalToolbarViewPagerTest {
         assertEquals(ReleaseAction.SPRING_BACK, multi.onUp(0, 120f, 20f, 800f, TOOLBAR_WIDTH));
         multi.onDown(true, 0, 400L, 40f, 20f);
         move(multi, 420L, 110f, 20f);
-        assertEquals(ReleaseAction.SWITCH_NEXT_SESSION, multi.onUp(0, 110f, 20f, 600f, TOOLBAR_WIDTH));
+        assertEquals(ReleaseAction.SWITCH_PREV_SESSION, multi.onUp(0, 110f, 20f, 600f, TOOLBAR_WIDTH));
 
         // Starting from Page 1 -> never switches sessions
         PageZeroSwipeController page1 = controller();

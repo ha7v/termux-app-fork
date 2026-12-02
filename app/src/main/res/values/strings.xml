@@ -219,10 +219,10 @@
                 <!-- Edge Gesture Exclusion Width -->
                 <string name="termux_terminal_view_drawer_gesture_exclusion_width_title">Edge Gesture Exclusion Width</string>
 
-                <!-- Reverse Two-Finger Session Swipe -->
+                <!-- Reverse Session Swipe -->
                 <string name="termux_terminal_view_reverse_session_swipe_title">Reverse Session Swipe</string>
-                <string name="termux_terminal_view_reverse_session_swipe_off">Two-finger swipe left for next session, right for previous. (Default)</string>
-                <string name="termux_terminal_view_reverse_session_swipe_on">Two-finger swipe right for next session, left for previous.</string>
+                <string name="termux_terminal_view_reverse_session_swipe_off">Swipe left (two-finger or toolbar) for next session, right for previous. (Default)</string>
+                <string name="termux_terminal_view_reverse_session_swipe_on">Swipe right (two-finger or toolbar) for next session, left for previous.</string>
 
 
 
