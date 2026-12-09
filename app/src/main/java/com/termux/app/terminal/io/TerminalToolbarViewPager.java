@@ -100,6 +100,8 @@ public class TerminalToolbarViewPager extends ViewPager {
 
     @Nullable
     private OnSessionSwipeListener mOnSessionSwipeListener;
+    @Nullable
+    private ExtraKeysView mExtraKeysView;
 
     public TerminalToolbarViewPager(@NonNull Context context) {
         this(context, null);
@@ -146,14 +148,22 @@ public class TerminalToolbarViewPager extends ViewPager {
     public void onViewAdded(View child) {
         super.onViewAdded(child);
         if (child instanceof ExtraKeysView) {
-            ((ExtraKeysView) child).setHorizontalSwipeCorridorRatio(HORIZONTAL_AXIS_RATIO);
+            ExtraKeysView extraKeysView = (ExtraKeysView) child;
+            mExtraKeysView = extraKeysView;
+            extraKeysView.setHorizontalSwipeBottomRowOnly(true);
+            extraKeysView.setHorizontalSwipeCorridorRatio(HORIZONTAL_AXIS_RATIO);
         }
     }
 
     @Override
     public void onViewRemoved(View child) {
         if (child instanceof ExtraKeysView) {
-            ((ExtraKeysView) child).setHorizontalSwipeCorridorRatio(0f);
+            ExtraKeysView extraKeysView = (ExtraKeysView) child;
+            extraKeysView.setHorizontalSwipeCorridorRatio(0f);
+            extraKeysView.setHorizontalSwipeBottomRowOnly(false);
+            if (mExtraKeysView == extraKeysView) {
+                mExtraKeysView = null;
+            }
         }
         super.onViewRemoved(child);
     }
@@ -184,10 +194,22 @@ public class TerminalToolbarViewPager extends ViewPager {
         return editText != null && editText.hasSelection();
     }
 
+    private boolean isHorizontalSwipeAllowedAt(float x, float y) {
+        if (mExtraKeysView == null) {
+            return true;
+        }
+        float localX = x + getScrollX() - mExtraKeysView.getLeft();
+        float localY = y + getScrollY() - mExtraKeysView.getTop();
+        return mExtraKeysView.isHorizontalSwipeEligibleAt(localX, localY);
+    }
+
     private void activatePageZeroTracking(boolean onRestingPageZero, @NonNull MotionEvent ev) {
+        float downX = ev.getX(0);
+        float downY = ev.getY(0);
+        boolean allowHorizontalSwipe = onRestingPageZero && isHorizontalSwipeAllowedAt(downX, downY);
         mPageZeroController.onDown(
-            onRestingPageZero, ev.getPointerId(0), ev.getEventTime(), ev.getX(0), ev.getY(0));
-        if (onRestingPageZero && mVelocityTracker == null) {
+            onRestingPageZero, allowHorizontalSwipe, ev.getPointerId(0), ev.getEventTime(), downX, downY);
+        if (allowHorizontalSwipe && mVelocityTracker == null) {
             mVelocityTracker = VelocityTracker.obtain();
             mVelocityTracker.addMovement(ev);
         }
@@ -791,8 +813,17 @@ public class TerminalToolbarViewPager extends ViewPager {
         }
 
         void onDown(boolean onRestingPageZero, int pointerId, long eventTimeMs, float x, float y) {
-            mState = onRestingPageZero ? State.PENDING : State.IDLE;
-            mActivePointerId = onRestingPageZero ? pointerId : INVALID_POINTER;
+            onDown(onRestingPageZero, true, pointerId, eventTimeMs, x, y);
+        }
+
+        void onDown(boolean onRestingPageZero, boolean allowHorizontalSwipe,
+                    int pointerId, long eventTimeMs, float x, float y) {
+            if (!onRestingPageZero) {
+                mState = State.IDLE;
+            } else {
+                mState = allowHorizontalSwipe ? State.PENDING : State.BLOCKED;
+            }
+            mActivePointerId = (mState == State.PENDING) ? pointerId : INVALID_POINTER;
             mDownTimeMs = eventTimeMs;
             mDownX = x;
             mDownY = y;
