@@ -68,6 +68,25 @@ public class SemanticOscTest extends TerminalTestCase {
         assertNull(screen.getHyperlinkAt(3, 1));
     }
 
+    public void testInsertDeleteSingleWidthCellsPreserveLinksStylesAndShellMarkers() {
+        withTerminalSized(8, 3).enterString("\033]133;C\007a\033[31m\033]8;;https://example.org/copy\007bc\033]8;;\007\033[0mdef");
+        TerminalBuffer screen = mTerminal.getScreen();
+        long linkedStyle = screen.getStyleAt(0, 1);
+        enterString("\033[1;2H\033[@").assertLinesAre("a bcdef ", "        ", "        ");
+        assertNull(screen.getHyperlinkAt(1, 0));
+        assertEquals("https://example.org/copy", screen.getHyperlinkAt(2, 0));
+        assertEquals("https://example.org/copy", screen.getHyperlinkAt(3, 0));
+        assertEquals(linkedStyle, screen.getStyleAt(0, 2));
+        assertEquals(linkedStyle, screen.getStyleAt(0, 3));
+        assertEquals(0, screen.getRow(0).mSemanticMarkers.outputStartCol);
+        enterString("\033[P").assertLinesAre("abcdef  ", "        ", "        ");
+        assertEquals("https://example.org/copy", screen.getHyperlinkAt(1, 0));
+        assertEquals("https://example.org/copy", screen.getHyperlinkAt(2, 0));
+        assertNull(screen.getHyperlinkAt(3, 0));
+        assertEquals(linkedStyle, screen.getStyleAt(0, 1));
+        assertEquals(0, screen.getRow(0).mSemanticMarkers.outputStartCol);
+    }
+
     public void testOsc8SchemeSecurityAndGarbageCollection() {
         withTerminalSized(20, 4);
         // Reject dangerous and malformed schemes

@@ -164,6 +164,19 @@ public final class TerminalRow {
 
     /** NOTE: The sourceX2 is exclusive. */
     public void copyInterval(TerminalRow line, int sourceX1, int sourceX2, int destinationX) {
+        final int length = sourceX2 - sourceX1;
+        if (length == 0) return;
+        if (this == line && !mHasNonOneWidthOrSurrogateChars && !mHasTerminalBitmap) {
+            // Each cell is exactly one UTF-16 unit. arraycopy preserves overlapping source cells.
+            System.arraycopy(mText, sourceX1, mText, destinationX, length);
+            System.arraycopy(mStyle, sourceX1, mStyle, destinationX, length);
+            if (mHyperlinkIds != null) {
+                System.arraycopy(mHyperlinkIds, sourceX1, mHyperlinkIds, destinationX, length);
+            }
+            // As with setChar(), writing even a space makes the wrap padding part of the text.
+            if (mWrap == Wrap.WIDE_PADDING && destinationX + length == mColumns) mWrap = Wrap.SOFT;
+            return;
+        }
         mHasNonOneWidthOrSurrogateChars |= line.mHasNonOneWidthOrSurrogateChars;
         final int x1 = line.findStartOfColumn(sourceX1);
         final int x2 = line.findStartOfColumn(sourceX2);
