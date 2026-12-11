@@ -18,6 +18,12 @@ public class HistoryTest extends TerminalTestCase {
 		assertHistoryStartsWith("666", "555");
 	}
 
+	public void testRecycledWrappedRowDoesNotJoinUnrelatedLines() {
+		withTerminalSized(4, 2).enterString("\033[?1049habcde\r\nx\r\ny");
+		assertLineWraps(false, false);
+		assertEquals("x\ny", mTerminal.getSelectedText(0, 0, 3, 1));
+	}
+
 	public void testHistoryWithScrollRegion() {
 		// "CSI P_s ; P_s r" - set Scrolling Region [top;bottom] (default = full size of window) (DECSTBM).
 		withTerminalSized(3, 4).enterString("111222333444");
