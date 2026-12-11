@@ -138,6 +138,27 @@ public class SemanticOscTest extends TerminalTestCase {
         assertEquals(7, offset[0]); // 's' after "详情：http"
     }
 
+    public void testWordOffsetsRemainUtf16AcrossSurrogatesCombiningMarksAndOsc8() {
+        String target = "https://example.org/osc8";
+        String token = "a\u0308\uD834\uDD1E\uD840\uDF0Ez\uD834\uDD67";
+        withTerminalSized(4, 3).enterString("\033]8;;" + target + "\007" + token + "\033]8;;\007 ");
+        TerminalBuffer screen = mTerminal.getScreen();
+        int[] offset = new int[1];
+        for (int col : new int[]{2, 3}) {
+            assertEquals(target, screen.getHyperlinkAt(col, 0));
+            assertEquals(token, screen.getWordAtLocation(col, 0, offset));
+            assertEquals(4, offset[0]); // Both halves of the supplementary CJK glyph.
+        }
+        assertEquals(token, screen.getWordAtLocation(1, 0, offset));
+        assertEquals(2, offset[0]); // Width-one surrogate follows a base plus combining mark.
+        assertEquals(token, screen.getWordAtLocation(0, 1, offset));
+        assertEquals(6, offset[0]); // 'z' starts after both surrogate pairs.
+        assertEquals(target, screen.getHyperlinkAt(0, 1));
+        assertEquals("", screen.getWordAtLocation(1, 1, offset));
+        assertEquals(-1, offset[0]);
+        assertNull(screen.getHyperlinkAt(1, 1));
+    }
+
     public void testActiveHyperlinkSurvivesClearTranscript() {
         withTerminalSized(12, 3);
         enterString("\033]8;;https://example.org/active\007\033[3JA");
