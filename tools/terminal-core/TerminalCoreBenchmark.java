@@ -71,6 +71,21 @@ public final class TerminalCoreBenchmark {
         }
     }
 
+    private static void copy(boolean verify) {
+        for (boolean links : new boolean[]{false, true}) {
+            TerminalRow row = new TerminalRow(120, TextStyle.NORMAL);
+            for (int c = 0; c < 120; c++) row.setChar(c, 'a' + c % 26, TextStyle.NORMAL, links ? c + 1 : 0);
+            for (int i = 0; i < 3000; i++) row.copyInterval(row, 0, 119, 1);
+            long before = allocated();
+            for (int i = 0; i < 10000; i++) row.copyInterval(row, 0, 119, 1);
+            long bytes = allocated() - before;
+            if (verify) require(bytes == 0, "Single-width self-copy allocated: " + bytes);
+            sink = row;
+            System.out.printf("{\"metric\":\"copy\",\"links\":%s,\"operations\":10000,\"bytes\":%d,\"bytes_per_op\":%.1f}%n",
+                links, bytes, bytes / 10000.0);
+        }
+    }
+
     private static void countWrites(boolean verify) throws Exception {
         Field counter = TerminalRow.class.getField("benchmarkColumnScanSteps");
         for (int width : new int[]{80, 160, 320}) {
@@ -95,6 +110,7 @@ public final class TerminalCoreBenchmark {
             allocated();
             reflow();
             writes();
+            copy(verify);
         }
     }
 }
