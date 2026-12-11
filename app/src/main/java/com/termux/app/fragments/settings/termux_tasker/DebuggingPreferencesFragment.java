@@ -55,7 +55,7 @@ class DebuggingPreferencesDataStore extends PreferenceDataStore {
     private static DebuggingPreferencesDataStore mInstance;
 
     private DebuggingPreferencesDataStore(Context context) {
-        mContext = context;
+        mContext = context.getApplicationContext();
         mPreferences = TermuxTaskerAppSharedPreferences.build(context, true);
     }
 
