@@ -338,6 +338,13 @@ public final class TerminalBuffer {
      * @param cursor     An int[2] containing the (column, row) cursor location.
      */
     public void resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle, boolean altScreen) {
+        resize(newColumns, newRows, newTotalRows, cursor, currentStyle, altScreen, false);
+    }
+
+    /** Map an insertion boundary after the cursor's glyph when a margin write is pending. */
+    boolean resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle,
+                   boolean altScreen, boolean cursorAfterCell) {
+        boolean pendingWrap = cursorAfterCell;
         newTotalRows = Math.max(newTotalRows, newRows);
         if (newColumns == mColumns) {
             resizeRows(newRows, newTotalRows, cursor, currentStyle, altScreen);
@@ -376,13 +383,16 @@ public final class TerminalBuffer {
 
                 TerminalRow oldLine = oldLines[internalOldRow];
                 boolean cursorAtThisRow = externalOldRow == oldCursorRow && oldCursorColumn >= 0 && oldCursorColumn < oldColumns;
-                int textEnd = oldLine == null ? 0 : oldLine.textEndIndex(0, oldLine.getSpaceUsed());
+                int textEnd = oldLine == null ? 0 : oldLine.reflowEndIndex();
                 if (oldLine == null || (!cursorAtThisRow && textEnd == 0 && oldLine.mSemanticFlags == 0)) {
                     skippedBlankLines++;
                     continue;
                 } else if (skippedBlankLines > 0) {
                     // After skipping some blank lines we encounter a non-blank line. Insert the skipped blank lines.
                     for (int i = 0; i < skippedBlankLines; i++) {
+                        int blankSlot = (oldScreenFirstRow + externalOldRow - skippedBlankLines + i + oldTotalRows) % oldTotalRows;
+                        TerminalRow blankRow = oldLines[blankSlot];
+                        if (blankRow != null) getRow(currentOutputExternalRow).copyBlankStyleFrom(blankRow, currentOutputExternalColumn);
                         if (currentOutputExternalRow == mScreenRows - 1) {
                             if (newCursorPlaced) newCursorRow--;
                             scrollDownOneLine(0, mScreenRows, currentStyle);
@@ -448,11 +458,13 @@ public final class TerminalBuffer {
 
                     int offsetDueToCombiningChar = ((displayWidth <= 0 && currentOutputExternalColumn > 0) ? 1 : 0);
                     int outputColumn = currentOutputExternalColumn - offsetDueToCombiningChar;
-                    setChar(outputColumn, currentOutputExternalRow, codePoint, styleAtCol, hyperlinkAtCol);
+                    getRow(currentOutputExternalRow).setCharForReflow(outputColumn, codePoint, styleAtCol,
+                        hyperlinkAtCol, oldLine.isColumnWritten(currentOldCol - (displayWidth <= 0 ? 1 : 0)));
 
                     if (displayWidth > 0) {
                         if (cursorAtThisRow && oldCursorColumn >= currentOldCol && oldCursorColumn < currentOldCol + displayWidth) {
-                            newCursorColumn = currentOutputExternalColumn + (oldCursorColumn - currentOldCol);
+                            newCursorColumn = currentOutputExternalColumn
+                                + (cursorAfterCell ? displayWidth : oldCursorColumn - currentOldCol);
                             newCursorRow = currentOutputExternalRow;
                             newCursorPlaced = true;
                         }
@@ -470,6 +482,10 @@ public final class TerminalBuffer {
                     remapSemanticMarkersUpToCol(oldSemanticMarkers, semanticMapped, Integer.MAX_VALUE, true,
                         currentOutputExternalRow, currentOutputExternalColumn);
                 }
+                // The unused suffix is row background, not an extension of its logical text.
+                if (!oldLine.isLineWrapped()) {
+                    getRow(currentOutputExternalRow).copyBlankStyleFrom(oldLine, currentOutputExternalColumn);
+                }
                 // Old row has been copied. Check if we need to insert newline if old line was not wrapping:
                 if (externalOldRow != (oldScreenRows - 1) && !oldLine.isLineWrapped()) {
                     if (currentOutputExternalRow == mScreenRows - 1) {
@@ -482,12 +498,17 @@ public final class TerminalBuffer {
                 }
             }
 
-            cursor[0] = newCursorColumn;
+            pendingWrap = cursorAfterCell && newCursorColumn == mColumns;
+            cursor[0] = Math.min(newCursorColumn, mColumns - 1);
             cursor[1] = newCursorRow;
         }
 
         // Handle cursor scrolling off screen:
-        if (cursor[0] < 0 || cursor[1] < 0) cursor[0] = cursor[1] = 0;
+        if (cursor[0] < 0 || cursor[1] < 0) {
+            cursor[0] = cursor[1] = 0;
+            pendingWrap = false;
+        }
+        return pendingWrap;
     }
 
     private void resizeRows(int newRows, int newTotalRows, int[] cursor, long style, boolean altScreen) {
@@ -495,7 +516,7 @@ public final class TerminalBuffer {
         // Only discard a blank suffix below the cursor, never a blank above a non-blank footer.
         for (int r = mScreenRows - 1; shift > 0 && r > cursor[1]; r--) {
             TerminalRow row = getRow(r);
-            if (row.isLineWrapped() || row.mSemanticFlags != 0 || !row.isBlank()) break;
+            if (row.isLineWrapped() || row.mSemanticFlags != 0 || row.reflowEndIndex() != 0) break;
             shift--;
         }
 
@@ -614,10 +635,10 @@ public final class TerminalBuffer {
                 "Illegal arguments! blockSet(" + sx + ", " + sy + ", " + w + ", " + h + ", " + val + ", " + mColumns + ", " + mScreenRows + ")");
         }
         for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++)
-                setChar(sx + x, sy + y, val, style);
-            if (sx + w == mColumns && val == ' ') {
-                clearLineWrap(sy + y);
+            if (val == ' ') {
+                getRow(sy + y).erase(sx, sx + w, style);
+            } else {
+                for (int x = 0; x < w; x++) setChar(sx + x, sy + y, val, style);
             }
         }
     }

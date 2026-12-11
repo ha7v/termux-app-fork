@@ -243,14 +243,20 @@ public class ResizeTest extends TerminalTestCase {
 		withTerminalSized(3, 3).enterString("\033[37mA\033[35mB\033[33mC\u0302\033[32mD\033[31mE\033[34mF").assertLinesAre("ABC\u0302",
 				"DEF", "   ");
 		resize(4, 3).assertLinesAre("ABC\u0302D", "EF  ", "    ");
-		assertForegroundIndices(effectLine(7, 5, 3, 2), effectLine(1, 4, 4, 4), effectLine(4, 4, 4, 4));
+		// The unwritten suffix retains its original row background/foreground, independently
+		// of the SGR active when the screen is resized. Newly exposed rows use the current SGR.
+		assertForegroundIndices(effectLine(7, 5, 3, 2), effectLine(1, 4, TextStyle.COLOR_INDEX_FOREGROUND, TextStyle.COLOR_INDEX_FOREGROUND), effectLine(4, 4, 4, 4));
 	}
 
 	public void testResizeWithLineWrappingContinuing() {
 		withTerminalSized(5, 3).enterString("\r\nAB DE").assertLinesAre("     ", "AB DE", "     ");
 		resize(4, 3).assertLinesAre("AB D", "E   ", "    ");
 		resize(3, 3).assertLinesAre("AB ", "DE ", "   ");
-		resize(5, 3).assertLinesAre("     ", "AB DE", "     ");
+		// The insertion cursor now maps after E, so its blank cell wraps when widening back
+		// to exactly five columns. Scrolling that cell into view keeps the text intact.
+		resize(5, 3).assertLinesAre("AB DE", "     ", "     ").assertCursorAt(1, 0);
+		enterString("F");
+		assertEquals("AB DEF", mTerminal.getScreen().getTranscriptText());
 	}
 
 	public void testResizeWithWideChars() {
