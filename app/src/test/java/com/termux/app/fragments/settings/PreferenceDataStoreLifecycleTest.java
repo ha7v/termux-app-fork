@@ -54,6 +54,9 @@ public class PreferenceDataStoreLifecycleTest {
             info.packageName = name;
             info.applicationInfo = new ApplicationInfo();
             info.applicationInfo.packageName = name;
+            // These plugins target modern Android. A default of 0 enables the framework's
+            // pre-Honeycomb reload-on-every-open compatibility path, even for MODE_PRIVATE.
+            info.applicationInfo.targetSdkVersion = 28;
             info.applicationInfo.dataDir = RuntimeEnvironment.getApplication()
                 .getDir(name, Context.MODE_PRIVATE).getAbsolutePath();
             Shadows.shadowOf(RuntimeEnvironment.getApplication().getPackageManager()).installPackage(info);
