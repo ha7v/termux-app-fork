@@ -1,0 +1,13 @@
+// Export only the emulator unit-test runtime. The benchmark driver compiles isolated source copies.
+gradle.projectsEvaluated {
+    def emulator = gradle.rootProject.project(':terminal-emulator')
+    def tests = emulator.tasks.named('testDebugUnitTest')
+    gradle.rootProject.tasks.register('terminalCoreBenchmarkClasspath') {
+        dependsOn emulator.tasks.named('compileDebugUnitTestJavaWithJavac')
+        doLast {
+            def destination = gradle.rootProject.findProperty('terminalCoreClasspathFile')
+            if (!destination) throw new GradleException('Set -PterminalCoreClasspathFile=<path>')
+            new File(destination.toString()).text = tests.get().classpath.files.collect { it.absolutePath }.join('\n') + '\n'
+        }
+    }
+}

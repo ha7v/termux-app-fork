@@ -1,0 +1,22 @@
+# 终端核心主机对照夹具
+
+对应[开发决策第 6 节](../../docs/decisions/terminal-core-optimization.zh-CN.md)。只使用已有 JDK 17、Python 3 标准库、Android 单测 stub 和 JUnit，不需要 PTY 或网络。
+
+从仓库根目录执行，输出目录应位于持久存储：
+
+```sh
+git worktree add --detach ../termux-core-baseline-2cfeb2c5 2cfeb2c5
+python3 tools/terminal-core/benchmark.py --source ../termux-core-baseline-2cfeb2c5 --output ../terminal-core-validation/baseline
+python3 tools/terminal-core/benchmark.py --verify --output ../terminal-core-validation/candidate
+```
+
+Gradle 仅导出 `terminal-emulator` 的单测运行时类路径。驱动单独编译指定 checkout 的全部 emulator 生产源码、该版本的 `TerminalTestCase` 和本目录的 Java 夹具。指定源码和工作树不被修改；生成源码、class、Gradle 日志、JVM/提交元数据以及 `results.jsonl` 全部保留在输出目录。
+
+两次独立 JVM 固定使用 `-Xms256m -Xmx256m -XX:+UseSerialGC`。计数 JVM 在复制出的 `TerminalRow.findStartOfColumn()` 主循环注入计数，生产代码不包含计数器；吞吐和分配 JVM 使用完全无插桩的 class。`--verify` 检查扫描量不超过行宽的两倍，不对主机耗时设门槛。
+
+- 重排：80×24 空会话，容量 2,000 / 50,000，构造不计入一次 120×24 重排的线程分配；同时断言仍只有 24 个物化行且文本为空。
+- 双宽/ASCII：每批 400 行，编码后调用 `append()`；预热 5 批、测 7 批取中位数。双宽计数另在全空行每两列写一个 `界`。
+
+线程分配使用 HotSpot `ThreadMXBean`，不是 Android 堆峰值或 RSS。吞吐对照应在相同主机、JVM 设置、低负载下运行，不用于推断设备帧率或功耗。
+
+B 落地时验证：`TerminalRowTest` 与 `TerminalRowModelFuzzTest` 共 24 项通过；80 / 160 / 320 列定位扫描由 781 / 3,161 / 12,721 降至 79 / 159 / 319。160 列无插桩吞吐为 30.15 → 4.53 ms/批，ASCII 与双宽输入的稳态分配均为 0 B/批。完整交付数据以后续统一验收记录为准。
