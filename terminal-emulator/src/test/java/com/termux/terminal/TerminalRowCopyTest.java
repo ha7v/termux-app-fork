@@ -8,7 +8,7 @@ public class TerminalRowCopyTest extends TestCase {
 
     private TerminalRow fixture(int kind, boolean links, int wrap) {
         TerminalRow row = new TerminalRow(COLUMNS, TextStyle.NORMAL);
-        for (int col = 0; col < COLUMNS; col++) {
+        for (int col = 0; col < COLUMNS - (wrap == 2 ? 1 : 0); col++) {
             row.setChar(col, col == COLUMNS - 1 ? ' ' : 'a' + col,
                 TextStyle.encode(col + 1, 10 + col, col % 2 == 0 ? TextStyle.CHARACTER_ATTRIBUTE_BOLD : 0),
                 links && col % 3 != 0 ? col + 1 : 0);
@@ -51,6 +51,7 @@ public class TerminalRowCopyTest extends TestCase {
             assertEquals(context + " style col=" + col, expected.getStyle(col), actual.getStyle(col));
             assertEquals(context + " link col=" + col, expected.getHyperlinkId(col), actual.getHyperlinkId(col));
             assertEquals(context + " index col=" + col, expected.findStartOfColumn(col), actual.findStartOfColumn(col));
+            assertEquals(context + " written col=" + col, expected.isColumnWritten(col), actual.isColumnWritten(col));
         }
         assertEquals(context, expected.textEndIndex(0, expected.getSpaceUsed()),
             actual.textEndIndex(0, actual.getSpaceUsed()));

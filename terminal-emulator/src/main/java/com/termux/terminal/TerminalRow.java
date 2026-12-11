@@ -43,6 +43,10 @@ public final class TerminalRow {
     public char[] mText;
     /** The number of java chars used in {@link #mText}. */
     private int mSpaceUsed;
+    /** Exclusive end of written cells; erased/unwritten trailing blanks are outside this extent. */
+    private int mWrittenColumns;
+    /** Style of unused cells, kept separately from explicit cell attributes during reflow. */
+    private long mBlankStyle;
     private enum Wrap { NONE, SOFT, WIDE_PADDING }
     /** WIDE_PADDING ends in one unwritten space: the next wide glyph did not fit. */
     private Wrap mWrap;
@@ -173,6 +177,7 @@ public final class TerminalRow {
             if (mHyperlinkIds != null) {
                 System.arraycopy(mHyperlinkIds, sourceX1, mHyperlinkIds, destinationX, length);
             }
+            mWrittenColumns = Math.max(mWrittenColumns, destinationX + length);
             // As with setChar(), writing even a space makes the wrap padding part of the text.
             if (mWrap == Wrap.WIDE_PADDING && destinationX + length == mColumns) mWrap = Wrap.SOFT;
             return;
@@ -214,8 +219,9 @@ public final class TerminalRow {
     }
 
     void setLineWrap(boolean beforeWideChar) {
-        // Moving the cursor to the last column and then wrapping does not erase existing text there.
-        mWrap = beforeWideChar && mText[mSpaceUsed - 1] == ' ' ? Wrap.WIDE_PADDING : Wrap.SOFT;
+        // A space already written at the margin remains text after cursor motion cancels autowrap.
+        mWrap = beforeWideChar && mWrittenColumns < mColumns && mText[mSpaceUsed - 1] == ' '
+            ? Wrap.WIDE_PADDING : Wrap.SOFT;
     }
 
     void clearLineWrap() {
@@ -229,6 +235,47 @@ public final class TerminalRow {
         }
         while (end > start && mText[end - 1] == ' ') end--;
         return end;
+    }
+
+    /** Reflow retains written cells and their attributes, independently of copy-text trimming. */
+    int reflowEndIndex() {
+        int end = textEndIndex(0, mSpaceUsed);
+        if (isLineWrapped()) return end;
+        end = Math.max(end, findStartOfColumn(mWrittenColumns));
+        for (int column = mColumns - 1; column >= mWrittenColumns; column--) {
+            if (mStyle[column] != mBlankStyle || getHyperlinkId(column) != 0) {
+                end = Math.max(end, findStartOfColumn(column + 1));
+                break;
+            }
+        }
+        return end;
+    }
+
+    void copyBlankStyleFrom(TerminalRow source, int startColumn) {
+        mBlankStyle = source.mBlankStyle;
+        Arrays.fill(mStyle, startColumn, mColumns, mBlankStyle);
+    }
+
+    boolean isColumnWritten(int column) {
+        return column >= 0 && column < mWrittenColumns;
+    }
+
+    /** Erasing differs from writing spaces: a cleared suffix is available for wide-wrap padding. */
+    void erase(int startColumn, int endColumn, long style) {
+        int writtenColumns = mWrittenColumns;
+        for (int column = startColumn; column < endColumn; column++) setChar(column, ' ', style);
+        mWrittenColumns = endColumn == mColumns ? Math.min(writtenColumns, startColumn) : writtenColumns;
+        if (endColumn == mColumns && startColumn < endColumn) {
+            clearLineWrap();
+            if (startColumn == 0) mBlankStyle = style;
+        }
+    }
+
+    /** Replay a cell without turning a cursor anchor or erased background into written text. */
+    void setCharForReflow(int column, int codePoint, long style, int hyperlinkId, boolean written) {
+        int writtenColumns = mWrittenColumns;
+        setChar(column, codePoint, style, hyperlinkId);
+        if (!written) mWrittenColumns = writtenColumns;
     }
 
     /** Note that the column may end of second half of wide character. */
@@ -328,6 +375,8 @@ public final class TerminalRow {
         Arrays.fill(mText, ' ');
         Arrays.fill(mStyle, style);
         mSpaceUsed = mColumns;
+        mWrittenColumns = 0;
+        mBlankStyle = style;
         mHasNonOneWidthOrSurrogateChars = false;
         mHasTerminalBitmap = false;
         clearLineWrap();
@@ -354,6 +403,7 @@ public final class TerminalRow {
             return;
         }
 
+        mWrittenColumns = Math.max(mWrittenColumns, Math.min(mColumns, columnToSet + Math.max(1, newCodePointDisplayWidth)));
         // Even a literal space written over the wrap padding is now part of the text.
         if (mWrap == Wrap.WIDE_PADDING && (columnToSet == mColumns - 1
             || (columnToSet == mColumns - 2 && newCodePointDisplayWidth == 2))) mWrap = Wrap.SOFT;

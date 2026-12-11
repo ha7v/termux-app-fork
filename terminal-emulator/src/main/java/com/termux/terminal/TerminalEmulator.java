@@ -647,7 +647,8 @@ public final class TerminalEmulator {
     private void resizeScreen() {
         final int[] cursor = {mCursorCol, mCursorRow};
         int newTotalRows = (mScreen == mAltBuffer) ? mRows : mMainBuffer.mTotalRows;
-        mScreen.resize(mColumns, mRows, newTotalRows, cursor, getStyle(), isAlternateBufferActive());
+        mAboutToAutoWrap = mScreen.resize(mColumns, mRows, newTotalRows, cursor, getStyle(),
+            isAlternateBufferActive(), mAboutToAutoWrap);
         mCursorCol = cursor[0];
         mCursorRow = cursor[1];
     }

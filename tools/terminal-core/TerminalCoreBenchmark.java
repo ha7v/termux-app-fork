@@ -6,6 +6,7 @@ import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Locale;
 
 /** Host-only fixture; compile outside Android source sets with tools/terminal-core/benchmark.py. */
 public final class TerminalCoreBenchmark {
@@ -38,7 +39,7 @@ public final class TerminalCoreBenchmark {
             require(rows == 24, "Reflow materialized unused history: " + rows);
             require(emulator.getScreen().mLines.length == capacity, "Reflow changed capacity");
             require(emulator.getScreen().getTranscriptText().isEmpty(), "Reflow changed blank text");
-            System.out.printf("{\"metric\":\"reflow\",\"capacity\":%d,\"bytes\":%d,\"rows\":%d}%n", capacity, bytes, rows);
+            System.out.printf(Locale.ROOT, "{\"metric\":\"reflow\",\"capacity\":%d,\"bytes\":%d,\"rows\":%d}%n", capacity, bytes, rows);
         }
     }
 
@@ -65,7 +66,7 @@ public final class TerminalCoreBenchmark {
                 Arrays.sort(times);
                 Arrays.sort(bytes);
                 sink = emulator;
-                System.out.printf("{\"metric\":\"%s_write\",\"width\":%d,\"rows\":400,\"median_ns\":%d,\"median_bytes\":%d}%n",
+                System.out.printf(Locale.ROOT, "{\"metric\":\"%s_write\",\"width\":%d,\"rows\":400,\"median_ns\":%d,\"median_bytes\":%d}%n",
                     wide ? "wide" : "ascii", width, times[3], bytes[3]);
             }
         }
@@ -81,7 +82,7 @@ public final class TerminalCoreBenchmark {
             long bytes = allocated() - before;
             if (verify) require(bytes == 0, "Single-width self-copy allocated: " + bytes);
             sink = row;
-            System.out.printf("{\"metric\":\"copy\",\"links\":%s,\"operations\":10000,\"bytes\":%d,\"bytes_per_op\":%.1f}%n",
+            System.out.printf(Locale.ROOT, "{\"metric\":\"copy\",\"links\":%s,\"operations\":10000,\"bytes\":%d,\"bytes_per_op\":%.1f}%n",
                 links, bytes, bytes / 10000.0);
         }
     }
@@ -113,7 +114,7 @@ public final class TerminalCoreBenchmark {
             if (shortWordBytes < 0) shortWordBytes = bytes;
             if (verify) require(bytes == shortWordBytes && bytes <= 128, "Short word allocation grew: " + bytes);
             sink = word;
-            System.out.printf("{\"metric\":\"word\",\"rows\":%d,\"bytes\":%d,\"offset\":%d}%n", rows, bytes, offset[0]);
+            System.out.printf(Locale.ROOT, "{\"metric\":\"word\",\"rows\":%d,\"bytes\":%d,\"offset\":%d}%n", rows, bytes, offset[0]);
         }
         TerminalBuffer buffer = wordFixture(2000, true);
         int[] offset = new int[1];
@@ -121,7 +122,7 @@ public final class TerminalCoreBenchmark {
         require(word.startsWith("https://example.org/") && word.length() == 160000, "Long URL truncated");
         require(offset[0] == 1976 * 80 + 1, "Wrong long URL offset: " + offset[0]);
         sink = word;
-        System.out.printf("{\"metric\":\"long_word\",\"rows\":2000,\"utf16_length\":%d,\"offset\":%d}%n", word.length(), offset[0]);
+        System.out.printf(Locale.ROOT, "{\"metric\":\"long_word\",\"rows\":2000,\"utf16_length\":%d,\"offset\":%d}%n", word.length(), offset[0]);
     }
 
     private static void countWords(boolean verify) throws Exception {
@@ -134,7 +135,7 @@ public final class TerminalCoreBenchmark {
             long visits = counter.getLong(null);
             require(word.equals("tag") && offset[0] == 1, "Wrong counted word");
             if (verify) require(visits <= 4, "Short word visited unrelated rows: " + visits);
-            System.out.printf("{\"metric\":\"word_row_lookups\",\"rows\":%d,\"lookups\":%d}%n", rows, visits);
+            System.out.printf(Locale.ROOT, "{\"metric\":\"word_row_lookups\",\"rows\":%d,\"lookups\":%d}%n", rows, visits);
         }
     }
 
@@ -148,7 +149,7 @@ public final class TerminalCoreBenchmark {
             require(row.getSpaceUsed() == width / 2, "Wrong wide row length");
             for (int i = 0; i < row.getSpaceUsed(); i++) require(row.mText[i] == '界', "Wrong wide row text");
             if (verify) require(steps <= 2L * width, "Column location work is not linear: " + steps);
-            System.out.printf("{\"metric\":\"wide_scan\",\"width\":%d,\"steps\":%d}%n", width, steps);
+            System.out.printf(Locale.ROOT, "{\"metric\":\"wide_scan\",\"width\":%d,\"steps\":%d}%n", width, steps);
         }
     }
 
