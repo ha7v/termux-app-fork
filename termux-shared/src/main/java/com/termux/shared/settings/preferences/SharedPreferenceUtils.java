@@ -31,12 +31,19 @@ public class SharedPreferenceUtils {
      * {@link Context#MODE_PRIVATE} and {@link Context#MODE_MULTI_PROCESS}. This file will be
      * created in the app package's default shared preferences directory.
      *
+     * <p>The framework caches one object per file, regardless of mode. Wait for its initial
+     * asynchronous load before requesting a multi-process reload: overlapping loads can publish
+     * an older snapshot after an editor has committed. Serialize reload requests made here so a
+     * subsequent caller also waits for the previous load before starting another one.
+     *
      * @param context The {@link Context} to get the {@link SharedPreferences} instance.
      * @param name The preferences file basename without extension.
      * @return The single {@link SharedPreferences} instance that can be used to retrieve and
      * modify the preference values.
      */
-    public static SharedPreferences getPrivateAndMultiProcessSharedPreferences(Context context, String name) {
+    public static synchronized SharedPreferences getPrivateAndMultiProcessSharedPreferences(Context context, String name) {
+        SharedPreferences preferences = getPrivateSharedPreferences(context, name);
+        preferences.getAll(); // A public read waits for the current load to finish.
         return context.getSharedPreferences(name, Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
     }
 
