@@ -82,14 +82,14 @@ public class TermuxSessionsListViewController extends ArrayAdapter<TermuxSession
 
         sessionTitleView.setText(fullSessionTitleStyled);
 
-        boolean sessionRunning = sessionAtRow.isRunning();
+        boolean exited = sessionAtRow.hasExited();
 
-        if (sessionRunning) {
+        if (!exited) {
             sessionTitleView.setPaintFlags(sessionTitleView.getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG);
         } else {
             sessionTitleView.setPaintFlags(sessionTitleView.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
         }
-        int color = sessionRunning || sessionAtRow.getExitStatus() == 0 ? mTextColor : Color.RED;
+        int color = !exited || sessionAtRow.getExitStatus() == 0 ? mTextColor : Color.RED;
         sessionTitleView.setTextColor(color);
         return sessionRowView;
     }

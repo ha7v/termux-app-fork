@@ -202,7 +202,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     public void onPasteTextFromClipboard(@Nullable TerminalSession session) {
         if (!mActivity.isVisible()) return;
         TerminalSession targetSession = session != null ? session : mActivity.getCurrentSession();
-        if (targetSession == null || !targetSession.isRunning()) return;
+        if (targetSession == null || !targetSession.hasChildProcess()) return;
         TerminalView terminalView = mActivity.getTerminalView();
         if (terminalView == null || terminalView.mEmulator == null) return;
 

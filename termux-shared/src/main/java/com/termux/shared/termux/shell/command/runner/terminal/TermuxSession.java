@@ -174,8 +174,7 @@ public class TermuxSession {
      *
      */
     public void finish() {
-        // If process is still running, then ignore the call
-        if (mTerminalSession.isRunning()) return;
+        if (!mTerminalSession.hasExited()) return;
 
         int exitCode = mTerminalSession.getExitStatus();
 

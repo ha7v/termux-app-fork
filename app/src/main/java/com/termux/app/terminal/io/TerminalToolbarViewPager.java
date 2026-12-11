@@ -1163,7 +1163,7 @@ public class TerminalToolbarViewPager extends ViewPager {
                 editText.setOnEditorActionListener((v, actionId, event) -> {
                     TerminalSession session = mActivity.getCurrentSession();
                     if (session != null) {
-                        if (session.isRunning()) {
+                        if (session.hasChildProcess()) {
                             String textToSend = editText.getText().toString();
                             if (textToSend.length() == 0) {
                                 // The empty input is the enter key.
@@ -1178,8 +1178,10 @@ public class TerminalToolbarViewPager extends ViewPager {
                                     session.write(textToSend);
                                 }
                             }
-                        } else {
+                        } else if (session.hasExited()) {
                             mActivity.getTermuxTerminalSessionClient().removeFinishedSession(session);
+                        } else {
+                            return true; // Keep the draft while the session waits for its first layout.
                         }
                         editText.setText("");
                     }

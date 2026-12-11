@@ -57,9 +57,9 @@ public final class TerminalSession extends TerminalOutput {
     TerminalSessionClient mClient;
 
     /** The pid of the shell process. 0 if not started and -1 if finished running. */
-    int mShellPid;
+    volatile int mShellPid;
 
-    /** The exit status of the shell process. Only valid if ${@link #mShellPid} is -1. */
+    /** The exit status of the shell process. Only valid after {@link #hasExited()}. */
     int mShellExitStatus;
 
     /**
@@ -181,7 +181,7 @@ public final class TerminalSession extends TerminalOutput {
     /** Write data to the shell process. */
     @Override
     public void write(byte[] data, int offset, int count) {
-        if (mShellPid > 0 && !mTerminalToProcessIOQueue.write(data, offset, count)) {
+        if (hasChildProcess() && !mTerminalToProcessIOQueue.write(data, offset, count)) {
             Logger.logWarn(mClient, LOG_TAG, "Dropped " + count + " bytes of input: the process is not reading its input fast enough");
         }
     }
@@ -247,12 +247,12 @@ public final class TerminalSession extends TerminalOutput {
 
     /** Finish this terminal session by sending SIGKILL to the shell. */
     public void finishIfRunning() {
-        if (isRunning()) {
-            try {
-                Os.kill(mShellPid, OsConstants.SIGKILL);
-            } catch (ErrnoException e) {
-                Logger.logWarn(mClient, LOG_TAG, "Failed sending SIGKILL: " + e.getMessage());
-            }
+        final int pid = mShellPid;
+        if (pid <= 0) return;
+        try {
+            Os.kill(pid, OsConstants.SIGKILL);
+        } catch (ErrnoException e) {
+            Logger.logWarn(mClient, LOG_TAG, "Failed sending SIGKILL: " + e.getMessage());
         }
     }
 
@@ -262,12 +262,9 @@ public final class TerminalSession extends TerminalOutput {
      * fallback only if the shell refuses to exit. Marks the session to auto-close once exited.
      */
     public void requestGracefulExit() {
-        mAutoCloseOnExit = true;
-        final int pid;
-        synchronized (this) {
-            pid = mShellPid;
-        }
+        final int pid = mShellPid;
         if (pid <= 0) return;
+        mAutoCloseOnExit = true;
 
         cancelGracefulExitTimers();
         sendSignalToProcessGroup(pid, OsConstants.SIGHUP);
@@ -330,8 +327,8 @@ public final class TerminalSession extends TerminalOutput {
     /** Cleanup resources when the process exits. */
     void cleanupResources(int exitStatus) {
         synchronized (this) {
-            mShellPid = -1;
             mShellExitStatus = exitStatus;
+            mShellPid = -1;
         }
         cancelGracefulExitTimers();
 
@@ -346,11 +343,22 @@ public final class TerminalSession extends TerminalOutput {
         mClient.onTitleChanged(this);
     }
 
-    public synchronized boolean isRunning() {
-        return mShellPid != -1;
+    /** True only between process creation and exit; a session waiting for its initial size has no child. */
+    public boolean hasChildProcess() {
+        return mShellPid > 0;
     }
 
-    /** Only valid if not {@link #isRunning()}. */
+    public boolean hasExited() {
+        return mShellPid == -1;
+    }
+
+    /** @deprecated Historically also true before startup. Use {@link #hasChildProcess()} or {@link #hasExited()}. */
+    @Deprecated
+    public boolean isRunning() {
+        return !hasExited();
+    }
+
+    /** Only valid after {@link #hasExited()}. */
     public synchronized int getExitStatus() {
         return mShellExitStatus;
     }
