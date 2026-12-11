@@ -1,0 +1,384 @@
+{
+  "baseline": {
+    "metadata": {
+      "source": "/home/lyra/src/terminal/termux-core-baseline-2cfeb2c5",
+      "revision": "2cfeb2c5a62fbb0781fbd035ff672c61ca7d5c61",
+      "source_diff": "",
+      "java": "openjdk version \"17.0.21.1\" 2026-11-17\nOpenJDK Runtime Environment Temurin-17.0.21.1+2 (build 17.0.21.1+2)\nOpenJDK 64-Bit Server VM Temurin-17.0.21.1+2 (build 17.0.21.1+2, mixed mode, sharing)",
+      "platform": "Linux-6.6.118-android15-8-gb1422e39c313-abogki552867473-4k-aarch64-with-glibc2.43",
+      "jvm": [
+        "-Xms256m",
+        "-Xmx256m",
+        "-XX:+UseSerialGC"
+      ],
+      "verify": false
+    },
+    "measurements": [
+      {
+        "metric": "wide_scan",
+        "width": 80,
+        "steps": 781
+      },
+      {
+        "metric": "wide_scan",
+        "width": 160,
+        "steps": 3161
+      },
+      {
+        "metric": "wide_scan",
+        "width": 320,
+        "steps": 12721
+      },
+      {
+        "metric": "word_row_lookups",
+        "rows": 1,
+        "lookups": 2
+      },
+      {
+        "metric": "word_row_lookups",
+        "rows": 100,
+        "lookups": 199
+      },
+      {
+        "metric": "word_row_lookups",
+        "rows": 2000,
+        "lookups": 3999
+      },
+      {
+        "metric": "reflow",
+        "capacity": 2000,
+        "bytes": 41968,
+        "rows": 24
+      },
+      {
+        "metric": "reflow",
+        "capacity": 50000,
+        "bytes": 233968,
+        "rows": 24
+      },
+      {
+        "metric": "ascii_write",
+        "width": 80,
+        "rows": 400,
+        "median_ns": 785729,
+        "median_bytes": 0
+      },
+      {
+        "metric": "ascii_write",
+        "width": 160,
+        "rows": 400,
+        "median_ns": 1094687,
+        "median_bytes": 0
+      },
+      {
+        "metric": "ascii_write",
+        "width": 320,
+        "rows": 400,
+        "median_ns": 2172604,
+        "median_bytes": 0
+      },
+      {
+        "metric": "wide_write",
+        "width": 80,
+        "rows": 400,
+        "median_ns": 9462031,
+        "median_bytes": 0
+      },
+      {
+        "metric": "wide_write",
+        "width": 160,
+        "rows": 400,
+        "median_ns": 32925781,
+        "median_bytes": 0
+      },
+      {
+        "metric": "wide_write",
+        "width": 320,
+        "rows": 400,
+        "median_ns": 120852240,
+        "median_bytes": 0
+      },
+      {
+        "metric": "copy",
+        "links": false,
+        "operations": 10000,
+        "bytes": 13520000,
+        "bytes_per_op": 1352.0
+      },
+      {
+        "metric": "copy",
+        "links": true,
+        "operations": 10000,
+        "bytes": 18480000,
+        "bytes_per_op": 1848.0
+      },
+      {
+        "metric": "word",
+        "rows": 1,
+        "bytes": 320,
+        "offset": 1
+      },
+      {
+        "metric": "word",
+        "rows": 100,
+        "bytes": 29160,
+        "offset": 1
+      },
+      {
+        "metric": "word",
+        "rows": 2000,
+        "bytes": 496104,
+        "offset": 1
+      },
+      {
+        "metric": "long_word",
+        "rows": 2000,
+        "utf16_length": 160000,
+        "offset": 158081
+      }
+    ]
+  },
+  "candidate": {
+    "metadata": {
+      "source": "/home/lyra/src/terminal/termux-app-fork",
+      "revision": "16f0698cbbe8489326e7c2e179676b3beb14785c",
+      "source_diff": "",
+      "java": "openjdk version \"17.0.21.1\" 2026-11-17\nOpenJDK Runtime Environment Temurin-17.0.21.1+2 (build 17.0.21.1+2)\nOpenJDK 64-Bit Server VM Temurin-17.0.21.1+2 (build 17.0.21.1+2, mixed mode, sharing)",
+      "platform": "Linux-6.6.118-android15-8-gb1422e39c313-abogki552867473-4k-aarch64-with-glibc2.43",
+      "jvm": [
+        "-Xms256m",
+        "-Xmx256m",
+        "-XX:+UseSerialGC"
+      ],
+      "verify": true
+    },
+    "measurements": [
+      {
+        "metric": "wide_scan",
+        "width": 80,
+        "steps": 79
+      },
+      {
+        "metric": "wide_scan",
+        "width": 160,
+        "steps": 159
+      },
+      {
+        "metric": "wide_scan",
+        "width": 320,
+        "steps": 319
+      },
+      {
+        "metric": "word_row_lookups",
+        "rows": 1,
+        "lookups": 1
+      },
+      {
+        "metric": "word_row_lookups",
+        "rows": 100,
+        "lookups": 3
+      },
+      {
+        "metric": "word_row_lookups",
+        "rows": 2000,
+        "lookups": 3
+      },
+      {
+        "metric": "reflow",
+        "capacity": 2000,
+        "bytes": 41968,
+        "rows": 24
+      },
+      {
+        "metric": "reflow",
+        "capacity": 50000,
+        "bytes": 233968,
+        "rows": 24
+      },
+      {
+        "metric": "ascii_write",
+        "width": 80,
+        "rows": 400,
+        "median_ns": 533541,
+        "median_bytes": 0
+      },
+      {
+        "metric": "ascii_write",
+        "width": 160,
+        "rows": 400,
+        "median_ns": 1051355,
+        "median_bytes": 0
+      },
+      {
+        "metric": "ascii_write",
+        "width": 320,
+        "rows": 400,
+        "median_ns": 2180989,
+        "median_bytes": 0
+      },
+      {
+        "metric": "wide_write",
+        "width": 80,
+        "rows": 400,
+        "median_ns": 3735781,
+        "median_bytes": 0
+      },
+      {
+        "metric": "wide_write",
+        "width": 160,
+        "rows": 400,
+        "median_ns": 7365833,
+        "median_bytes": 0
+      },
+      {
+        "metric": "wide_write",
+        "width": 320,
+        "rows": 400,
+        "median_ns": 15268906,
+        "median_bytes": 0
+      },
+      {
+        "metric": "copy",
+        "links": false,
+        "operations": 10000,
+        "bytes": 0,
+        "bytes_per_op": 0.0
+      },
+      {
+        "metric": "copy",
+        "links": true,
+        "operations": 10000,
+        "bytes": 0,
+        "bytes_per_op": 0.0
+      },
+      {
+        "metric": "word",
+        "rows": 1,
+        "bytes": 48,
+        "offset": 1
+      },
+      {
+        "metric": "word",
+        "rows": 100,
+        "bytes": 48,
+        "offset": 1
+      },
+      {
+        "metric": "word",
+        "rows": 2000,
+        "bytes": 48,
+        "offset": 1
+      },
+      {
+        "metric": "long_word",
+        "rows": 2000,
+        "utf16_length": 160000,
+        "offset": 158081
+      }
+    ]
+  },
+  "validation": {
+    "tests": {
+      "app/Debug": {
+        "tests": 56,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "app/Release": {
+        "tests": 56,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "terminal-emulator/Debug": {
+        "tests": 252,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "terminal-emulator/Release": {
+        "tests": 252,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "terminal-view/Debug": {
+        "tests": 61,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "terminal-view/Release": {
+        "tests": 61,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "termux-shared/Debug": {
+        "tests": 20,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "termux-shared/Release": {
+        "tests": 20,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    },
+    "lint": {
+      "app": {
+        "Warning": 28
+      },
+      "terminal-emulator": {
+        "Warning": 3
+      },
+      "terminal-view": {
+        "Warning": 3
+      },
+      "termux-shared": {
+        "Warning": 31
+      }
+    },
+    "command": [
+      "/home/lyra/src/terminal/termux-app-fork/gradlew",
+      "--offline",
+      "test",
+      "lintDebug",
+      "--rerun-tasks",
+      "--console=plain"
+    ],
+    "run": {
+      "returncode": 0,
+      "duration_seconds": 46.991
+    },
+    "lint_comparison": {
+      "app": {
+        "baseline_warnings": 28,
+        "candidate_warnings": 28,
+        "added": [],
+        "removed": []
+      },
+      "terminal-emulator": {
+        "baseline_warnings": 3,
+        "candidate_warnings": 3,
+        "added": [],
+        "removed": []
+      },
+      "terminal-view": {
+        "baseline_warnings": 3,
+        "candidate_warnings": 3,
+        "added": [],
+        "removed": []
+      },
+      "termux-shared": {
+        "baseline_warnings": 31,
+        "candidate_warnings": 31,
+        "added": [],
+        "removed": []
+      }
+    }
+  }
+}

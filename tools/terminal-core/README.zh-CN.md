@@ -1,6 +1,6 @@
 # 终端核心主机对照夹具
 
-对应[开发决策第 6 节](../../docs/decisions/terminal-core-optimization.zh-CN.md)。只使用已有 JDK 17、Python 3 标准库、Android 单测 stub 和 JUnit，不需要 PTY 或网络。
+对应[开发决策第 6 节](../../docs/decisions/terminal-core-optimization.zh-CN.md)。只使用已有 JDK 17、Python 3 标准库、Android 单测 stub 和 JUnit，不需要 PTY 或网络。B/C/D 的[最终验收记录](../../docs/decisions/terminal-core-bcd-validation.zh-CN.md)及[原始测量汇总](results/2cfeb2c5-vs-16f0698c.json)已随仓库保存。
 
 从仓库根目录执行，输出目录应位于持久存储：
 
