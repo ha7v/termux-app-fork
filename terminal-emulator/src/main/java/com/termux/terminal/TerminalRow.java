@@ -43,7 +43,7 @@ public final class TerminalRow {
     public char[] mText;
     /** The number of java chars used in {@link #mText}. */
     private int mSpaceUsed;
-    /** Exclusive end of written cells; erased/unwritten trailing blanks are outside this extent. */
+    /** Exclusive end of the written prefix (interior gaps are part of the prefix). */
     private int mWrittenColumns;
     /** Style of unused cells, kept separately from explicit cell attributes during reflow. */
     private long mBlankStyle;
@@ -168,8 +168,17 @@ public final class TerminalRow {
 
     /** NOTE: The sourceX2 is exclusive. */
     public void copyInterval(TerminalRow line, int sourceX1, int sourceX2, int destinationX) {
+        // As in findStartOfColumn(), a right edge inside a wide glyph excludes that glyph.
+        sourceX2 = line.glyphStartAt(sourceX2);
         final int length = sourceX2 - sourceX1;
-        if (length == 0) return;
+        if (length <= 0) return;
+        int destinationEnd = destinationX + length;
+        int written = Math.min(sourceX2, line.mWrittenColumns) - sourceX1;
+        replaceWrittenColumns(glyphStartAt(destinationX), glyphEndBefore(destinationEnd),
+            written > 0 ? destinationX + written : 0);
+        if (sourceX1 == 0 && sourceX2 == line.mColumns && destinationX == 0 && destinationEnd == mColumns) {
+            mBlankStyle = line.mBlankStyle;
+        }
         if (this == line && !mHasNonOneWidthOrSurrogateChars && !mHasTerminalBitmap) {
             // Each cell is exactly one UTF-16 unit. arraycopy preserves overlapping source cells.
             System.arraycopy(mText, sourceX1, mText, destinationX, length);
@@ -177,28 +186,25 @@ public final class TerminalRow {
             if (mHyperlinkIds != null) {
                 System.arraycopy(mHyperlinkIds, sourceX1, mHyperlinkIds, destinationX, length);
             }
-            mWrittenColumns = Math.max(mWrittenColumns, destinationX + length);
-            // As with setChar(), writing even a space makes the wrap padding part of the text.
-            if (mWrap == Wrap.WIDE_PADDING && destinationX + length == mColumns) mWrap = Wrap.SOFT;
             return;
         }
         mHasNonOneWidthOrSurrogateChars |= line.mHasNonOneWidthOrSurrogateChars;
-        final int x1 = line.findStartOfColumn(sourceX1);
+        boolean startsInsideWideGlyph = line.glyphStartAt(sourceX1) != sourceX1;
+        final int x1 = line.findStartOfColumn(sourceX1 + (startsInsideWideGlyph ? 1 : 0));
         final int x2 = line.findStartOfColumn(sourceX2);
-        boolean startingFromSecondHalfOfWideChar = (sourceX1 > 0 && line.wideDisplayCharacterStartingAt(sourceX1 - 1));
         final char[] sourceChars = (this == line) ? Arrays.copyOf(line.mText, line.mText.length) : line.mText;
         final long[] sourceStyles = (this == line) ? Arrays.copyOf(line.mStyle, line.mStyle.length) : line.mStyle;
         final int[] sourceLinks = (line.mHyperlinkIds == null) ? null :
             ((this == line) ? Arrays.copyOf(line.mHyperlinkIds, line.mHyperlinkIds.length) : line.mHyperlinkIds);
+        if (startsInsideWideGlyph) {
+            // A clipped second half is a blank, not a base for the omitted glyph's combining marks.
+            setChar(destinationX++, ' ', sourceStyles[sourceX1], sourceLinks == null ? 0 : sourceLinks[sourceX1], false);
+            sourceX1++;
+        }
         int latestNonCombiningWidth = 0;
         for (int i = x1; i < x2; i++) {
             char sourceChar = sourceChars[i];
             int codePoint = Character.isHighSurrogate(sourceChar) ? Character.toCodePoint(sourceChar, sourceChars[++i]) : sourceChar;
-            if (startingFromSecondHalfOfWideChar) {
-                // Just treat copying second half of wide char as copying whitespace.
-                codePoint = ' ';
-                startingFromSecondHalfOfWideChar = false;
-            }
             int w = WcWidth.width(codePoint);
             if (w > 0) {
                 destinationX += latestNonCombiningWidth;
@@ -206,7 +212,7 @@ public final class TerminalRow {
                 latestNonCombiningWidth = w;
             }
             int linkId = (sourceLinks != null) ? sourceLinks[sourceX1] : 0;
-            setChar(destinationX, codePoint, sourceStyles[sourceX1], linkId);
+            setChar(destinationX, codePoint, sourceStyles[sourceX1], linkId, false);
         }
     }
 
@@ -260,22 +266,56 @@ public final class TerminalRow {
         return column >= 0 && column < mWrittenColumns;
     }
 
-    /** Erasing differs from writing spaces: a cleared suffix is available for wide-wrap padding. */
-    void erase(int startColumn, int endColumn, long style) {
-        int writtenColumns = mWrittenColumns;
-        for (int column = startColumn; column < endColumn; column++) setChar(column, ' ', style);
-        mWrittenColumns = endColumn == mColumns ? Math.min(writtenColumns, startColumn) : writtenColumns;
-        if (endColumn == mColumns && startColumn < endColumn) {
-            clearLineWrap();
-            if (startColumn == 0) mBlankStyle = style;
-        }
+    boolean isAtWrittenEnd(int column) {
+        return column > 0 && column == mWrittenColumns;
     }
 
-    /** Replay a cell without turning a cursor anchor or erased background into written text. */
-    void setCharForReflow(int column, int codePoint, long style, int hyperlinkId, boolean written) {
-        int writtenColumns = mWrittenColumns;
-        setChar(column, codePoint, style, hyperlinkId);
-        if (!written) mWrittenColumns = writtenColumns;
+    /** Replace cells without making erased blanks part of the written prefix. */
+    void erase(int startColumn, int endColumn, long style, boolean selective, boolean keepCellStyle) {
+        if (startColumn >= endColumn) return;
+        int start = glyphStartAt(startColumn);
+        int end = glyphEndBefore(endColumn);
+        int keptWrittenEnd = 0;
+        boolean uniformClear = startColumn == 0 && endColumn == mColumns && !keepCellStyle;
+        for (int column = startColumn; column < endColumn; column++) {
+            long cellStyle = mStyle[column];
+            if (selective) {
+                // Erasing one half also removes the glyph, so respect protection on either half.
+                int glyphStart = glyphStartAt(column);
+                int glyphEnd = glyphEndBefore(column + 1);
+                int effects = TextStyle.decodeEffect(mStyle[glyphStart]) | TextStyle.decodeEffect(mStyle[glyphEnd - 1]);
+                if ((effects & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) != 0) {
+                    // Protection does not make a previously erased or unwritten blank part of the prefix.
+                    if (glyphStart < mWrittenColumns) keptWrittenEnd = Math.min(glyphEnd, mWrittenColumns);
+                    uniformClear = false;
+                    column = glyphEnd - 1;
+                    continue;
+                }
+            }
+            long eraseStyle = keepCellStyle && !TextStyle.isTerminalBitmap(cellStyle) ? cellStyle : style;
+            setChar(column, ' ', eraseStyle, 0, false);
+        }
+        replaceWrittenColumns(start, end, keptWrittenEnd);
+        if (uniformClear) mBlankStyle = style;
+    }
+
+    private int glyphStartAt(int column) {
+        return wideDisplayCharacterStartingAt(column - 1) ? column - 1 : column;
+    }
+
+    private int glyphEndBefore(int endColumn) {
+        return wideDisplayCharacterStartingAt(endColumn - 1) ? endColumn + 1 : endColumn;
+    }
+
+    /** Retain the untouched prefix/suffix and any written cells supplied by the replacement. */
+    private void replaceWrittenColumns(int startColumn, int endColumn, int replacementWrittenEnd) {
+        if (mWrittenColumns <= endColumn) mWrittenColumns = Math.min(mWrittenColumns, startColumn);
+        extendWrittenColumns(replacementWrittenEnd);
+    }
+
+    private void extendWrittenColumns(int endColumn) {
+        mWrittenColumns = Math.max(mWrittenColumns, endColumn);
+        if (mWrittenColumns == mColumns && mWrap == Wrap.WIDE_PADDING) mWrap = Wrap.SOFT;
     }
 
     /** Note that the column may end of second half of wide character. */
@@ -395,6 +435,11 @@ public final class TerminalRow {
     }
 
     public void setChar(int columnToSet, int codePoint, long style, int hyperlinkId) {
+        setChar(columnToSet, codePoint, style, hyperlinkId, true);
+    }
+
+    /** Change cell contents; reflow may replay unwritten cells, and bulk edits track their own extent. */
+    void setChar(int columnToSet, int codePoint, long style, int hyperlinkId, boolean written) {
         if (columnToSet  < 0 || columnToSet >= mStyle.length)
             throw new IllegalArgumentException("TerminalRow.setChar(): columnToSet=" + columnToSet + ", codePoint=" + codePoint + ", style=" + style);
 
@@ -403,10 +448,9 @@ public final class TerminalRow {
             return;
         }
 
-        mWrittenColumns = Math.max(mWrittenColumns, Math.min(mColumns, columnToSet + Math.max(1, newCodePointDisplayWidth)));
-        // Even a literal space written over the wrap padding is now part of the text.
-        if (mWrap == Wrap.WIDE_PADDING && (columnToSet == mColumns - 1
-            || (columnToSet == mColumns - 2 && newCodePointDisplayWidth == 2))) mWrap = Wrap.SOFT;
+        if (written) {
+            extendWrittenColumns(Math.min(mColumns, columnToSet + Math.max(1, newCodePointDisplayWidth)));
+        }
         mStyle[columnToSet] = style;
 
         if (!mHasTerminalBitmap && TextStyle.isTerminalBitmap(style)) {
@@ -438,12 +482,14 @@ public final class TerminalRow {
                 long leftStyle = TextStyle.isTerminalBitmap(style)
                     ? (TextStyle.isTerminalBitmap(mStyle[columnToSet - 1]) ? TextStyle.NORMAL : mStyle[columnToSet - 1])
                     : style;
-                setChar(columnToSet - 1, ' ', leftStyle, 0);
+                setChar(columnToSet - 1, ' ', leftStyle, 0, false);
             }
             // Check if we are overwriting the first half of a wide character starting at the next column:
             boolean overwritingWideCharInNextColumn = newCodePointDisplayWidth == 2 && wideDisplayCharacterStartingAt(columnToSet + 1);
             if (overwritingWideCharInNextColumn) {
-                setChar(columnToSet + 1, ' ', style, 0);
+                setChar(columnToSet + 1, ' ', style, 0, false);
+                // The overwritten glyph's second cell is now unwritten, beyond this write.
+                if (written) replaceWrittenColumns(columnToSet + 2, columnToSet + 3, 0);
             }
         }
 
@@ -510,6 +556,7 @@ public final class TerminalRow {
         Character.toChars(codePoint, text, oldStartOfColumnIndex + (newIsCombining ? oldCharactersUsedForColumn : 0));
 
         if (oldCodePointDisplayWidth == 2 && newCodePointDisplayWidth == 1) {
+            if (written) replaceWrittenColumns(columnToSet + 1, columnToSet + 2, 0);
             // Replace second half of wide char with a space. Which mean that we actually add a ' ' java character.
             if (mSpaceUsed + 1 > text.length) {
                 char[] newText = new char[text.length + mColumns];

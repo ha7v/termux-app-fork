@@ -173,8 +173,9 @@ public class ResizeTest extends TerminalTestCase {
 		assertLineWraps(false, false, false, false, false);
 		resize(cols, rows).assertLinesAre("1111 ", "2222 ", "3333 ", "4444 ", "5555 ").assertCursorAt(4, 4);
 		assertLineWraps(false, false, false, false, false);
-		resize(cols - 1, rows).assertLinesAre("2222", "3333", "4444", "5555", "    ").assertCursorAt(4, 0);
-		assertLineWraps(false, false, false, true, false);
+		// The last glyph now ends at the margin. No extra row is needed until the next write.
+		resize(cols - 1, rows).assertLinesAre("1111", "2222", "3333", "4444", "5555").assertCursorAt(4, 3);
+		assertLineWraps(false, false, false, false, false);
 		resize(cols - 2, rows).assertLinesAre("3  ", "444", "4  ", "555", "5  ").assertCursorAt(4, 1);
 		assertLineWraps(false, true, false, true, false);
 		// Back to original size:
@@ -252,11 +253,10 @@ public class ResizeTest extends TerminalTestCase {
 		withTerminalSized(5, 3).enterString("\r\nAB DE").assertLinesAre("     ", "AB DE", "     ");
 		resize(4, 3).assertLinesAre("AB D", "E   ", "    ");
 		resize(3, 3).assertLinesAre("AB ", "DE ", "   ");
-		// The insertion cursor now maps after E, so its blank cell wraps when widening back
-		// to exactly five columns. Scrolling that cell into view keeps the text intact.
-		resize(5, 3).assertLinesAre("AB DE", "     ", "     ").assertCursorAt(1, 0);
-		enterString("F");
-		assertEquals("AB DEF", mTerminal.getScreen().getTranscriptText());
+		// At exactly five columns, the insertion boundary stays after E on the same row.
+		resize(5, 3).assertLinesAre("     ", "AB DE", "     ").assertCursorAt(1, 4);
+		enterString("\u0301F");
+		assertEquals("AB DE\u0301F", mTerminal.getScreen().getTranscriptText());
 	}
 
 	public void testResizeWithWideChars() {
