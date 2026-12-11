@@ -80,6 +80,42 @@ public class ResizeTest extends TerminalTestCase {
 		assertLinesAre("998       ", "999       ", "          ");
 	}
 
+	public void testWidthChangeDoesNotMaterializeUnusedHistory() {
+		TerminalBuffer buffer = new TerminalBuffer(80, 50000, 24);
+		buffer.resize(120, 24, 50000, new int[]{0, 0}, TextStyle.NORMAL, false);
+		for (int r = 0; r < 24; r++) assertNotNull(buffer.getRow(r));
+		org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> buffer.getRow(-1));
+		org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> buffer.getRow(24));
+		int allocated = 0;
+		for (TerminalRow row : buffer.mLines) if (row != null) allocated++;
+		assertEquals(24, allocated);
+	}
+
+	public void testHeightChangePreservesRowsAcrossWrappedAltRing() {
+		withTerminalSized(5, 4).enterString("\033[?1049hA\r\nB\r\nC\r\nD\r\nE");
+		TerminalBuffer screen = mTerminal.getScreen();
+		TerminalRow footer = screen.getRow(3);
+		resize(5, 2).assertLinesAre("D    ", "E    ").assertCursorAt(1, 1);
+		assertSame(footer, screen.getRow(1));
+		resize(5, 5).assertLinesAre("D    ", "E    ", "     ", "     ", "     ");
+		assertSame(footer, screen.getRow(1));
+		assertEquals(0, screen.getActiveTranscriptRows());
+	}
+
+	public void testScreenTallerThanRequestedCapacityStillHasDistinctRows() {
+		TerminalBuffer screen = new TerminalBuffer(3, 2, 4);
+		for (int r = 0; r < 4; r++) screen.setChar(0, r, 'A' + r, TextStyle.NORMAL);
+		screen.resize(3, 6, 2, new int[]{0, 3}, TextStyle.NORMAL, false);
+		assertEquals("A\nB\nC\nD", screen.getTranscriptText());
+		assertNotSame(screen.getRow(0), screen.getRow(4));
+	}
+
+	public void testShrinkingCannotDiscardFooterBelowInteriorBlankLines() {
+		withTerminalSized(4, 4).enterString("A\033[4;1HZ\033[H");
+		resize(4, 2).assertLinesAre("    ", "Z   ");
+		assertEquals('A', mTerminal.getScreen().getRow(-2).mText[0]);
+	}
+
 	public void testVerticalResize() {
 		final int rows = 5;
 		final int cols = 3;
@@ -144,6 +180,35 @@ public class ResizeTest extends TerminalTestCase {
 		// Back to original size:
 		resize(cols, rows).assertLinesAre("1111 ", "2222 ", "3333 ", "4444 ", "5555 ").assertCursorAt(4, 4);
 		assertLineWraps(false, false, false, false, false);
+	}
+
+	public void testReflowPreservesTextAndStylesToRightOfCursor() {
+		withTerminalSized(8, 3).enterString("abc\033[31mdef\r");
+		resize(9, 3).assertCursorAt(0, 0).assertLineIs(0, "abcdef   ");
+		resize(4, 3).assertCursorAt(0, 0).assertLineWraps(true, false, false);
+		assertEquals("abcdef", mTerminal.getScreen().getTranscriptText());
+		assertEquals(1, TextStyle.decodeForeColor(getStyleAt(1, 1)));
+	}
+
+	public void testReflowDropsOnlyWideWrapPadding() {
+		withTerminalSized(5, 3).enterString("ABCD中");
+		resize(8, 3).assertCursorAt(0, 6);
+		assertEquals("ABCD中", mTerminal.getScreen().getTranscriptText());
+		resize(5, 3).assertLineWraps(true, false, false);
+		assertEquals("ABCD中", mTerminal.getScreen().getTranscriptText());
+
+		withTerminalSized(5, 3).enterString("ABCD 中");
+		resize(8, 3);
+		assertEquals("ABCD 中", mTerminal.getScreen().getTranscriptText());
+	}
+
+	public void testReflowMapsCursorOnPaddingAndInsideWideGlyph() {
+		withTerminalSized(5, 3).enterString("ABCD中\u0301Z");
+		placeCursorAndAssert(0, 4);
+		resize(4, 3).assertCursorAt(1, 0);
+		placeCursorAndAssert(1, 1);
+		resize(9, 3).assertCursorAt(0, 5);
+		assertEquals("ABCD中\u0301Z", mTerminal.getScreen().getTranscriptText());
 	}
 
 	public void testLineWrap() {

@@ -451,8 +451,7 @@ public final class TerminalBitmap {
                 }
             }
 
-            TerminalRow targetLine = terminalBuffer.allocateFullLineIfNecessary(
-                terminalBuffer.externalToInternalRow(curRow));
+            TerminalRow targetLine = terminalBuffer.getRow(curRow);
             if (targetLine.mHasTerminalBitmap) {
                 overwroteBitmap = true;
             }

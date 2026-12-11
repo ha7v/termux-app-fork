@@ -59,6 +59,15 @@ public class SemanticOscTest extends TerminalTestCase {
         assertNull(mTerminal.getScreen().getHyperlinkAt(3, 1));
     }
 
+    public void testReflowKeepsLinkAndShellMarkersToRightOfCursor() {
+        withTerminalSized(12, 4).enterString("$ \033]133;C\007\033]8;;https://example.org/output\007ABCDEF\033]8;;\007\033]133;D\007\r");
+        resize(5, 4).assertCursorAt(0, 0);
+        TerminalBuffer screen = mTerminal.getScreen();
+        assertEquals("ABCDEF", screen.getLastCommandOutput());
+        assertEquals("https://example.org/output", screen.getHyperlinkAt(2, 1));
+        assertNull(screen.getHyperlinkAt(3, 1));
+    }
+
     public void testOsc8SchemeSecurityAndGarbageCollection() {
         withTerminalSized(20, 4);
         // Reject dangerous and malformed schemes

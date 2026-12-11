@@ -86,7 +86,7 @@ public final class TerminalRenderer {
             final int selx1 = rowSelectionStartCol(row, selectionY1, selectionY2, selectionX1, selectionX2);
             final int selx2 = rowSelectionEndCol(row, columns, selectionY1, selectionY2, selectionX1, selectionX2);
 
-            TerminalRow lineObject = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(row));
+            TerminalRow lineObject = screen.getRow(row);
             final char[] line = lineObject.mText;
             final int charsUsedInLine = lineObject.getSpaceUsed();
 

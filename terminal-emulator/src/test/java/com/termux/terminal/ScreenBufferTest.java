@@ -79,6 +79,20 @@ public class ScreenBufferTest extends TerminalTestCase {
 		assertEquals("ABCDX中", mTerminal.getSelectedText(0, 0, 4, 1));
 	}
 
+	public void testWordAndSelectionDistinguishWrapPaddingFromAWrittenSpace() {
+		withTerminalSized(5, 3).enterString("ABCD中");
+		TerminalBuffer screen = mTerminal.getScreen();
+		int[] offset = new int[1];
+		assertEquals("ABCD中", screen.getWordAtLocation(1, 1, offset));
+		assertEquals(4, offset[0]);
+		assertEquals("", screen.getWordAtLocation(4, 0));
+		// Overwrite the placeholder with an actual space: same pixels, different logical text.
+		enterString("\033[1;5H ");
+		assertEquals("ABCD 中", screen.getSelectedText(0, 0, 4, 1));
+		assertEquals("中", screen.getWordAtLocation(1, 1, offset));
+		assertEquals(0, offset[0]);
+	}
+
 	public void testGetWordAtLocation() {
 		withTerminalSized(5, 3).enterString("ABCDEFGHIJ\r\nKLMNO");
 		assertEquals("ABCDEFGHIJKLMNO", mTerminal.getScreen().getWordAtLocation(0, 0));

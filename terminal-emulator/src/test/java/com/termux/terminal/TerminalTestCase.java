@@ -145,6 +145,9 @@ public abstract class TerminalTestCase extends TestCase {
 		TerminalBuffer screen = mTerminal.getScreen();
 		TerminalRow[] lines = screen.mLines;
 
+		for (int row = -screen.getActiveTranscriptRows(); row < screen.mScreenRows; row++) {
+			assertNotNull("Missing active row " + row, screen.getRow(row));
+		}
 		Set<LineWrapper> linesSet = new HashSet<>();
 		for (int i = 0; i < lines.length; i++) {
 			if (lines[i] == null) continue;
@@ -181,7 +184,7 @@ public abstract class TerminalTestCase extends TestCase {
 	}
 
 	protected void assertLineIs(int line, String expected) {
-		TerminalRow l = mTerminal.getScreen().allocateFullLineIfNecessary(mTerminal.getScreen().externalToInternalRow(line));
+		TerminalRow l = mTerminal.getScreen().getRow(line);
 		char[] chars = l.mText;
 		int textLen = l.getSpaceUsed();
 		if (textLen != expected.length()) fail("Expected '" + expected + "' (len=" + expected.length() + "), was='"
@@ -211,7 +214,7 @@ public abstract class TerminalTestCase extends TestCase {
 
 	public TerminalTestCase assertLineWraps(boolean... lines) {
 		for (int i = 0; i < lines.length; i++)
-			assertEquals("line=" + i, lines[i], mTerminal.getScreen().mLines[mTerminal.getScreen().externalToInternalRow(i)].mLineWrap);
+			assertEquals("line=" + i, lines[i], mTerminal.getScreen().getLineWrap(i));
 		return this;
 	}
 

@@ -43,14 +43,9 @@ public final class TerminalRow {
     public char[] mText;
     /** The number of java chars used in {@link #mText}. */
     private int mSpaceUsed;
-    /** If this row has been line wrapped due to text output at the end of line. */
-    boolean mLineWrap;
-    /**
-     * If this row was line wrapped because a wide character did not fit in the last column, so that
-     * the character was moved to the next row and the last column was left blank although nothing
-     * was written to it. Such a cell is not part of the text and must not be copied as a space.
-     */
-    boolean mLineWrapBeforeWideChar;
+    private enum Wrap { NONE, SOFT, WIDE_PADDING }
+    /** WIDE_PADDING ends in one unwritten space: the next wide glyph did not fit. */
+    private Wrap mWrap;
     /** The style bits of each cell in the row. See {@link TextStyle}. */
     final long[] mStyle;
     /** If this row might contain chars with width != 1, used for deactivating fast path */
@@ -201,6 +196,28 @@ public final class TerminalRow {
         return mSpaceUsed;
     }
 
+    boolean isLineWrapped() {
+        return mWrap != Wrap.NONE;
+    }
+
+    void setLineWrap(boolean beforeWideChar) {
+        // Moving the cursor to the last column and then wrapping does not erase existing text there.
+        mWrap = beforeWideChar && mText[mSpaceUsed - 1] == ' ' ? Wrap.WIDE_PADDING : Wrap.SOFT;
+    }
+
+    void clearLineWrap() {
+        mWrap = Wrap.NONE;
+    }
+
+    /** Exclusive UTF-16 end for text extraction. A soft wrap preserves even written trailing spaces. */
+    int textEndIndex(int start, int end) {
+        if (end == mSpaceUsed && isLineWrapped()) {
+            return mWrap == Wrap.WIDE_PADDING ? Math.max(start, end - 1) : end;
+        }
+        while (end > start && mText[end - 1] == ' ') end--;
+        return end;
+    }
+
     /** Note that the column may end of second half of wide character. */
     public int findStartOfColumn(int column) {
         if (column == 0) return 0;
@@ -304,7 +321,7 @@ public final class TerminalRow {
         mSpaceUsed = mColumns;
         mHasNonOneWidthOrSurrogateChars = false;
         mHasTerminalBitmap = false;
-        mLineWrapBeforeWideChar = false;
+        clearLineWrap();
         mHyperlinkIds = null;
         mSemanticFlags = 0;
         mSemanticMarkers = null;
@@ -328,6 +345,9 @@ public final class TerminalRow {
             return;
         }
 
+        // Even a literal space written over the wrap padding is now part of the text.
+        if (mWrap == Wrap.WIDE_PADDING && (columnToSet == mColumns - 1
+            || (columnToSet == mColumns - 2 && newCodePointDisplayWidth == 2))) mWrap = Wrap.SOFT;
         mStyle[columnToSet] = style;
 
         if (!mHasTerminalBitmap && TextStyle.isTerminalBitmap(style)) {
