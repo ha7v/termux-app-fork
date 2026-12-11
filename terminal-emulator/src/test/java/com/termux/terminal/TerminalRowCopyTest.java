@@ -85,6 +85,26 @@ public class TerminalRowCopyTest extends TestCase {
         }
     }
 
+    public void testOverlappingCopyCarriesWrittenSpacesButReleasesUnwrittenSuffix() {
+        TerminalRow row = new TerminalRow(COLUMNS, TextStyle.NORMAL);
+        row.setChar(0, 'a', TextStyle.NORMAL);
+        row.setChar(1, ' ', TextStyle.NORMAL);
+        row.copyInterval(row, 0, 7, 1);
+        assertEquals("aa ", new String(row.mText, 0, row.reflowEndIndex()));
+        row.copyInterval(row, 7, 8, 2);
+        assertEquals("aa", new String(row.mText, 0, row.reflowEndIndex()));
+    }
+
+    public void testClippedSecondHalfOfWideGlyphDoesNotCopyItsCombiningMark() {
+        TerminalRow source = new TerminalRow(COLUMNS, TextStyle.NORMAL);
+        source.setChar(1, '界', TextStyle.NORMAL);
+        source.setChar(1, 0x0308, TextStyle.NORMAL);
+        source.setChar(3, 'x', TextStyle.NORMAL);
+        TerminalRow destination = new TerminalRow(COLUMNS, TextStyle.NORMAL);
+        destination.copyInterval(source, 2, 4, 0);
+        assertEquals(" x", new String(destination.mText, 0, destination.reflowEndIndex()));
+    }
+
     public void testSingleWidthOverlapsMatchIsolatedSourceIncludingWrittenWrapPadding() {
         checkCopies(0);
     }

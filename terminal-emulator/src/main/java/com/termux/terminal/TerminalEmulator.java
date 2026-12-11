@@ -648,7 +648,7 @@ public final class TerminalEmulator {
         final int[] cursor = {mCursorCol, mCursorRow};
         int newTotalRows = (mScreen == mAltBuffer) ? mRows : mMainBuffer.mTotalRows;
         mAboutToAutoWrap = mScreen.resize(mColumns, mRows, newTotalRows, cursor, getStyle(),
-            isAlternateBufferActive(), mAboutToAutoWrap);
+            isAlternateBufferActive(), isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP), mAboutToAutoWrap);
         mCursorCol = cursor[0];
         mCursorRow = cursor[1];
     }
@@ -1053,8 +1053,6 @@ public final class TerminalEmulator {
                                 // Erase rectangular area (DECERA - http://www.vt100.net/docs/vt510-rm/DECERA).
                                 boolean erase = b != 'x';
                                 boolean selective = b == '{';
-                                // Only DECSERA keeps visual attributes, DECERA does not:
-                                boolean keepVisualAttributes = erase && selective;
                                 int argIndex = 0;
                                 int fillChar = erase ? ' ' : getArg(argIndex++, -1, true);
                                 // "Pch can be any value from 32 to 126 or from 160 to 255. If Pch is not in this range, then the
@@ -1068,12 +1066,11 @@ public final class TerminalEmulator {
                                     int right = Math.min(getArg(argIndex, mColumns, true) + effectiveLeftMargin, effectiveRightMargin);
                                     long style = getStyle();
                                     for (int row = top - 1; row < bottom; row++) {
-                                        for (int col = left - 1; col < right; col++) {
-                                            long cellStyle = mScreen.getStyleAt(row, col);
-                                            if (!selective || (TextStyle.decodeEffect(cellStyle) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) == 0) {
-                                                mScreen.setChar(col, row, fillChar,
-                                                    (keepVisualAttributes && !TextStyle.isTerminalBitmap(cellStyle)) ? cellStyle : style);
-                                            }
+                                        if (erase) {
+                                            // Only DECSERA keeps visual attributes (not DECERA).
+                                            mScreen.getRow(row).erase(left - 1, right, style, selective, selective);
+                                        } else {
+                                            for (int col = left - 1; col < right; col++) mScreen.setChar(col, row, fillChar, style);
                                         }
                                     }
                                 }
@@ -1853,7 +1850,6 @@ public final class TerminalEmulator {
             case 'J': // Selective erase in display (DECSED) - http://www.vt100.net/docs/vt510-rm/DECSED.
             case 'K': // Selective erase in line (DECSEL) - http://vt100.net/docs/vt510-rm/DECSEL.
                 mAboutToAutoWrap = false;
-                int fillChar = ' ';
                 int startCol = -1;
                 int startRow = -1;
                 int endCol = -1;
@@ -1884,10 +1880,7 @@ public final class TerminalEmulator {
                 }
                 long style = getStyle();
                 for (int row = startRow; row < endRow; row++) {
-                    for (int col = startCol; col < endCol; col++) {
-                        if ((TextStyle.decodeEffect(mScreen.getStyleAt(row, col)) & TextStyle.CHARACTER_ATTRIBUTE_PROTECTED) == 0)
-                            mScreen.setChar(col, row, fillChar, style);
-                    }
+                    mScreen.getRow(row).erase(startCol, endCol, style, true, false);
                 }
                 break;
             case 'h':

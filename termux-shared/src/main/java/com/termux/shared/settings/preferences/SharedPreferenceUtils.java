@@ -43,7 +43,7 @@ public class SharedPreferenceUtils {
      */
     public static synchronized SharedPreferences getPrivateAndMultiProcessSharedPreferences(Context context, String name) {
         SharedPreferences preferences = getPrivateSharedPreferences(context, name);
-        preferences.getAll(); // A public read waits for the current load to finish.
+        preferences.contains(""); // A public read waits for the current load without copying the map.
         return context.getSharedPreferences(name, Context.MODE_PRIVATE | Context.MODE_MULTI_PROCESS);
     }
 

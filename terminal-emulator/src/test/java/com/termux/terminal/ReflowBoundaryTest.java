@@ -9,6 +9,18 @@ public class ReflowBoundaryTest extends TerminalTestCase {
         assertCursorAt(0, 6);
     }
 
+    public void testPendingMarginSurvivesWideningAndReturnWithCombiningInput() {
+        withTerminalSized(5, 4).enterString("abcde");
+        resize(8, 4).resize(5, 4).assertCursorAt(0, 4).enterString("\u0301X");
+        assertEquals("abcde\u0301X", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testExplicitPositionOnWrittenCellStillOverwritesAtNewMargin() {
+        withTerminalSized(8, 4).enterString("abcde\033[1;5H");
+        resize(5, 4).assertCursorAt(0, 4).enterString("X");
+        assertEquals("abcdX", mTerminal.getScreen().getTranscriptText());
+    }
+
     public void testPendingMarginWriteContinuesAfterNarrowingAndWideningAgain() {
         withTerminalSized(8, 4).enterString("abcdefgh");
         resize(5, 4).assertCursorAt(1, 3).enterString("X");
@@ -75,9 +87,50 @@ public class ReflowBoundaryTest extends TerminalTestCase {
         assertEquals("ABCD 中", mTerminal.getScreen().getTranscriptText());
     }
 
-    public void testErasedMarginSpaceBecomesAvailableForWideWrapPadding() {
-        withTerminalSized(5, 4).enterString("ABCD \033[1;5H\033[K中");
+    public void testLineAndRectangleEraseReleaseWrittenMarginSpace() {
+        for (String erase : new String[]{"\033[K", "\033[?K", "\033[1;5;1;5$z"}) {
+            withTerminalSized(5, 4).enterString("ABCD \033[1;5H").enterString(erase).enterString("中");
+            assertEquals(erase, "ABCD中", mTerminal.getScreen().getTranscriptText());
+        }
+    }
+
+    public void testErasingLogicalSuffixBeforePhysicalMarginReleasesItForNarrowing() {
+        withTerminalSized(8, 4).enterString("ABCD \033[1;5H\033[X\r");
+        resize(5, 4).enterString("\033[1;5H中");
         assertEquals("ABCD中", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testErasingFirstHalfOfTrailingWideGlyphReleasesBothCells() {
+        withTerminalSized(5, 4).enterString("abc中\033[1;4H\033[X\r");
+        resize(4, 4).enterString("\033[1;4H中");
+        assertEquals("abc中", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testOverlappingWideWriteReleasesTheOldGlyphsTrailingCell() {
+        withTerminalSized(6, 4).enterString("abcd中\033[1;4H界\033[1;6H中");
+        assertEquals("abc界中", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testSelectiveRectangleEraseKeepsWideProtectionAndErasedCellColor() {
+        withTerminalSized(6, 4).enterString("AB\033[1\"q\033[41m中\033[0\"q\033[42m \033[0m\r");
+        enterString("\033[1;4;1;5${");
+        resize(5, 4);
+        assertEquals(1, TextStyle.decodeBackColor(getStyleAt(0, 3)));
+        assertEquals(2, TextStyle.decodeBackColor(getStyleAt(0, 4)));
+        enterString("\033[1;5H界");
+        assertEquals("AB中界", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testProtectedBlankDoesNotKeepAnErasedCellWritten() {
+        int protection = TextStyle.CHARACTER_ATTRIBUTE_PROTECTED;
+        for (String erase : new String[]{"\033[?K", "\033[1;4;1;5${"}) {
+            withTerminalSized(5, 4).enterString("ABCD \033[1;5H\033[1\"q\033[X\033[0\"q");
+            enterString("\033[1;4H").enterString(erase).enterString("\r");
+            resize(4, 4);
+            assertEquals(erase, protection, TextStyle.decodeEffect(getStyleAt(1, 0)) & protection);
+            enterString("\033[1;4H中");
+            assertEquals(erase, "ABC中", mTerminal.getScreen().getTranscriptText());
+        }
     }
 
     public void testTrailingStyledLinkedSpacesSurviveShrinkAndGrowth() {
@@ -120,6 +173,17 @@ public class ReflowBoundaryTest extends TerminalTestCase {
         resize(5, 2);
         assertEquals(1, TextStyle.decodeBackColor(getStyleAt(1, 0)));
         assertEquals('A', mTerminal.getScreen().getRow(-2).mText[0]);
+    }
+
+    public void testAlternateScreenInsertLineThenShrinkKeepsVisibleText() {
+        withTerminalSized(5, 4).enterString("\033[?1049hA\033[H\033[L");
+        resize(5, 2).assertLinesAre("     ", "A    ");
+    }
+
+    public void testInsertLinePreservesCopiedRowBackgroundWhenWidened() {
+        withTerminalSized(5, 4).enterString("\033[41m\033[2K\033[0mABCD\033[H\033[L");
+        resize(8, 4).assertLinesAre("        ", "ABCD    ", "        ", "        ");
+        for (int column = 4; column < 8; column++) assertEquals(1, TextStyle.decodeBackColor(getStyleAt(1, column)));
     }
 
     public void testAlternateScreenClearDoesNotMakeUnwrittenMarginSpaceText() {

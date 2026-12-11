@@ -338,12 +338,12 @@ public final class TerminalBuffer {
      * @param cursor     An int[2] containing the (column, row) cursor location.
      */
     public void resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle, boolean altScreen) {
-        resize(newColumns, newRows, newTotalRows, cursor, currentStyle, altScreen, false);
+        resize(newColumns, newRows, newTotalRows, cursor, currentStyle, altScreen, false, false);
     }
 
-    /** Map an insertion boundary after the cursor's glyph when a margin write is pending. */
+    /** Map the cursor, returning whether the new position is a delayed wrap at the right margin. */
     boolean resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle,
-                   boolean altScreen, boolean cursorAfterCell) {
+                   boolean altScreen, boolean autoWrap, boolean cursorAfterCell) {
         boolean pendingWrap = cursorAfterCell;
         newTotalRows = Math.max(newTotalRows, newRows);
         if (newColumns == mColumns) {
@@ -404,10 +404,18 @@ public final class TerminalBuffer {
                     skippedBlankLines = 0;
                 }
 
-                // The cursor is an anchor, not the end of the text. On an unwrapped line
-                // retain blank cells up to it, without padding the rest of the old width.
+                int cursorGlyphColumn = oldCursorColumn;
+                boolean cursorAfterGlyph = cursorAfterCell;
+                // An ordinary cursor just past written text is already an insertion boundary.
+                // Attach it to the glyph on its left, not to a blank that could wrap onto a new row.
+                if (cursorAtThisRow && !cursorAfterCell && autoWrap && !oldLine.isLineWrapped()
+                    && oldLine.isAtWrittenEnd(oldCursorColumn)) {
+                    cursorGlyphColumn--;
+                    cursorAfterGlyph = true;
+                }
+                // A cursor elsewhere may anchor some of the unwritten cells on an unwrapped row.
                 if (cursorAtThisRow && !oldLine.isLineWrapped()) {
-                    int index = oldLine.findStartOfColumn(oldCursorColumn);
+                    int index = oldLine.findStartOfColumn(cursorGlyphColumn);
                     textEnd = Math.max(textEnd, index + Character.charCount(Character.codePointAt(oldLine.mText, index)));
                 } else if (cursorAtThisRow && textEnd < oldLine.getSpaceUsed() && oldCursorColumn == oldColumns - 1
                     && externalOldRow + 1 < oldScreenRows) {
@@ -458,13 +466,13 @@ public final class TerminalBuffer {
 
                     int offsetDueToCombiningChar = ((displayWidth <= 0 && currentOutputExternalColumn > 0) ? 1 : 0);
                     int outputColumn = currentOutputExternalColumn - offsetDueToCombiningChar;
-                    getRow(currentOutputExternalRow).setCharForReflow(outputColumn, codePoint, styleAtCol,
+                    getRow(currentOutputExternalRow).setChar(outputColumn, codePoint, styleAtCol,
                         hyperlinkAtCol, oldLine.isColumnWritten(currentOldCol - (displayWidth <= 0 ? 1 : 0)));
 
                     if (displayWidth > 0) {
-                        if (cursorAtThisRow && oldCursorColumn >= currentOldCol && oldCursorColumn < currentOldCol + displayWidth) {
+                        if (cursorAtThisRow && cursorGlyphColumn >= currentOldCol && cursorGlyphColumn < currentOldCol + displayWidth) {
                             newCursorColumn = currentOutputExternalColumn
-                                + (cursorAfterCell ? displayWidth : oldCursorColumn - currentOldCol);
+                                + (cursorAfterGlyph ? displayWidth : cursorGlyphColumn - currentOldCol);
                             newCursorRow = currentOutputExternalRow;
                             newCursorPlaced = true;
                         }
@@ -498,7 +506,7 @@ public final class TerminalBuffer {
                 }
             }
 
-            pendingWrap = cursorAfterCell && newCursorColumn == mColumns;
+            pendingWrap = newCursorColumn == mColumns;
             cursor[0] = Math.min(newCursorColumn, mColumns - 1);
             cursor[1] = newCursorRow;
         }
@@ -636,7 +644,9 @@ public final class TerminalBuffer {
         }
         for (int y = 0; y < h; y++) {
             if (val == ' ') {
-                getRow(sy + y).erase(sx, sx + w, style);
+                TerminalRow row = getRow(sy + y);
+                row.erase(sx, sx + w, style, false, false);
+                if (w > 0 && sx + w == mColumns) row.clearLineWrap();
             } else {
                 for (int x = 0; x < w; x++) setChar(sx + x, sy + y, val, style);
             }
