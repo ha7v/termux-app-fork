@@ -406,7 +406,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
         final boolean hardwareShortcutsEnabled = !mActivity.getProperties().areHardwareKeyboardShortcutsDisabled();
 
-        if (keyCode == KeyEvent.KEYCODE_ENTER && !currentSession.isRunning()) {
+        if (keyCode == KeyEvent.KEYCODE_ENTER && currentSession.hasExited()) {
             mTermuxTerminalSessionActivityClient.removeFinishedSession(currentSession);
             return true;
         } else if (hardwareShortcutsEnabled &&
@@ -670,7 +670,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             }
             return true;
         } else if (ctrlDown) {
-            if (codePoint == 106 /* Ctrl+j or \n */ && !session.isRunning()) {
+            if (codePoint == 106 /* Ctrl+j or \n */ && session.hasExited()) {
                 mTermuxTerminalSessionActivityClient.removeFinishedSession(session);
                 return true;
             }
@@ -1145,7 +1145,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     public void doPaste() {
         TerminalSession session = mActivity.getCurrentSession();
-        if (session == null || !session.isRunning()) return;
+        if (session == null || !session.hasChildProcess()) return;
         TerminalEmulator emulator = session.getEmulator();
         if (emulator == null) return;
 

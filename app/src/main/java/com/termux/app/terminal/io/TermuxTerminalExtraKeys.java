@@ -138,9 +138,9 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
             disarmKillSession();
             return;
         }
-        if (!session.isRunning()) {
+        if (!session.hasChildProcess()) {
             disarmKillSession();
-            if (mTermuxTerminalSessionActivityClient != null)
+            if (session.hasExited() && mTermuxTerminalSessionActivityClient != null)
                 mTermuxTerminalSessionActivityClient.removeFinishedSession(session);
             return;
         }
