@@ -205,6 +205,38 @@ public class TerminalRowModelFuzzTest extends TestCase {
         }
     }
 
+    public void testSequentialWideRowsWithoutInterleavedLookupsMatchModel() {
+        for (int columns : new int[]{80, 160, 320}) {
+            for (int cp : new int[]{'界', 0x2070E}) {
+                TerminalRow row = new TerminalRow(columns, TextStyle.NORMAL);
+                RowModel model = new RowModel(columns);
+                for (int c = 0; c < columns; c += 2) {
+                    row.setChar(c, cp, TextStyle.NORMAL);
+                    model.setChar(c, cp);
+                }
+                String context = "columns=" + columns + " cp=" + cp;
+                assertRowMatchesModel(context, row, model);
+                assertLookupsMatchModel(context, row, model, new Random(columns), true);
+                assertLookupsMatchModel(context, row, model, new Random(cp), false);
+            }
+        }
+    }
+
+    public void testWideWriteClearsBothNeighboursBeforeReusingCursor() {
+        TerminalRow row = new TerminalRow(12, TextStyle.NORMAL);
+        RowModel model = new RowModel(12);
+        int[][] writes = {{0, 0x1D11E}, {2, 0x2070E}, {2, 0x0308},
+            {4, '界'}, {4, 0x1D167}, {8, 'Z'}, {3, '界'}, {4, 0x0303}, {2, 0x20731}};
+        for (int i = 0; i < writes.length; i++) {
+            // Leave the cache on either side of the write, including inside old wide glyphs.
+            row.findStartOfColumn(i % 2 == 0 ? 10 : 1);
+            row.setChar(writes[i][0], writes[i][1], TextStyle.NORMAL);
+            model.setChar(writes[i][0], writes[i][1]);
+            assertRowMatchesModel("neighbours step=" + i, row, model);
+            assertLookupsMatchModel("neighbours step=" + i, row, model, new Random(i), true);
+        }
+    }
+
     public void testRandomWritesMatchIndependentModel() {
         for (long seed = 1; seed <= 12; seed++) {
             runFuzz(seed, 20 + (int) (seed * 7), 4000, false);

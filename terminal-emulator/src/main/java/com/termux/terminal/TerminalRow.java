@@ -276,6 +276,7 @@ public final class TerminalRow {
         return charIndex;
     }
 
+    /** Probe using a local cursor: looking ahead must not advance the column lookup cache. */
     private boolean wideDisplayCharacterStartingAt(int column) {
         if (!mHasNonOneWidthOrSurrogateChars || column < 0 || column >= mColumns - 1) {
             return false;
@@ -294,20 +295,15 @@ public final class TerminalRow {
         final char[] text = mText;
         final int spaceUsed = mSpaceUsed;
         while (currentCharIndex < spaceUsed) {
-            int startIndex = currentCharIndex;
             char c = text[currentCharIndex++];
             int codePoint = Character.isHighSurrogate(c) ? Character.toCodePoint(c, text[currentCharIndex++]) : c;
             int wcwidth = WcWidth.width(codePoint);
             if (wcwidth > 0) {
                 if (currentColumn == column) {
-                    mCachedColumn = column;
-                    mCachedCharIndex = startIndex;
                     return wcwidth == 2;
                 }
                 currentColumn += wcwidth;
                 if (currentColumn > column) {
-                    mCachedColumn = currentColumn - wcwidth;
-                    mCachedCharIndex = startIndex;
                     return false;
                 }
             }
