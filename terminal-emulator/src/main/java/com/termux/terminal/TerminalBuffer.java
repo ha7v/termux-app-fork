@@ -204,8 +204,8 @@ public final class TerminalBuffer {
     }
 
     /**
-     * Return the non-whitespace token around {@code (x, y)} across wrapped lines and optionally
-     * write the tapped cell's 0-based char offset within that token into {@code outOffsetInWord[0]}.
+     * Return the token delimited by ASCII spaces around {@code (x, y)}, following joined rows only
+     * while the token continues. The optional offset is a UTF-16 index within the returned token.
      */
     public String getWordAtLocation(int x, int y, int[] outOffsetInWord) {
         if (outOffsetInWord != null && outOffsetInWord.length > 0) {
@@ -214,66 +214,57 @@ public final class TerminalBuffer {
         if (x < 0 || x >= mColumns || y < -mActiveTranscriptRows || y >= mScreenRows) {
             return "";
         }
-        // Set y1 and y2 to the lines where the wrapped line starts and ends.
-        // I.e. if a line that is wrapped to 3 lines starts at line 4, and this
-        // is called with y=5, then y1 would be set to 4 and y2 would be set to 6.
-        int y1 = y;
-        int y2 = y;
-        // y1 may expand into transcript rows (negative external rows) so that
-        // tapping the visible tail of a wrapped line still finds its head.
-        while (y1 > -mActiveTranscriptRows && rowJoinsNext(y1 - 1)) {
-            y1--;
-        }
-        while (y2 < mScreenRows - 1 && rowJoinsNext(y2)) {
-            y2++;
+        TerminalRow tappedRow = getRow(y);
+        int tappedIndex = tappedRow.findStartOfColumn(x);
+        int tappedEnd = tappedRow.textEndIndex(0, tappedRow.getSpaceUsed());
+        if (tappedIndex >= tappedEnd || tappedRow.mText[tappedIndex] == ' ') return "";
+
+        int startRow = y;
+        int startIndex = tappedIndex;
+        int offset = 0;
+        TerminalRow line = tappedRow;
+        while (true) {
+            int segmentEnd = startIndex;
+            while (startIndex > 0 && line.mText[startIndex - 1] != ' ') startIndex--;
+            offset += segmentEnd - startIndex;
+            if (startIndex > 0 || startRow == -mActiveTranscriptRows || !rowJoinsNext(startRow - 1)) break;
+            TerminalRow previous = getRow(startRow - 1);
+            int previousEnd = previous.textEndIndex(0, previous.getSpaceUsed());
+            if (previousEnd > 0 && previous.mText[previousEnd - 1] == ' ') break;
+            startRow--;
+            startIndex = previousEnd;
+            line = previous;
         }
 
-        // Join the wrapped rows while computing the exact char index of column x
-        // (accounting for wide/CJK characters, surrogate pairs, combining marks,
-        // and wide-char wrap blanks that make char indices differ from column indices).
-        final StringBuilder builder = new StringBuilder();
-        int textOffset = -1;
-        for (int row = y1; row <= y2; row++) {
-            TerminalRow lineObject = mLines[externalToInternalRow(row)];
-            if (lineObject == null) {
-                if (row == y) return "";
-                continue;
-            }
-            char[] line = lineObject.mText;
-            int len = lineObject.textEndIndex(0, lineObject.getSpaceUsed());
-            if (row == y) {
-                int colCharIndex = lineObject.findStartOfColumn(x);
-                if (colCharIndex >= len) {
-                    return "";
-                }
-                textOffset = builder.length() + colCharIndex;
-            }
-            if (len > 0) {
-                builder.append(line, 0, len);
-            }
+        int endRow = y;
+        int endIndex = tappedIndex;
+        int wordLength = offset;
+        int lineEnd = tappedEnd;
+        line = tappedRow;
+        while (true) {
+            int segmentStart = endIndex;
+            while (endIndex < lineEnd && line.mText[endIndex] != ' ') endIndex++;
+            wordLength += endIndex - segmentStart;
+            if (endIndex < lineEnd || endRow == mScreenRows - 1 || !rowJoinsNext(endRow)) break;
+            TerminalRow next = getRow(endRow + 1);
+            lineEnd = next.textEndIndex(0, next.getSpaceUsed());
+            if (lineEnd > 0 && next.mText[0] == ' ') break;
+            endRow++;
+            endIndex = 0;
+            line = next;
         }
 
-        if (textOffset < 0 || textOffset >= builder.length()) {
-            return "";
-        }
+        if (outOffsetInWord != null && outOffsetInWord.length > 0) outOffsetInWord[0] = offset;
+        if (startRow == endRow) return new String(tappedRow.mText, startIndex, endIndex - startIndex);
 
-        String text = builder.toString();
-        // Set x1 and x2 to the indices of the last space before x and the
-        // first space after x in text respectively
-        int x1 = text.lastIndexOf(' ', textOffset);
-        int x2 = text.indexOf(' ', textOffset);
-        if (x2 == -1) {
-            x2 = text.length();
+        StringBuilder builder = new StringBuilder(wordLength);
+        for (int row = startRow; row <= endRow; row++) {
+            line = getRow(row);
+            int start = row == startRow ? startIndex : 0;
+            int end = row == endRow ? endIndex : line.textEndIndex(0, line.getSpaceUsed());
+            builder.append(line.mText, start, end - start);
         }
-
-        if (x1 == x2) {
-            // The click was on a space, so there's no word to return
-            return "";
-        }
-        if (outOffsetInWord != null && outOffsetInWord.length > 0) {
-            outOffsetInWord[0] = textOffset - (x1 + 1);
-        }
-        return text.substring(x1 + 1, x2);
+        return builder.toString();
     }
 
     public int getActiveTranscriptRows() {

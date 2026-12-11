@@ -86,6 +86,58 @@ public final class TerminalCoreBenchmark {
         }
     }
 
+    private static TerminalBuffer wordFixture(int rows, boolean longWord) {
+        TerminalEmulator emulator = terminal(80, 2000);
+        StringBuilder input = new StringBuilder(80 * rows);
+        if (longWord) {
+            input.append("https://example.org/");
+            while (input.length() < 80 * rows) input.append('a');
+        } else {
+            for (int i = 0; i < rows * 20; i++) input.append("tag ");
+        }
+        byte[] bytes = input.toString().getBytes(StandardCharsets.UTF_8);
+        emulator.append(bytes, bytes.length);
+        return emulator.getScreen();
+    }
+
+    private static void words(boolean verify) {
+        long shortWordBytes = -1;
+        for (int rows : new int[]{1, 100, 2000}) {
+            TerminalBuffer buffer = wordFixture(rows, false);
+            int[] offset = new int[1];
+            for (int i = 0; i < 3000; i++) sink = buffer.getWordAtLocation(1, 0, offset);
+            long before = allocated();
+            String word = buffer.getWordAtLocation(1, 0, offset);
+            long bytes = allocated() - before;
+            require(word.equals("tag") && offset[0] == 1, "Wrong short word or UTF-16 offset");
+            if (shortWordBytes < 0) shortWordBytes = bytes;
+            if (verify) require(bytes == shortWordBytes && bytes <= 128, "Short word allocation grew: " + bytes);
+            sink = word;
+            System.out.printf("{\"metric\":\"word\",\"rows\":%d,\"bytes\":%d,\"offset\":%d}%n", rows, bytes, offset[0]);
+        }
+        TerminalBuffer buffer = wordFixture(2000, true);
+        int[] offset = new int[1];
+        String word = buffer.getWordAtLocation(1, 0, offset);
+        require(word.startsWith("https://example.org/") && word.length() == 160000, "Long URL truncated");
+        require(offset[0] == 1976 * 80 + 1, "Wrong long URL offset: " + offset[0]);
+        sink = word;
+        System.out.printf("{\"metric\":\"long_word\",\"rows\":2000,\"utf16_length\":%d,\"offset\":%d}%n", word.length(), offset[0]);
+    }
+
+    private static void countWords(boolean verify) throws Exception {
+        Field counter = TerminalBuffer.class.getField("benchmarkRowVisits");
+        for (int rows : new int[]{1, 100, 2000}) {
+            TerminalBuffer buffer = wordFixture(rows, false);
+            int[] offset = new int[1];
+            counter.setLong(null, 0);
+            String word = buffer.getWordAtLocation(1, 0, offset);
+            long visits = counter.getLong(null);
+            require(word.equals("tag") && offset[0] == 1, "Wrong counted word");
+            if (verify) require(visits <= 4, "Short word visited unrelated rows: " + visits);
+            System.out.printf("{\"metric\":\"word_row_lookups\",\"rows\":%d,\"lookups\":%d}%n", rows, visits);
+        }
+    }
+
     private static void countWrites(boolean verify) throws Exception {
         Field counter = TerminalRow.class.getField("benchmarkColumnScanSteps");
         for (int width : new int[]{80, 160, 320}) {
@@ -104,6 +156,7 @@ public final class TerminalCoreBenchmark {
         boolean verify = args.length > 1 && args[1].equals("verify");
         if (args[0].equals("counts")) {
             countWrites(verify);
+            countWords(verify);
         } else {
             require(ALLOC.isThreadAllocatedMemorySupported(), "Thread allocation accounting unavailable");
             ALLOC.setThreadAllocatedMemoryEnabled(true);
@@ -111,6 +164,7 @@ public final class TerminalCoreBenchmark {
             reflow();
             writes();
             copy(verify);
+            words(verify);
         }
     }
 }

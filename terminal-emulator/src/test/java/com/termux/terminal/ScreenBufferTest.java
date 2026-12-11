@@ -1,5 +1,8 @@
 package com.termux.terminal;
 
+import java.util.Arrays;
+import java.util.Random;
+
 public class ScreenBufferTest extends TerminalTestCase {
 
 	public void testBasics() {
@@ -91,6 +94,121 @@ public class ScreenBufferTest extends TerminalTestCase {
 		assertEquals("ABCD 中", screen.getSelectedText(0, 0, 4, 1));
 		assertEquals("中", screen.getWordAtLocation(1, 1, offset));
 		assertEquals(0, offset[0]);
+	}
+
+	/** The pre-D whole-logical-line algorithm, kept only as a differential oracle. */
+	private static String wholeLineWord(TerminalBuffer screen, int x, int y, int[] offset) {
+		offset[0] = -1;
+		if (x < 0 || x >= screen.mColumns || y < -screen.getActiveTranscriptRows() || y >= screen.mScreenRows) return "";
+		int first = y;
+		int last = y;
+		while (first > -screen.getActiveTranscriptRows() && screen.isRowJoinedWithNext(first - 1)) first--;
+		while (last < screen.mScreenRows - 1 && screen.isRowJoinedWithNext(last)) last++;
+		StringBuilder builder = new StringBuilder();
+		int hit = -1;
+		for (int row = first; row <= last; row++) {
+			TerminalRow line = screen.getRow(row);
+			int end = line.textEndIndex(0, line.getSpaceUsed());
+			if (row == y) {
+				int index = line.findStartOfColumn(x);
+				if (index >= end) return "";
+				hit = builder.length() + index;
+			}
+			builder.append(line.mText, 0, end);
+		}
+		if (hit < 0 || hit >= builder.length()) return "";
+		String text = builder.toString();
+		int left = text.lastIndexOf(' ', hit);
+		int right = text.indexOf(' ', hit);
+		if (right < 0) right = text.length();
+		if (left == right) return "";
+		offset[0] = hit - left - 1;
+		return text.substring(left + 1, right);
+	}
+
+	private void assertAllWordsMatchWholeLineOracle(String context) {
+		TerminalBuffer screen = mTerminal.getScreen();
+		int[] expectedOffset = new int[1];
+		int[] actualOffset = new int[1];
+		for (int y = -screen.getActiveTranscriptRows() - 1; y <= screen.mScreenRows; y++) {
+			for (int x = -1; x <= screen.mColumns; x++) {
+				String expected = wholeLineWord(screen, x, y, expectedOffset);
+				String actual = screen.getWordAtLocation(x, y, actualOffset);
+				String cell = context + " x=" + x + " y=" + y;
+				assertEquals(cell, expected, actual);
+				assertEquals(cell + " UTF-16 offset", expectedOffset[0], actualOffset[0]);
+			}
+		}
+	}
+
+	public void testDemandWordExtractionMatchesWholeLineAtEveryCell() {
+		String[] inputs = {
+			"ABCD中", "ABCD 中", "ABCD中\033[1;5H ", "ABCDE\r\nFGHIJ\r\nKLMNO",
+			"AB  CD\r\nEF  GH", "a\u0308\uD834\uDD1E\uD840\uDF0E z\uD834\uDD67界  tail",
+			"xx\r\n \r\n\r\nABCDE中  a\u0303 bcdefghijklmno\r\nlast"
+		};
+		for (String input : inputs) {
+			withTerminalSized(5, 4).enterString(input);
+			assertAllWordsMatchWholeLineOracle("fixture=" + input);
+		}
+		int[] alphabet = {'a', 'b', ' ', ' ', '界', 0x2070E, 0x1D11E, 0x0308, 0x1D167};
+		for (int seed = 0; seed < 20; seed++) {
+			Random random = new Random(0xD00D0000L + seed);
+			StringBuilder input = new StringBuilder();
+			for (int i = 0; i < 120; i++) {
+				if (random.nextInt(12) == 0) input.append("\r\n");
+				else input.appendCodePoint(alphabet[random.nextInt(alphabet.length)]);
+			}
+			withTerminalSized(5 + seed % 9, 6).enterString(input.toString());
+			assertAllWordsMatchWholeLineOracle("seed=" + seed);
+		}
+	}
+
+	public void testShortWordBetweenLargeUnrelatedJoinedText() {
+		mTerminal = new TerminalEmulator(mOutput, 80, 24, 13, 15, 2000, null);
+		char[] text = new char[80 * 2000];
+		Arrays.fill(text, 'x');
+		int hit = 1976 * 80 + 39;
+		String token = " tag ";
+		token.getChars(0, token.length(), text, hit);
+		enterString(new String(text));
+		assertEquals(1976, mTerminal.getScreen().getActiveTranscriptRows());
+		int[] offset = new int[1];
+		assertEquals("tag", mTerminal.getScreen().getWordAtLocation(41, 0, offset));
+		assertEquals(1, offset[0]);
+		assertEquals("tag", wholeLineWord(mTerminal.getScreen(), 41, 0, offset));
+		assertEquals(1, offset[0]);
+	}
+
+	public void testWordSpanningTwoThousandRowsHasNoLengthLimit() {
+		mTerminal = new TerminalEmulator(mOutput, 80, 24, 13, 15, 2000, null);
+		StringBuilder url = new StringBuilder("https://example.org/");
+		while (url.length() < 80 * 2000) url.append('a');
+		enterString(url.toString());
+		int[] offset = new int[1];
+		assertEquals(url.toString(), mTerminal.getScreen().getWordAtLocation(1, 0, offset));
+		assertEquals(1976 * 80 + 1, offset[0]);
+		assertEquals(url.toString(), mTerminal.getScreen().getWordAtLocation(0, -1976, offset));
+		assertEquals(0, offset[0]);
+		assertEquals(url.toString(), mTerminal.getScreen().getWordAtLocation(79, 23, offset));
+		assertEquals(80 * 2000 - 1, offset[0]);
+	}
+
+	public void testWordOffsetOutputsHandleSpacesPaddingAndInvalidLocations() {
+		withTerminalSized(5, 3).enterString("ABCD中");
+		TerminalBuffer screen = mTerminal.getScreen();
+		int[] offset = {123};
+		assertEquals("", screen.getWordAtLocation(4, 0, offset));
+		assertEquals(-1, offset[0]);
+		assertEquals("", screen.getWordAtLocation(-1, 0, offset));
+		assertEquals(-1, offset[0]);
+		assertEquals("", screen.getWordAtLocation(3, 1, offset));
+		assertEquals(-1, offset[0]);
+		assertEquals("ABCD中", screen.getWordAtLocation(1, 1, new int[0]));
+		assertEquals("ABCD中", screen.getWordAtLocation(1, 1, null));
+		enterString("\033[1;5H ");
+		assertEquals("", screen.getWordAtLocation(4, 0, offset));
+		assertEquals(-1, offset[0]);
 	}
 
 	public void testGetWordAtLocation() {

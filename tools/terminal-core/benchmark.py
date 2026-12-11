@@ -56,7 +56,11 @@ def main():
     row = production / "com/termux/terminal/TerminalRow.java"
     instrument(row, generated / row.name, "public int findStartOfColumn(int column)",
                "while (true) {", "benchmarkColumnScanSteps")
-    run(["javac", "-encoding", "UTF-8", "-cp", runtime, "-d", counted, generated / row.name])
+    buffer = production / "com/termux/terminal/TerminalBuffer.java"
+    mapping = "public int externalToInternalRow(int externalRow)"
+    instrument(buffer, generated / buffer.name, mapping, mapping + " {", "benchmarkRowVisits")
+    run(["javac", "-encoding", "UTF-8", "-cp", runtime, "-d", counted,
+         generated / row.name, generated / buffer.name])
     jvm = ["java", "-Xms256m", "-Xmx256m", "-XX:+UseSerialGC"]
     metadata = {
         "source": str(source),
