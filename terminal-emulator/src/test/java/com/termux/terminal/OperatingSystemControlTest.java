@@ -180,6 +180,11 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 		assertOsc52PayloadIsConsumed(20000);
 	}
 
+	public void testOsc52UpstreamLargePayloadIsNotTruncated() {
+		// Retain the upstream regression's 35000-byte payload and our clipboard-content assertion.
+		assertOsc52PayloadIsConsumed(35000);
+	}
+
 	private void assertOsc52PayloadIsConsumed(int payloadSize) {
 		byte[] payload = new byte[payloadSize];
 		Arrays.fill(payload, (byte) 'X');

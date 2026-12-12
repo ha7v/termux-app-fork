@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory;
 import android.graphics.RecordingCanvas;
 import android.os.Build;
 
+import com.termux.terminal.image.format.tiff.TiffImage;
+
 import java.util.Properties;
 
 /**
@@ -209,7 +211,8 @@ public final class TerminalBitmap {
             recycleUnpublishedBitmap(bitmap);
             if (t instanceof OutOfMemoryError) System.gc();
             Logger.logError(terminalBuffer.getClient(), LOG_TAG,
-                "Create terminal bitmap " + bitmapNum + " from terminal sixel failed: " + t.getMessage());
+                "Create terminal bitmap " + bitmapNum + " from terminal sixel failed: " +
+                    Logger.getThrowableStringForLogLevelVerbose(terminalBuffer.getClient(), t));
             return null;
         }
     }
@@ -242,12 +245,13 @@ public final class TerminalBitmap {
             BitmapFactory.Options boundsOptions = new BitmapFactory.Options();
             boundsOptions.inJustDecodeBounds = true;
             try {
-                BitmapFactory.decodeByteArray(image, 0, image.length, boundsOptions);
+                decodeByteArray(image, 0, image.length, boundsOptions);
             } catch (Throwable t) {
                 if (t instanceof OutOfMemoryError) System.gc();
                 Logger.logWarn(terminalBuffer.getClient(), LOG_TAG,
                     "Decode bitmap bounds failed while creating terminal bitmap " + bitmapNum +
-                        " from image byte array: " + t.getMessage());
+                        " from image byte array: " +
+                        Logger.getThrowableStringForLogLevelVerbose(terminalBuffer.getClient(), t));
             }
 
             int imageWidth = boundsOptions.outWidth;
@@ -301,12 +305,13 @@ public final class TerminalBitmap {
                 if (scaleFactor > 1) {
                     decodeOptions.inSampleSize = scaleFactor;
                 }
-                newBitmap = BitmapFactory.decodeByteArray(image, 0, image.length, decodeOptions);
+                newBitmap = decodeByteArray(image, 0, image.length, decodeOptions);
             } catch (Throwable t) {
                 if (t instanceof OutOfMemoryError) System.gc();
                 Logger.logError(terminalBuffer.getClient(), LOG_TAG,
                     "Create terminal bitmap " + bitmapNum + " from image byte array failed:" +
-                        " Decode scaled bitmap for scale factor " + scaleFactor + " failed: " + t.getMessage());
+                        " Decode scaled bitmap for scale factor " + scaleFactor + " failed: " +
+                        Logger.getThrowableStringForLogLevelVerbose(terminalBuffer.getClient(), t));
                 return null;
             }
             if (newBitmap == null) {
@@ -337,7 +342,8 @@ public final class TerminalBitmap {
                     if (t instanceof OutOfMemoryError) System.gc();
                     Logger.logError(terminalBuffer.getClient(), LOG_TAG,
                         "Create terminal bitmap " + bitmapNum + " from image byte array failed:" +
-                            " Crop failed: " + t.getMessage());
+                            " Crop failed: " +
+                            Logger.getThrowableStringForLogLevelVerbose(terminalBuffer.getClient(), t));
                     return null;
                 }
             }
@@ -352,7 +358,8 @@ public final class TerminalBitmap {
                     if (t instanceof OutOfMemoryError) System.gc();
                     Logger.logError(terminalBuffer.getClient(), LOG_TAG,
                         "Create terminal bitmap " + bitmapNum + " from image byte array failed:" +
-                            " Create scaled bitmap failed: " + t.getMessage());
+                            " Create scaled bitmap failed: " +
+                            Logger.getThrowableStringForLogLevelVerbose(terminalBuffer.getClient(), t));
                     return null;
                 }
             }
@@ -374,9 +381,23 @@ public final class TerminalBitmap {
             recycleUnpublishedBitmap(newBitmap);
             if (t instanceof OutOfMemoryError) System.gc();
             Logger.logError(terminalBuffer.getClient(), LOG_TAG,
-                "Create terminal bitmap " + bitmapNum + " from image byte array failed: " + t.getMessage());
+                "Create terminal bitmap " + bitmapNum + " from image byte array failed: " +
+                    Logger.getThrowableStringForLogLevelVerbose(terminalBuffer.getClient(), t));
             return null;
         }
+    }
+
+    /** Decode an image using the TIFF decoder or Android's built-in format support. */
+    public static Bitmap decodeByteArray(byte[] image, int offset, int length) throws Throwable {
+        return decodeByteArray(image, offset, length, new BitmapFactory.Options());
+    }
+
+    public static Bitmap decodeByteArray(byte[] image, int offset, int length,
+                                         BitmapFactory.Options options) throws Throwable {
+        if (TiffImage.isTiff(image, offset, length)) {
+            return TiffImage.decodeByteArray(image, offset, length, options);
+        }
+        return BitmapFactory.decodeByteArray(image, offset, length, options);
     }
 
     static void recycleUnpublishedBitmap(Bitmap bitmap) {
