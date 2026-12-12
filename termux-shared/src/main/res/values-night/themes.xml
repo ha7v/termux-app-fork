@@ -52,8 +52,8 @@
         <item name="colorOnSecondary">@color/black</item>
 
         <!-- Surface color. -->
-        <item name="colorSurface">@color/design_dark_default_color_surface</item>
-        <item name="colorOnSurface">@color/design_dark_default_color_on_surface</item>
+        <item name="colorSurface">@color/dialog_surface_dark</item>
+        <item name="colorOnSurface">@color/dialog_on_surface_dark</item>
 
         <!-- Dialog title panel style. -->
         <item name="materialAlertDialogTitlePanelStyle">@style/BaseDialog.Title.Panel</item>

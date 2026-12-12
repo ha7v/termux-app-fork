@@ -6,6 +6,12 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 
+    <!-- Keep dialog surfaces independent of Material's private default colors. -->
+    <color name="dialog_surface_light">#FFFFFFFF</color>
+    <color name="dialog_on_surface_light">#FF000000</color>
+    <color name="dialog_surface_dark">#FF121212</color>
+    <color name="dialog_on_surface_dark">#FFFFFFFF</color>
+
     <color name="red_400">#FF0000</color>
     <color name="red_800">#C4001D</color>
 
