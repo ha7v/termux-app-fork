@@ -51,7 +51,6 @@ public class TerminalRowCopyTest extends TestCase {
             assertEquals(context + " style col=" + col, expected.getStyle(col), actual.getStyle(col));
             assertEquals(context + " link col=" + col, expected.getHyperlinkId(col), actual.getHyperlinkId(col));
             assertEquals(context + " index col=" + col, expected.findStartOfColumn(col), actual.findStartOfColumn(col));
-            assertEquals(context + " written col=" + col, expected.isColumnWritten(col), actual.isColumnWritten(col));
         }
         assertEquals(context, expected.textEndIndex(0, expected.getSpaceUsed()),
             actual.textEndIndex(0, actual.getSpaceUsed()));

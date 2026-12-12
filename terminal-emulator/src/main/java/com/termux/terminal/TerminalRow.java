@@ -270,16 +270,19 @@ public final class TerminalRow {
         return column > 0 && column == mWrittenColumns;
     }
 
+    enum EraseMode { ALL, UNPROTECTED, UNPROTECTED_KEEP_STYLE }
+
     /** Replace cells without making erased blanks part of the written prefix. */
-    void erase(int startColumn, int endColumn, long style, boolean selective, boolean keepCellStyle) {
+    void erase(int startColumn, int endColumn, long style, EraseMode mode) {
         if (startColumn >= endColumn) return;
+        boolean keepCellStyle = mode == EraseMode.UNPROTECTED_KEEP_STYLE;
         int start = glyphStartAt(startColumn);
         int end = glyphEndBefore(endColumn);
         int keptWrittenEnd = 0;
         boolean uniformClear = startColumn == 0 && endColumn == mColumns && !keepCellStyle;
         for (int column = startColumn; column < endColumn; column++) {
             long cellStyle = mStyle[column];
-            if (selective) {
+            if (mode != EraseMode.ALL) {
                 // Erasing one half also removes the glyph, so respect protection on either half.
                 int glyphStart = glyphStartAt(column);
                 int glyphEnd = glyphEndBefore(column + 1);

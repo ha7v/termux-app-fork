@@ -1067,8 +1067,8 @@ public final class TerminalEmulator {
                                     long style = getStyle();
                                     for (int row = top - 1; row < bottom; row++) {
                                         if (erase) {
-                                            // Only DECSERA keeps visual attributes (not DECERA).
-                                            mScreen.getRow(row).erase(left - 1, right, style, selective, selective);
+                                            mScreen.getRow(row).erase(left - 1, right, style,
+                                                selective ? TerminalRow.EraseMode.UNPROTECTED_KEEP_STYLE : TerminalRow.EraseMode.ALL);
                                         } else {
                                             for (int col = left - 1; col < right; col++) mScreen.setChar(col, row, fillChar, style);
                                         }
@@ -1880,7 +1880,7 @@ public final class TerminalEmulator {
                 }
                 long style = getStyle();
                 for (int row = startRow; row < endRow; row++) {
-                    mScreen.getRow(row).erase(startCol, endCol, style, true, false);
+                    mScreen.getRow(row).erase(startCol, endCol, style, TerminalRow.EraseMode.UNPROTECTED);
                 }
                 break;
             case 'h':
