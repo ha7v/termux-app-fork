@@ -645,7 +645,7 @@ public final class TerminalBuffer {
         for (int y = 0; y < h; y++) {
             if (val == ' ') {
                 TerminalRow row = getRow(sy + y);
-                row.erase(sx, sx + w, style, false, false);
+                row.erase(sx, sx + w, style, TerminalRow.EraseMode.ALL);
                 if (w > 0 && sx + w == mColumns) row.clearLineWrap();
             } else {
                 for (int x = 0; x < w; x++) setChar(sx + x, sy + y, val, style);
