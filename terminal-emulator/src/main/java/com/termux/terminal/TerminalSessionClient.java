@@ -22,6 +22,11 @@ public interface TerminalSessionClient {
 
     void onBell(@NonNull TerminalSession session);
 
+    /** Optional desktop notification callbacks; existing terminal hosts remain source compatible. */
+    default void onNotification(@NonNull TerminalSession session, TerminalNotification notification) {}
+
+    default void onNotificationClosed(@NonNull TerminalSession session, String id) {}
+
     void onColorsChanged(@NonNull TerminalSession session);
 
     void onTerminalCursorStateChange(boolean state);

@@ -234,6 +234,24 @@ public class TermuxAppSharedPreferences extends AppSharedPreferences {
 
 
 
+    public boolean areTerminalNotificationsEnabled() {
+        return SharedPreferenceUtils.getBoolean(mSharedPreferences, TERMUX_APP.KEY_TERMINAL_NOTIFICATIONS_ENABLED,
+            TERMUX_APP.DEFAULT_TERMINAL_NOTIFICATIONS_ENABLED);
+    }
+
+    public void setTerminalNotificationsEnabled(boolean value) {
+        SharedPreferenceUtils.setBoolean(mSharedPreferences, TERMUX_APP.KEY_TERMINAL_NOTIFICATIONS_ENABLED, value, false);
+    }
+
+    public boolean areTerminalNotificationsSilent() {
+        return SharedPreferenceUtils.getBoolean(mSharedPreferences, TERMUX_APP.KEY_TERMINAL_NOTIFICATIONS_SILENT,
+            TERMUX_APP.DEFAULT_TERMINAL_NOTIFICATIONS_SILENT);
+    }
+
+    public void setTerminalNotificationsSilent(boolean value) {
+        SharedPreferenceUtils.setBoolean(mSharedPreferences, TERMUX_APP.KEY_TERMINAL_NOTIFICATIONS_SILENT, value, false);
+    }
+
     public boolean arePluginErrorNotificationsEnabled(boolean readFromFile) {
         if (readFromFile)
             return SharedPreferenceUtils.getBoolean(mMultiProcessSharedPreferences, TERMUX_APP.KEY_PLUGIN_ERROR_NOTIFICATIONS_ENABLED, TERMUX_APP.DEFAULT_VALUE_PLUGIN_ERROR_NOTIFICATIONS_ENABLED);

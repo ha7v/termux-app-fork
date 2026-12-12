@@ -28,6 +28,7 @@ import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.shared.termux.terminal.io.BellHandler;
 import com.termux.shared.logger.Logger;
 import com.termux.terminal.TerminalColors;
+import com.termux.terminal.TerminalNotification;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
 import com.termux.terminal.TextStyle;
@@ -212,6 +213,20 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     }
 
     @Override
+    public void onNotification(@NonNull TerminalSession session, TerminalNotification notification) {
+        TermuxService service = mActivity.getTermuxService();
+        if (service != null && service.getTerminalNotifications() != null)
+            service.getTerminalNotifications().post(session, notification);
+    }
+
+    @Override
+    public void onNotificationClosed(@NonNull TerminalSession session, String id) {
+        TermuxService service = mActivity.getTermuxService();
+        if (service != null && service.getTerminalNotifications() != null)
+            service.getTerminalNotifications().withdraw(session, id);
+    }
+
+    @Override
     public void onBell(@NonNull TerminalSession session) {
         if (!mActivity.isVisible()) return;
 
@@ -320,6 +335,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         // be stale, like current session not selected or scrolled to.
         checkAndScrollToSession(session);
         updateBackgroundColor();
+        mActivity.updateTerminalNotificationWindowState();
     }
 
     void notifyOfSessionChange() {

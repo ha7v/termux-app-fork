@@ -19,6 +19,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.termux.R;
+import com.termux.app.notification.TerminalNotificationController;
 import com.termux.app.event.SystemEventReceiver;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.app.terminal.TermuxTerminalSessionServiceClient;
@@ -98,6 +99,12 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
      */
     private TermuxShellManager mShellManager;
 
+    private TerminalNotificationController mTerminalNotifications;
+
+    public TerminalNotificationController getTerminalNotifications() {
+        return mTerminalNotifications;
+    }
+
     /** The wake lock and wifi lock are always acquired and released together. */
     private PowerManager.WakeLock mWakeLock;
     private WifiManager.WifiLock mWifiLock;
@@ -116,6 +123,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         mProperties = TermuxAppSharedProperties.getProperties();
 
         mShellManager = TermuxShellManager.getShellManager();
+        mTerminalNotifications = new TerminalNotificationController(this, this::getTerminalSessionForHandle);
 
         runStartForeground();
 
@@ -174,6 +182,8 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         actionReleaseWakeLock(false);
         if (!mWantsToStop)
             killAllTermuxExecutionCommands();
+
+        if (mTerminalNotifications != null) mTerminalNotifications.close();
 
         TermuxShellManager.onAppExit(this);
 
@@ -647,6 +657,8 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
             if (executionCommand != null && executionCommand.isPluginExecutionCommand)
                 TermuxPluginUtils.processPluginExecutionCommandResult(this, LOG_TAG, executionCommand);
 
+            if (mTerminalNotifications != null && termuxSession.getTerminalSession() != null)
+                mTerminalNotifications.forgetSession(termuxSession.getTerminalSession().mHandle);
             mShellManager.mTermuxSessions.remove(termuxSession);
 
             // Notify {@link TermuxSessionsListViewController} that sessions list has been updated if
@@ -793,6 +805,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         }
 
         mTermuxTerminalSessionActivityClient = null;
+        if (mTerminalNotifications != null) mTerminalNotifications.setWindowState(null, false, false);
     }
 
 

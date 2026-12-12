@@ -276,6 +276,7 @@ public final class TerminalEmulator {
 
     /** Kitty Keyboard Protocol and xterm modifyOtherKeys state machine. */
     private final KeyboardProtocol mKeyboardProtocol = new KeyboardProtocol();
+    private final Osc99NotificationParser mNotificationParser;
 
     /** Last local working directory reported via {@code OSC 7}, or {@code null}. */
     private String mWorkingDirectory = null;
@@ -533,6 +534,7 @@ public final class TerminalEmulator {
 
     public TerminalEmulator(TerminalOutput session, int columns, int rows, int cellWidthPixels, int cellHeightPixels, Integer transcriptRows, TerminalSessionClient client) {
         mSession = session;
+        mNotificationParser = new Osc99NotificationParser(session);
         mScreen = mMainBuffer = new TerminalBuffer(client, columns, getTerminalTranscriptRows(transcriptRows), rows);
         mAltBuffer = new TerminalBuffer(client, columns, rows, rows);
         mClient = client;
@@ -3099,6 +3101,9 @@ public final class TerminalEmulator {
             case 52: // Manipulate Selection Data. Skip the optional first selection parameter(s).
                 handleOsc52(textParameter);
                 break;
+            case 99: // kitty desktop notifications
+                mNotificationParser.handle(textParameter);
+                break;
             case 104:
                 // "104;$c" → Reset Color Number $c. It is reset to the color specified by the corresponding X
                 // resource. Any number of c parameters may be given. These parameters correspond to the ANSI colors 0-7,
@@ -3836,6 +3841,7 @@ public final class TerminalEmulator {
         clearDcsTypeVariables();
         mITermImage = null;
         mKeyboardProtocol.reset();
+        mNotificationParser.reset();
         mMainBuffer.setActiveHyperlinkId(0);
         mAltBuffer.setActiveHyperlinkId(0);
         mWorkingDirectory = null;

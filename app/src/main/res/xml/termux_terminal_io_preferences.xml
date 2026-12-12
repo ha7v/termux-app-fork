@@ -40,4 +40,28 @@
 
     </PreferenceCategory>
 
+    <PreferenceCategory
+        app:key="terminal_notifications"
+        app:title="@string/terminal_notifications_header">
+
+        <SwitchPreferenceCompat
+            app:key="terminal_notifications_enabled"
+            app:title="@string/terminal_notifications_enabled_title"
+            app:summary="@string/terminal_notifications_enabled_summary"
+            app:defaultValue="true" />
+
+        <SwitchPreferenceCompat
+            app:key="terminal_notifications_silent"
+            app:title="@string/terminal_notifications_silent_title"
+            app:summary="@string/terminal_notifications_silent_summary"
+            app:dependency="terminal_notifications_enabled"
+            app:defaultValue="false" />
+
+        <Preference
+            app:key="terminal_notifications_system_settings"
+            app:title="@string/terminal_notifications_system_settings_title"
+            app:summary="@string/terminal_notifications_system_settings_summary" />
+
+    </PreferenceCategory>
+
 </PreferenceScreen>

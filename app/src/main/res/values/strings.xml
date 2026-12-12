@@ -256,4 +256,17 @@
     <!-- Donate Preference -->
     <string name="donate_preference_title">Donate</string>
 
+    <string name="terminal_notifications_header">Terminal notifications</string>
+    <string name="terminal_notifications_enabled_title">Allow terminal notifications</string>
+    <string name="terminal_notifications_enabled_summary">Let terminal programs show task reminders, including in the background. System notification permission is required.</string>
+    <string name="terminal_notifications_silent_title">Silent terminal notifications</string>
+    <string name="terminal_notifications_silent_summary">Show reminders without sound or vibration. Programs can also request silence for individual reminders.</string>
+    <string name="terminal_notifications_system_settings_title">System notification settings</string>
+    <string name="terminal_notifications_system_settings_summary">Manage notification permission, sound and vibration in Android.</string>
+    <string name="terminal_notifications_system_settings_blocked">Notifications are blocked by Android. Tap to enable them.</string>
+    <string name="terminal_notification_channel">Terminal task reminders</string>
+    <string name="terminal_notification_silent_channel">Silent terminal task reminders</string>
+    <string name="terminal_notification_channel_description">Reminders sent by programs running in terminal sessions.</string>
+    <string name="terminal_notification_session_closed">The notification’s terminal session is no longer available.</string>
+
 </resources>

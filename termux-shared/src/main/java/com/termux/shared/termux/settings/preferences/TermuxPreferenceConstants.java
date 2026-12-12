@@ -1,9 +1,12 @@
 package com.termux.shared.termux.settings.preferences;
 
 /*
- * Version: v0.16.0
+ * Version: v0.17.0
  *
  * Changelog
+ *
+ * - 0.17.0 (2026-12-12)
+ *      - Added terminal OSC 99 notification enable and silent preferences.
  *
  * - 0.1.0 (2021-03-12)
  *      - Initial Release.
@@ -202,6 +205,14 @@ public final class TermuxPreferenceConstants {
          */
         public static final String KEY_TERMINAL_VIEW_KEY_LOGGING_ENABLED = "terminal_view_key_logging_enabled";
         public static final boolean DEFAULT_VALUE_TERMINAL_VIEW_KEY_LOGGING_ENABLED = false;
+
+        /** Whether programs may send OSC 99 system notifications. */
+        public static final String KEY_TERMINAL_NOTIFICATIONS_ENABLED = "terminal_notifications_enabled";
+        public static final boolean DEFAULT_TERMINAL_NOTIFICATIONS_ENABLED = true;
+
+        /** Silence sound and vibration for all OSC 99 notifications. */
+        public static final String KEY_TERMINAL_NOTIFICATIONS_SILENT = "terminal_notifications_silent";
+        public static final boolean DEFAULT_TERMINAL_NOTIFICATIONS_SILENT = false;
 
         /**
          * Defines the key for whether flashes and notifications for plugin errors are enabled or not.

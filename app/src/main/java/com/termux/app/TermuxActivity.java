@@ -31,6 +31,7 @@ import android.widget.RelativeLayout;
 import android.widget.Toast;
 
 import com.termux.R;
+import com.termux.app.notification.TerminalNotificationController;
 import com.termux.app.api.file.FileReceiverActivity;
 import com.termux.app.terminal.TermuxActivityRootView;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
@@ -367,6 +368,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             mPendingReloadStyleRecreate = false;
             reloadActivityStyling(recreate);
         }
+        updateTerminalNotificationWindowState();
     }
 
     @Override
@@ -402,6 +404,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mIsInvalidState) return;
 
         mIsVisible = false;
+        updateTerminalNotificationWindowState();
 
         if (mTermuxTerminalSessionActivityClient != null)
             mTermuxTerminalSessionActivityClient.onStop();
@@ -471,6 +474,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         final Intent intent = getIntent();
         setIntent(null);
 
+        if (handleTerminalNotificationIntent(intent)) {
+            mTermuxService.setTermuxTerminalSessionClient(mTermuxTerminalSessionActivityClient);
+            updateTerminalNotificationWindowState();
+            return;
+        }
+
         if (mTermuxService.isTermuxSessionsEmpty()) {
             if (mIsVisible) {
                 TermuxInstaller.setupBootstrapIfNeeded(TermuxActivity.this, () -> {
@@ -504,6 +513,49 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         // Update the {@link TerminalSession} and {@link TerminalEmulator} clients.
         mTermuxService.setTermuxTerminalSessionClient(mTermuxTerminalSessionActivityClient);
+        updateTerminalNotificationWindowState();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (mTermuxService != null && handleTerminalNotificationIntent(intent)) setIntent(null);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        updateTerminalNotificationWindowState();
+    }
+
+    /** Publish only from the Activity that currently owns the service client. */
+    public void updateTerminalNotificationWindowState() {
+        if (mTermuxService == null || mTermuxService.getTerminalNotifications() == null
+            || mTermuxService.getTermuxTerminalSessionClient() != mTermuxTerminalSessionActivityClient) return;
+        TerminalSession session = getCurrentSession();
+        mTermuxService.getTerminalNotifications().setWindowState(session == null ? null : session.mHandle,
+            mIsVisible, hasWindowFocus());
+    }
+
+    /** A notification intent is consumed once, after the service is available. Never create a shell for it. */
+    private boolean handleTerminalNotificationIntent(Intent intent) {
+        if (!TerminalNotificationController.isActivation(intent)) return false;
+        TerminalNotificationController notifications = mTermuxService.getTerminalNotifications();
+        TerminalSession session = notifications == null ? null : notifications.activate(intent);
+        if (session != null) {
+            mTermuxTerminalSessionActivityClient.setCurrentSession(session);
+            mTermuxTerminalSessionActivityClient.setCurrentStoredSession();
+        } else {
+            showToast(getString(R.string.terminal_notification_session_closed), true);
+            if (mTermuxService.isTermuxSessionsEmpty()) {
+                finishActivityIfNotFinishing();
+            } else if (getCurrentSession() == null) {
+                mTermuxTerminalSessionActivityClient.setCurrentSession(
+                    mTermuxTerminalSessionActivityClient.getCurrentStoredSessionOrLast());
+            }
+        }
+        return true;
     }
 
     @Override
