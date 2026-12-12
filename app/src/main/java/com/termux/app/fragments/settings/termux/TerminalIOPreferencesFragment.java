@@ -1,10 +1,16 @@
 package com.termux.app.fragments.settings.termux;
 
 import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 
 import androidx.annotation.Keep;
 import androidx.annotation.Nullable;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.preference.Preference;
 import androidx.preference.PreferenceDataStore;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceManager;
@@ -25,6 +31,25 @@ public class TerminalIOPreferencesFragment extends PreferenceFragmentCompat {
         preferenceManager.setPreferenceDataStore(TerminalIOPreferencesDataStore.getInstance(context));
 
         setPreferencesFromResource(R.xml.termux_terminal_io_preferences, rootKey);
+        Preference systemSettings = findPreference("terminal_notifications_system_settings");
+        if (systemSettings != null) systemSettings.setOnPreferenceClickListener(preference -> {
+            Intent intent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
+                : new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.getPackageName()));
+            startActivity(intent);
+            return true;
+        });
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        Context context = getContext();
+        Preference systemSettings = findPreference("terminal_notifications_system_settings");
+        if (context != null && systemSettings != null) systemSettings.setSummary(
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+                ? R.string.terminal_notifications_system_settings_summary
+                : R.string.terminal_notifications_system_settings_blocked);
     }
 
 }
@@ -55,6 +80,12 @@ class TerminalIOPreferencesDataStore extends PreferenceDataStore {
         if (key == null) return;
 
         switch (key) {
+            case "terminal_notifications_enabled":
+                mPreferences.setTerminalNotificationsEnabled(value);
+                break;
+            case "terminal_notifications_silent":
+                mPreferences.setTerminalNotificationsSilent(value);
+                break;
             case "soft_keyboard_enabled":
                     mPreferences.setSoftKeyboardEnabled(value);
                 break;
@@ -71,6 +102,10 @@ class TerminalIOPreferencesDataStore extends PreferenceDataStore {
         if (mPreferences == null || key == null) return false;
 
         switch (key) {
+            case "terminal_notifications_enabled":
+                return mPreferences.areTerminalNotificationsEnabled();
+            case "terminal_notifications_silent":
+                return mPreferences.areTerminalNotificationsSilent();
             case "soft_keyboard_enabled":
                 return mPreferences.isSoftKeyboardEnabled();
             case "soft_keyboard_enabled_only_if_no_hardware":

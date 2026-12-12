@@ -7,6 +7,7 @@ import androidx.annotation.NonNull;
 import com.termux.app.TermuxService;
 import com.termux.shared.termux.shell.command.runner.terminal.TermuxSession;
 import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
+import com.termux.terminal.TerminalNotification;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
 
@@ -19,6 +20,18 @@ public class TermuxTerminalSessionServiceClient extends TermuxTerminalSessionCli
 
     public TermuxTerminalSessionServiceClient(TermuxService service) {
         this.mService = service;
+    }
+
+    @Override
+    public void onNotification(@NonNull TerminalSession session, TerminalNotification notification) {
+        if (mService.getTerminalNotifications() != null)
+            mService.getTerminalNotifications().post(session, notification);
+    }
+
+    @Override
+    public void onNotificationClosed(@NonNull TerminalSession session, String id) {
+        if (mService.getTerminalNotifications() != null)
+            mService.getTerminalNotifications().withdraw(session, id);
     }
 
     @Override

@@ -379,6 +379,16 @@ public final class TerminalSession extends TerminalOutput {
     }
 
     @Override
+    public void onNotification(TerminalNotification notification) {
+        mClient.onNotification(this, notification);
+    }
+
+    @Override
+    public void onNotificationClosed(String id) {
+        mClient.onNotificationClosed(this, id);
+    }
+
+    @Override
     public void onColorsChanged() {
         mClient.onColorsChanged(this);
     }
