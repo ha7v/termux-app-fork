@@ -67,7 +67,7 @@ B 的定位扫描随行宽线性增长；C 普通路径稳态不分配；D 短�
 ## 持久交接目录
 
 - 仓库：`/home/lyra/src/terminal/termux-app-fork`
-- 隔离基线：`/home/lyra/src/terminal/termux-core-baseline-2cfeb2c5`，detached 于 `2cfeb2c5`
-- 原始结果：`/home/lyra/src/terminal/terminal-core-validation`，包含 `full-default` 的命令、完整日志、状态、单测 XML 和四模块 lint 报告，`baseline-lint` / `baseline-lint-aligned` 的原始及共享元数据对照报告，以及 `final-baseline` / `final-candidate` 的源码元数据、JSONL、生成的插桩副本和 class。早期各批对照也在该目录保存。
+- 基线提交：`2cfeb2c5`。验收时的 detached worktree 已移除，需要复建时按[夹具说明](../../tools/terminal-core/README.zh-CN.md)在 `/home/lyra/tmp/terminal/` 下建立。
+- 归档结果：`/home/lyra/src/_archive/terminal/2026-12-12-termux-audits/evidence/core-validation/`，保留 `full-default` 的命令、日志、状态、单测 XML 和四模块 lint XML，`baseline-lint` / `baseline-lint-aligned` 的原始及共享元数据对照报告，以及各批和最终对照的元数据与 JSONL。可重建的 class 和插桩副本已清理；源码由 Git 保存。
 
 可复用夹具及最终汇总数据随 Git 提交；复建不依赖这些主机绝对路径或 `/tmp`。正常推送 `dev`，不强推。

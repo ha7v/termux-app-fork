@@ -1,6 +1,6 @@
 # 偏好重载竞态与终端重排边界修复
 
-起点：`dev@fdee18c4`。独立验收记录及原始日志保存在本机持久目录 `/home/lyra/src/terminal/termux-accept-fdee18c4.lB9k9TFA`，本文件记录可随仓库交接的原因、修复边界和回归入口。前两批是 `33a95c3f` 的历史记录，最新契约见文末的审计修正。
+起点：`dev@fdee18c4`。独立验收记录、探针及验证结果已集中归档到 `/home/lyra/src/_archive/terminal/2026-12-12-termux-audits/evidence/acceptance-fdee18c4/`；原工作目录中的重复源码和构建缓存已清理，源码版本由 Git 保留。本文件记录可随仓库交接的原因、修复边界和回归入口。前两批是 `33a95c3f` 的历史记录，最新契约见文末的审计修正。
 
 ## 第一批：等待初始偏好加载，再发起重载
 

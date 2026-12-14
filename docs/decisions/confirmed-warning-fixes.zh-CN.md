@@ -28,4 +28,4 @@
 
 合计 **854 次单测，0 失败、0 错误、0 跳过**。lint **0 错误，55 → 44 条警告**。按规则、消息和文件路径逐条对照：消除 5 条 `DefaultLocale`、3 条 `UnspecifiedImmutableFlag`、3 条 `PrivateResource`，新增 0 条。未屏蔽诊断或更新依赖。`git diff --check` 通过。
 
-原始失败用例 XML、修复前后 lint XML、全量日志及机器可读汇总保存在本机持久目录 `/home/lyra/src/terminal/warning-fixes-7ada77de/`。本轮未安装工具或 APK；Android 5 的运行验证、真机通知交互及日夜模式视觉检查尚未执行。
+原始失败用例 XML、修复前后 lint XML、全量日志及机器可读汇总已集中归档到 `/home/lyra/src/_archive/terminal/2026-12-12-termux-audits/evidence/warning-fixes-7ada77de/`。本轮未安装工具或 APK；Android 5 的运行验证、真机通知交互及日夜模式视觉检查尚未执行。

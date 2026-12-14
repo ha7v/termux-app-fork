@@ -1,6 +1,6 @@
 # 上游 master 到 29e2f153 的合并评估与交接
 
-评估起点：fork `dev@b3f47688`。从官方 `https://github.com/termux/termux-app.git` 获取 `master` 后，最新提交为 `29e2f153`，共同祖先为 `8629e632`。fork 独有 55 笔提交，上游新增 6 笔。本地分支 `review/upstream-29e2f153` 已将上游 6 笔作为一个整体合并到 fork，保留两边的祖先历史；主分支推进安排在完成候选验证后。
+评估起点：fork `dev@b3f47688`。从官方 `https://github.com/termux/termux-app.git` 获取 `master` 后，最新提交为 `29e2f153`，共同祖先为 `8629e632`。fork 独有 55 笔提交，上游新增 6 笔。全部更新已通过 `1e9893a8` 合入 `dev` 并推送，保留两边的祖先历史；验证完成后的审查工作树和临时分支已清理。
 
 ## 更新与重叠
 
@@ -17,11 +17,11 @@
 
 ## 合并方式
 
-在持久 worktree `/home/lyra/src/terminal/termux-upstream-review-29e2f153` 中实际尝试完整合并，确认 5 个冲突文件：`TerminalBitmap`、`TerminalEmulator`、`TerminalRow`、`TerminalSession` 和 `OperatingSystemControlTest`。另发现自动合并会留下同名的 OSC 52 测试方法，需要显式去重。
+验收时在独立 worktree 中实际尝试完整合并，确认 5 个冲突文件：`TerminalBitmap`、`TerminalEmulator`、`TerminalRow`、`TerminalSession` 和 `OperatingSystemControlTest`。另发现自动合并会留下同名的 OSC 52 测试方法，需要显式去重。该 worktree 已在合并完成后移除。
 
 完整合并后的冲突处理保留 fork 的终端行、会话和 OSC 52 实现；去重重复的 OSC 52 用例，将上游 35,000 字节回归作为独立用例。图片路径保留 bounds 预检、采样、裁剪、位图回收、单图/会话像素预算与日志级别功能，只在解码入口按 TIFF 文件头选择 `TiffImage`，其它格式仍走 `BitmapFactory`。上游新增的 TIFF 解码文件直接并入，没有重写算法或悄悄增加临时内存限制。新增 TIFF 回归覆盖两种字节序、切片范围、未压缩 RGB、PackBits 多条带/采样、JPEG 条带、PNG 平台回退、畸形输入和终端像素预算。
 
-合并方式是保留祖先历史的普通 merge；不 rebase/squash 已发布的 55 笔 fork 提交，也不强推。候选分支已包含截至 `29e2f153` 的上游 `master`。推入 `dev` 前重新确认远端状态；如 `dev` 仍基于 `b3f47688` 且无远端新提交，可快进到候选 merge commit。
+合并方式是保留祖先历史的普通 merge；没有 rebase/squash 已发布的 55 笔 fork 提交，也没有强推。完成候选验证后，`dev` 已快进到 `1e9893a8`，包含截至 `29e2f153` 的全部上游 `master` 历史。
 
 ## TIFF 当前状态与内存风险
 
@@ -68,4 +68,4 @@
 
 `git diff --check` 通过。自动化验证不替代外接键盘的系统截图行为及设备 TIFF 图片交互验收。本轮未安装工具或 APK。
 
-完整全量 Gradle 日志、测试 XML、lint 报告、对照元数据、TIFF OOM probe、性能夹具结果和两轮候选源码快照保存在 `/home/lyra/src/terminal/upstream-review-29e2f153/`。
+全量 Gradle 日志、lint 报告、对照元数据、TIFF OOM probe 和性能结果已集中归档到 `/home/lyra/src/_archive/terminal/2026-12-12-termux-audits/evidence/upstream-29e2f153/`；候选 worktree 的测试 XML 见同一归档的 `evidence/snapshot-results/termux-upstream-review-29e2f153/`。未提交的历史候选草稿保存在 `drafts/upstream-review-29e2f153/`，已合入的源码由 Git 保存；重复源码、class 和构建缓存已清理。

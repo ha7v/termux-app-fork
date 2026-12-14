@@ -5,10 +5,13 @@
 从仓库根目录执行，输出目录应位于持久存储：
 
 ```sh
-git worktree add --detach ../termux-core-baseline-2cfeb2c5 2cfeb2c5
-python3 tools/terminal-core/benchmark.py --source ../termux-core-baseline-2cfeb2c5 --output ../terminal-core-validation/baseline
-python3 tools/terminal-core/benchmark.py --verify --output ../terminal-core-validation/candidate
+mkdir -p /home/lyra/tmp/terminal
+git worktree add --detach /home/lyra/tmp/terminal/termux-core-baseline-2cfeb2c5 2cfeb2c5
+python3 tools/terminal-core/benchmark.py --source /home/lyra/tmp/terminal/termux-core-baseline-2cfeb2c5 --output /home/lyra/tmp/terminal/core-validation/baseline
+python3 tools/terminal-core/benchmark.py --verify --output /home/lyra/tmp/terminal/core-validation/candidate
 ```
+
+`/home/lyra/tmp/terminal/` 位于持久存储，用于工作树和生成产物。验收完成后用 `git worktree remove` 移除基线工作树，将仍需保留的报告、JSON 测量及独立探针集中归档到 `/home/lyra/src/_archive/terminal/`；源码和可复用夹具由 Git 保存。
 
 Gradle 仅导出 `terminal-emulator` 的单测运行时类路径。驱动单独编译指定 checkout 的全部 emulator 生产源码、该版本的 `TerminalTestCase` 和本目录的 Java 夹具。指定源码和工作树不被修改；生成源码、class、Gradle 日志、JVM/提交元数据以及 `results.jsonl` 全部保留在输出目录。
 
