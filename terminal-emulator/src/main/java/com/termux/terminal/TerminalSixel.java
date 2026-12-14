@@ -44,7 +44,7 @@ public final class TerminalSixel {
      */
     public static final int SIXEL__MAX_REPEAT = 8192;
 
-    private final TerminalSessionClient mClient;
+    private TerminalSessionClient mClient;
 
     private int[] mPixels;
     private int mBufferWidth;
@@ -75,6 +75,10 @@ public final class TerminalSixel {
         mColorMap = new int[256];
         System.arraycopy(SIXEL__INITIAL_COLOR_MAP, 0, mColorMap, 0, 16);
         mColor = mColorMap[0];
+    }
+
+    void updateTerminalSessionClient(TerminalSessionClient client) {
+        mClient = client;
     }
 
     public static TerminalSixel build(TerminalSessionClient client, int bitmapWidth, int bitmapHeight) {

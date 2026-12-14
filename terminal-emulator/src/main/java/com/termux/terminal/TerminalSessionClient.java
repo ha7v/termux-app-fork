@@ -31,6 +31,11 @@ public interface TerminalSessionClient {
 
     void onTerminalCursorStateChange(boolean state);
 
+    /** Identifies the source when several emulators share one client. */
+    default void onTerminalCursorStateChange(@NonNull TerminalEmulator emulator, boolean state) {
+        onTerminalCursorStateChange(state);
+    }
+
     void setTerminalShellPid(@NonNull TerminalSession session, int pid);
 
 

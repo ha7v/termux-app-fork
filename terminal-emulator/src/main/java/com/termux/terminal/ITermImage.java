@@ -53,7 +53,7 @@ public class ITermImage {
 
 
 
-    protected final TerminalSessionClient mClient;
+    protected TerminalSessionClient mClient;
 
     protected final boolean mIsMultipart;
 
@@ -84,6 +84,10 @@ public class ITermImage {
 
     public TerminalSessionClient getClient() {
         return mClient;
+    }
+
+    void updateTerminalSessionClient(TerminalSessionClient client) {
+        mClient = client;
     }
 
 
