@@ -543,11 +543,15 @@ public final class TerminalEmulator {
         mCellWidthPixels = cellWidthPixels;
         mCellHeightPixels = cellHeightPixels;
         mTabStop = new boolean[mColumns];
-        reset();
+        resetState();
     }
 
     public void updateTerminalSessionClient(TerminalSessionClient client) {
         mClient = client;
+        // Both screens and in-progress image decoders can outlive the activity that created them.
+        mMainBuffer.updateTerminalSessionClient(client);
+        mAltBuffer.updateTerminalSessionClient(client);
+        if (mITermImage != null) mITermImage.updateTerminalSessionClient(client);
         setCursorStyle();
         setCursorBlinkState(true);
     }
@@ -1912,7 +1916,7 @@ public final class TerminalEmulator {
                         Logger.logWarn(mClient, LOG_TAG, "Ignoring request to save/recall decset bit=" + externalBit);
                     } else {
                         if (b == 's') {
-                            mSavedDecSetFlags |= internalBit;
+                            mSavedDecSetFlags = (mSavedDecSetFlags & ~internalBit) | (mCurrentDecSetFlags & internalBit);
                         } else {
                             doDecSetOrReset((mSavedDecSetFlags & internalBit) != 0, externalBit);
                         }
@@ -1943,6 +1947,7 @@ public final class TerminalEmulator {
 
     public void doDecSetOrReset(boolean setting, int externalBit) {
         int internalBit = mapDecSetBitToInternalBit(externalBit);
+        if (internalBit == DECSET_BIT_CURSOR_ENABLED && setting == isCursorEnabled()) return;
         if (internalBit != -1) {
             setDecsetinternalBit(internalBit, setting);
         }
@@ -1970,13 +1975,16 @@ public final class TerminalEmulator {
             case 6: // Set: Origin Mode. Reset: Normal Cursor Mode. Ansi name: DECOM.
                 if (setting) setCursorPosition(0, 0);
                 break;
-            case 7: // Wrap-around bit, not specific action.
+            case 7: // DECAWM. Disabling wrap changes a pending insertion to an overwrite.
+                if (!setting) mAboutToAutoWrap = false;
+                break;
             case 8: // Auto-repeat Keys (DECARM). Do not implement.
             case 9: // X10 mouse reporting - outdated. Do not implement.
             case 12: // Control cursor blinking - ignore.
-            case 25: // Hide/show cursor - no action needed, renderer will check with shouldCursorBeVisible().
+                break;
+            case 25: // DECTCEM. The host can stop blinking while the cursor is hidden.
                 if (mClient != null)
-                    mClient.onTerminalCursorStateChange(setting);
+                    mClient.onTerminalCursorStateChange(this, setting);
                 break;
             case 40: // Allow 80 => 132 Mode, ignore.
             case 45: // TODO: Reverse wrap-around. Implement???
@@ -2013,24 +2021,22 @@ public final class TerminalEmulator {
                 // Reset: Use Normal Screen Buffer and restore cursor as in DECRC.
                 TerminalBuffer newScreen = setting ? mAltBuffer : mMainBuffer;
                 if (newScreen != mScreen) {
-                    boolean resized = !(newScreen.mColumns == mColumns && newScreen.mScreenRows == mRows);
-                    if (setting) saveCursor();
-                    mScreen = newScreen;
-                    if (!setting) {
-                        int col = mSavedStateMain.mSavedCursorCol;
-                        int row = mSavedStateMain.mSavedCursorRow;
+                    if (setting) {
+                        saveCursor();
+                        mScreen = mAltBuffer;
+                        mAboutToAutoWrap = false;
+                        mAltBuffer.resetAlternateScreen(mColumns, mRows, getStyle());
+                    } else {
+                        mScreen = mMainBuffer;
                         restoreCursor();
-                        if (resized) {
-                            // Restore cursor position _not_ clipped to current screen (let resizeScreen() handle that):
-                            mCursorCol = col;
-                            mCursorRow = row;
+                        if (mScreen.mColumns != mColumns || mScreen.mScreenRows != mRows) {
+                            // Reflow the original insertion point before clipping to the new screen.
+                            mCursorCol = mSavedStateMain.mSavedCursorCol;
+                            mCursorRow = mSavedStateMain.mSavedCursorRow;
+                            mAboutToAutoWrap = mSavedStateMain.mSavedPendingWrap;
+                            resizeScreen();
                         }
                     }
-                    // Check if buffer size needs to be updated:
-                    if (resized) resizeScreen();
-                    // Clear new screen if alt buffer, and release any bitmaps retained in alt buffer on entry/exit:
-                    if (newScreen == mAltBuffer)
-                        newScreen.blockSet(0, 0, mColumns, mRows, ' ', getStyle());
                     mAltBuffer.clearTerminalBitmaps();
                     mAltBuffer.sixelClear();
                     // Reset alternate-screen Kitty keyboard stack on entry/exit so crashed TUIs cannot leak state:
@@ -2324,6 +2330,7 @@ public final class TerminalEmulator {
         SavedScreenState state = (mScreen == mMainBuffer) ? mSavedStateMain : mSavedStateAlt;
         state.mSavedCursorRow = mCursorRow;
         state.mSavedCursorCol = mCursorCol;
+        state.mSavedPendingWrap = mAboutToAutoWrap;
         state.mSavedEffect = mEffect;
         state.mSavedForeColor = mForeColor;
         state.mSavedBackColor = mBackColor;
@@ -2337,6 +2344,7 @@ public final class TerminalEmulator {
     private void restoreCursor() {
         SavedScreenState state = (mScreen == mMainBuffer) ? mSavedStateMain : mSavedStateAlt;
         setCursorRowCol(state.mSavedCursorRow, state.mSavedCursorCol);
+        mAboutToAutoWrap = state.mSavedPendingWrap && state.mSavedCursorCol == mRightMargin - 1;
         mEffect = state.mSavedEffect;
         mForeColor = state.mSavedForeColor;
         mBackColor = state.mSavedBackColor;
@@ -3806,6 +3814,12 @@ public final class TerminalEmulator {
 
     /** Reset terminal state so user can interact with it regardless of present state. */
     public void reset() {
+        boolean wasHidden = !isCursorEnabled();
+        resetState();
+        if (wasHidden && mClient != null) mClient.onTerminalCursorStateChange(this, true);
+    }
+
+    private void resetState() {
         setCursorStyle();
         mArgIndex = 0;
         mContinueSequence = false;
@@ -3815,20 +3829,22 @@ public final class TerminalEmulator {
         mBottomMargin = mRows;
         mRightMargin = mColumns;
         mAboutToAutoWrap = false;
-        mForeColor = mSavedStateMain.mSavedForeColor = mSavedStateAlt.mSavedForeColor = TextStyle.COLOR_INDEX_FOREGROUND;
-        mBackColor = mSavedStateMain.mSavedBackColor = mSavedStateAlt.mSavedBackColor = TextStyle.COLOR_INDEX_BACKGROUND;
+        mForeColor = mUnderlineColor = TextStyle.COLOR_INDEX_FOREGROUND;
+        mBackColor = TextStyle.COLOR_INDEX_BACKGROUND;
+        mEffect = 0;
+        mLastEmittedCodePoint = -1;
         setDefaultTabStops();
 
         mUseLineDrawingG0 = mUseLineDrawingG1 = false;
         mUseLineDrawingUsesG0 = true;
 
-        mSavedStateMain.mSavedCursorRow = mSavedStateMain.mSavedCursorCol = mSavedStateMain.mSavedEffect = mSavedStateMain.mSavedDecFlags = 0;
-        mSavedStateAlt.mSavedCursorRow = mSavedStateAlt.mSavedCursorCol = mSavedStateAlt.mSavedEffect = mSavedStateAlt.mSavedDecFlags = 0;
         mCurrentDecSetFlags = 0;
         // Initial wrap-around is not accurate but makes terminal more useful, especially on a small screen:
         setDecsetinternalBit(DECSET_BIT_AUTOWRAP, true);
         setDecsetinternalBit(DECSET_BIT_CURSOR_ENABLED, true);
-        mSavedDecSetFlags = mSavedStateMain.mSavedDecFlags = mSavedStateAlt.mSavedDecFlags = mCurrentDecSetFlags;
+        mSavedDecSetFlags = mCurrentDecSetFlags;
+        mSavedStateMain.reset(mCurrentDecSetFlags);
+        mSavedStateAlt.reset(mCurrentDecSetFlags);
 
         // XXX: Should we set terminal driver back to IUTF8 with termios?
         mUtf8Index = mUtf8ToFollow = 0;
@@ -4028,9 +4044,20 @@ public final class TerminalEmulator {
     static final class SavedScreenState {
         /** Saved state of the cursor position, Used to implement the save/restore cursor position escape sequences. */
         int mSavedCursorRow, mSavedCursorCol;
+        boolean mSavedPendingWrap;
         int mSavedEffect, mSavedForeColor, mSavedBackColor;
         int mSavedDecFlags;
         boolean mUseLineDrawingG0, mUseLineDrawingG1, mUseLineDrawingUsesG0 = true;
+
+        void reset(int flags) {
+            mSavedCursorRow = mSavedCursorCol = mSavedEffect = 0;
+            mSavedPendingWrap = false;
+            mSavedForeColor = TextStyle.COLOR_INDEX_FOREGROUND;
+            mSavedBackColor = TextStyle.COLOR_INDEX_BACKGROUND;
+            mSavedDecFlags = flags;
+            mUseLineDrawingG0 = mUseLineDrawingG1 = false;
+            mUseLineDrawingUsesG0 = true;
+        }
     }
 
     @Override

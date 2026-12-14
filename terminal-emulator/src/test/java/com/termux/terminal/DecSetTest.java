@@ -15,6 +15,40 @@ package com.termux.terminal;
  */
 public class DecSetTest extends TerminalTestCase {
 
+    public void testRestoreDecModesPreservesDisabledValuesAndUnrelatedModes() {
+        withTerminalSized(8, 3);
+        enterString("\033[?25l\033[?2004h\033[?25;2004s");
+        enterString("\033[?25h\033[?2004l\033[?1004h\033[?25;2004r");
+        assertFalse(mTerminal.isCursorEnabled());
+        assertTrue(mTerminal.isBracketedPasteEnabled());
+        assertTrue(mTerminal.isSendFocusEventsEnabled());
+
+        // Saving the same flag a second time must overwrite a previously saved true bit.
+        enterString("\033[?2004l\033[?2004s\033[?2004h\033[?2004r");
+        assertFalse(mTerminal.isBracketedPasteEnabled());
+    }
+
+    public void testResetClearsRenditionRepeatAndSavedCharacterSets() {
+        for (String reset : new String[]{"\033c", "\033[!p"}) {
+            withTerminalSized(8, 4).enterString("\033[1;4m\033(0q\0337").enterString(reset);
+            enterString("\033[HX");
+            assertEquals(TextStyle.NORMAL, getStyleAt(0, 0));
+            enterString("\0338q");
+            assertEquals('q', mTerminal.getScreen().getRow(0).mText[0]);
+            enterString(reset).enterString("\033[2;1H\033[3b");
+            assertLineIs(1, "        ");
+        }
+    }
+
+    public void testRestoringMouseTrackingDoesNotEnableEveryMutuallyExclusiveMode() {
+        withTerminalSized(8, 3);
+        enterString("\033[?1002h\033[?1000;1002;1003s\033[?1003h\033[?1000;1002;1003r");
+        assertTrue(mTerminal.isMouseTrackingActive());
+        assertFalse(mTerminal.isMouseTrackingAnyEvent());
+        enterString("\033[?1002l");
+        assertFalse(mTerminal.isMouseTrackingActive());
+    }
+
 	/** DECSET 25, DECTCEM, controls visibility of the cursor. */
 	public void testEnableDisableCursor() {
 		withTerminalSized(3, 3);

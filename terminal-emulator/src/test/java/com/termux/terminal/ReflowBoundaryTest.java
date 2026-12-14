@@ -2,6 +2,75 @@ package com.termux.terminal;
 
 /** Reflow must distinguish an insertion boundary, a written blank and unused wrap padding. */
 public class ReflowBoundaryTest extends TerminalTestCase {
+    public void testMainScreenPendingWriteSurvivesResizeInsideFullScreenProgram() {
+        for (int columns : new int[] {3, 5, 8}) {
+            withTerminalSized(5, 4).enterString("abc中\033[?1049h\033[Heditor");
+            resize(columns, 5).enterString("\033[?1049l\u0301X");
+            assertEquals("columns=" + columns, "abc中\u0301X", mTerminal.getScreen().getTranscriptText());
+        }
+    }
+
+    public void testExplicitPositionAtMarginStillOverwritesAfterAlternateScreen() {
+        withTerminalSized(5, 4).enterString("abcde\033[1;5H\033[?1049h\033[Heditor");
+        resize(8, 4).enterString("\033[?1049lX");
+        assertEquals("abcdX", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testAlternateScreenDoesNotInheritPendingWriteAtRightMargin() {
+        withTerminalSized(5, 3).enterString("abcde\033[?1049hX");
+        assertLinesAre("    X", "     ", "     ");
+        enterString("\033[?1049lF");
+        assertEquals("abcdeF", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testReenteringAlternateScreenStartsWithNoOldCommandMarkers() {
+        withTerminalSized(5, 4).enterString("\033[?1049h\033]133;C\007answer\033]133;D\007");
+        assertTrue(mTerminal.getScreen().hasSemanticCommandOutput());
+        enterString("\033[?1049l\033[?1049h");
+        assertFalse(mTerminal.getScreen().hasSemanticCommandOutput());
+    }
+
+    public void testEnteringStaleAlternateScreenDoesNotReflowTheMainCursorThroughOldText() {
+        withTerminalSized(5, 4).enterString("\033[?1049h12345678901234567890\033[?1049l");
+        resize(3, 5).placeCursorAndAssert(4, 2);
+        enterString("\033[?1049h").assertCursorAt(4, 2);
+        assertEquals("", mTerminal.getScreen().getTranscriptText());
+        enterString("\033[?1049l").assertCursorAt(4, 2);
+    }
+
+    public void testSavedCursorKeepsDelayedWrapInSameScreen() {
+        withTerminalSized(5, 4).enterString("abcde\0337\033[H\0338\u0301X");
+        assertEquals("abcde\u0301X", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testDisablingAutowrapCancelsPendingWriteBeforeReflow() {
+        withTerminalSized(5, 3).enterString("abcde\033[?7l");
+        resize(8, 3).enterString("X");
+        assertEquals("abcdX", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testWidthChangeRetainsTrailingErasedRowBackgroundsWithoutAddingHistory() {
+        withTerminalSized(5, 4).enterString("A\033[3;1H\033[41m\033[2K\033[4;1H\033[42m\033[2K\033[0m\033[H");
+        for (int columns : new int[]{8, 4, 6}) {
+            resize(columns, 4).assertCursorAt(0, 0);
+            for (int column = 0; column < columns; column++) {
+                assertEquals(1, TextStyle.decodeBackColor(getStyleAt(2, column)));
+                assertEquals(2, TextStyle.decodeBackColor(getStyleAt(3, column)));
+            }
+            assertEquals(0, mTerminal.getScreen().getActiveTranscriptRows());
+            assertEquals("A", mTerminal.getScreen().getTranscriptText());
+        }
+    }
+
+    public void testTrailingBackgroundsOnlyFillAvailableRowsAfterWrapping() {
+        withTerminalSized(6, 4).enterString("\033[41m\033[2J\033[0mabcdef");
+        resize(3, 4).assertCursorAt(1, 2);
+        assertEquals("abcdef", mTerminal.getScreen().getTranscriptText());
+        assertEquals(0, mTerminal.getScreen().getActiveTranscriptRows());
+        assertEquals(1, TextStyle.decodeBackColor(getStyleAt(2, 0)));
+        assertEquals(1, TextStyle.decodeBackColor(getStyleAt(3, 0)));
+    }
+
     public void testPendingMarginWriteContinuesAfterWidening() {
         withTerminalSized(5, 4).enterString("abcde");
         resize(8, 4).assertCursorAt(0, 5).enterString("X");

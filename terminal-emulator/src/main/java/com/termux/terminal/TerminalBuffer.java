@@ -131,6 +131,11 @@ public final class TerminalBuffer {
         return mClient;
     }
 
+    synchronized void updateTerminalSessionClient(TerminalSessionClient client) {
+        mClient = client;
+        if (mTerminalSixel != null) mTerminalSixel.updateTerminalSessionClient(client);
+    }
+
 
     public String getTranscriptText() {
         return getSelectedText(0, -getActiveTranscriptRows(), mColumns, mScreenRows).trim();
@@ -329,6 +334,18 @@ public final class TerminalBuffer {
         getRow(row).clearLineWrap();
     }
 
+    /** A fresh alternate screen has no history, row markers or text to reflow. */
+    void resetAlternateScreen(int columns, int rows, long style) {
+        if (columns != mColumns || rows != mScreenRows) {
+            mColumns = columns;
+            mTotalRows = mScreenRows = rows;
+            mLines = newScreen(columns, rows, rows, style);
+        } else {
+            for (TerminalRow row : mLines) row.clear(style);
+        }
+        mScreenFirstRow = mActiveTranscriptRows = 0;
+    }
+
     /**
      * Resize the visible screen and map the cursor to its new position. A height-only change
      * keeps the existing rows; a width change reflows the active transcript and screen.
@@ -504,6 +521,15 @@ public final class TerminalBuffer {
                     }
                     currentOutputExternalColumn = 0;
                 }
+            }
+
+            // Trailing blank rows can still have a background from ED/EL. Preserve it where
+            // there is room, without scrolling text into history or creating written spaces.
+            for (int i = 0; i < skippedBlankLines && currentOutputExternalRow + i < mScreenRows; i++) {
+                int oldRow = oldScreenRows - skippedBlankLines + i;
+                TerminalRow blank = oldLines[(oldScreenFirstRow + oldRow + oldTotalRows) % oldTotalRows];
+                if (blank != null && blank.getStyle(0) != TextStyle.NORMAL)
+                    getRow(currentOutputExternalRow + i).copyBlankStyleFrom(blank, i == 0 ? currentOutputExternalColumn : 0);
             }
 
             pendingWrap = newCursorColumn == mColumns;
