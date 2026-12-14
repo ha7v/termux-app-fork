@@ -18,8 +18,10 @@ import android.os.IBinder;
 import android.view.ContextMenu;
 import android.view.ContextMenu.ContextMenuInfo;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -152,10 +154,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
      */
     private final BroadcastReceiver mTermuxActivityBroadcastReceiver = new TermuxActivityBroadcastReceiver();
 
-    /**
-     * The last toast shown, used cancel current toast before showing new in {@link #showToast(String, boolean)}.
-     */
+    /** The last message shown by this activity. Session hints can be dismissed on the next input. */
     Toast mLastToast;
+    private boolean mIsSessionToast;
 
     /**
      * If between onResume() and onStop(). Note that only one session is in the foreground of the terminal view at the
@@ -404,6 +405,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mIsInvalidState) return;
 
         mIsVisible = false;
+        dismissSessionToast();
         updateTerminalNotificationWindowState();
 
         if (mTermuxTerminalSessionActivityClient != null)
@@ -752,11 +754,41 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     /** Show a toast and dismiss the last one if still visible. */
     public void showToast(String text, boolean longDuration) {
+        showToast(text, longDuration, false);
+    }
+
+    public void showSessionToast(String text, boolean longDuration) {
+        if (!isVisible() || mProperties.areTerminalSessionChangeToastsDisabled()) return;
+        showToast(text, longDuration, true);
+    }
+
+    private void showToast(String text, boolean longDuration, boolean sessionToast) {
         if (text == null || text.isEmpty()) return;
         if (mLastToast != null) mLastToast.cancel();
+        mIsSessionToast = sessionToast;
         mLastToast = Toast.makeText(TermuxActivity.this, text, longDuration ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT);
         mLastToast.setGravity(Gravity.TOP, 0, 0);
         mLastToast.show();
+    }
+
+    private void dismissSessionToast() {
+        if (!mIsSessionToast) return;
+        mLastToast.cancel();
+        mLastToast = null;
+        mIsSessionToast = false;
+    }
+
+    // Only dismiss on a new input, not the key-up or touch-up that finishes the switch itself.
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) dismissSessionToast();
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) dismissSessionToast();
+        return super.dispatchKeyEvent(event);
     }
 
 
@@ -874,9 +906,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (session != null) {
             session.reset();
             showToast(getResources().getString(R.string.msg_terminal_reset), true);
-
-            if (mTermuxTerminalSessionActivityClient != null)
-                mTermuxTerminalSessionActivityClient.onResetTerminalSession();
         }
     }
 
@@ -1151,6 +1180,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     public void termuxSessionListNotifyUpdated() {
         mTermuxSessionListViewController.notifyDataSetChanged();
+    }
+
+    public void onSessionTitleChanged() {
+        mTermuxSessionListViewController.onTitleChanged();
     }
 
     public boolean isVisible() {

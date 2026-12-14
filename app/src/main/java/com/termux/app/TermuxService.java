@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.net.wifi.WifiManager;
 import android.os.Binder;
@@ -635,14 +636,29 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
         return newTermuxSession;
     }
 
-    /** Remove a TermuxSession. */
+    /** Keep exit handling consistent when the activity unbinds while a process is exiting. */
+    public boolean shouldAutoCloseSession(@NonNull TerminalSession session) {
+        TermuxSession termuxSession = getTermuxSessionForTerminalSession(session);
+        if (termuxSession == null || !session.hasExited()) return false;
+
+        // Explicit closes and commands with pending results must not wait for Enter.
+        if (session.isAutoCloseOnExit() || termuxSession.getExecutionCommand().isPluginExecutionCommandWithPendingResult())
+            return true;
+
+        // Keep the last session on Android TV, which may not have a separate failsafe launcher.
+        if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK))
+            return getTermuxSessionsSize() > 1;
+
+        int status = session.getExitStatus();
+        return status == 0 || status == 130;
+    }
+
+    /** Remove an exited session and return its former position, or -1 if it was not removed. */
     public synchronized int removeTermuxSession(TerminalSession sessionToRemove) {
         int index = getIndexOfSession(sessionToRemove);
-
-        if (index >= 0)
-            mShellManager.mTermuxSessions.get(index).finish();
-
-        return index;
+        if (index < 0 || !sessionToRemove.hasExited()) return -1;
+        mShellManager.mTermuxSessions.get(index).finish();
+        return getIndexOfSession(sessionToRemove) < 0 ? index : -1;
     }
 
     /** Callback received when a {@link TermuxSession} finishes. */
@@ -928,14 +944,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
     @Nullable
     public synchronized TermuxSession getTermuxSessionForTerminalSession(TerminalSession terminalSession) {
-        if (terminalSession == null) return null;
-
-        for (int i = 0; i < mShellManager.mTermuxSessions.size(); i++) {
-            if (mShellManager.mTermuxSessions.get(i).getTerminalSession().equals(terminalSession))
-                return mShellManager.mTermuxSessions.get(i);
-        }
-
-        return null;
+        return getTermuxSession(getIndexOfSession(terminalSession));
     }
 
     public synchronized TermuxSession getLastTermuxSession() {

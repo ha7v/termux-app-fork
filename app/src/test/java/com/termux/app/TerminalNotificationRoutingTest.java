@@ -12,8 +12,6 @@ import android.content.Intent;
 import com.termux.R;
 import com.termux.app.notification.TerminalNotificationController;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
-import com.termux.app.terminal.TermuxTerminalSessionServiceClient;
-import com.termux.shared.shell.command.ExecutionCommand;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.termux.shell.TermuxShellManager;
 import com.termux.shared.termux.shell.command.runner.terminal.TermuxSession;
@@ -26,17 +24,14 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
-import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
 
-import java.lang.reflect.Constructor;
-import java.nio.charset.StandardCharsets;
-
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class, sdk = 28)
 public class TerminalNotificationRoutingTest {
+    private TerminalSessionTestFixture fixture;
     private Application app;
     private TermuxService service;
     private TerminalNotificationController notifications;
@@ -58,39 +53,30 @@ public class TerminalNotificationRoutingTest {
     }
 
     @Before public void setup() {
-        app = RuntimeEnvironment.getApplication();
+        fixture = new TerminalSessionTestFixture();
+        app = fixture.app;
         TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(app);
         preferences.setTerminalNotificationsEnabled(true);
         preferences.setTerminalNotificationsSilent(false);
-        service = Robolectric.buildService(TermuxService.class).get();
-        shells = new TermuxShellManager(app);
-        ReflectionHelpers.setField(service, "mShellManager", shells);
+        service = fixture.service;
+        shells = fixture.shells;
         notifications = new TerminalNotificationController(app, service::getTerminalSessionForHandle);
         ReflectionHelpers.setField(service, "mTerminalNotifications", notifications);
         activity = Robolectric.buildActivity(TermuxActivity.class).get();
         activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
         activity.setContentView(R.layout.activity_termux);
         client = new RecordingClient();
-        ReflectionHelpers.setField(activity, "mTermuxTerminalSessionActivityClient", client);
+        activity.mTermuxTerminalSessionActivityClient = client;
     }
 
     @After public void teardown() { notifications.close(); }
 
     private TerminalSession session() throws Exception {
-        TerminalSession session = new TerminalSession("/unused", "/", new String[0], new String[0], 100,
-            new TermuxTerminalSessionServiceClient(service));
-        Constructor<TermuxSession> constructor = TermuxSession.class.getDeclaredConstructor(TerminalSession.class,
-            ExecutionCommand.class, TermuxSession.TermuxSessionClient.class, boolean.class);
-        constructor.setAccessible(true);
-        shells.mTermuxSessions.add(constructor.newInstance(session, new ExecutionCommand(), service, false));
-        ReflectionHelpers.setField(session, "mEmulator", new TerminalEmulator(session, 20, 4, 13, 15, 100,
-            new TermuxTerminalSessionServiceClient(service)));
-        return session;
+        return fixture.session();
     }
 
     private void emit(TerminalSession session, String message) {
-        byte[] bytes = ("\033]99;;" + message + "\033\\").getBytes(StandardCharsets.UTF_8);
-        session.getEmulator().append(bytes, bytes.length);
+        TerminalSessionTestFixture.emit(session, "\033]99;;" + message + "\033\\");
     }
 
     private Intent postedClick() {
@@ -117,7 +103,7 @@ public class TerminalNotificationRoutingTest {
     @Test public void warmClickUsesNewIntentAndIsConsumedBeforeActivityRecreation() throws Exception {
         TerminalSession source = session();
         session();
-        ReflectionHelpers.setField(activity, "mTermuxService", service);
+        activity.mTermuxService = service;
         service.setTermuxTerminalSessionClient(client);
         emit(source, "warm");
         activity.onNewIntent(postedClick());
@@ -159,7 +145,7 @@ public class TerminalNotificationRoutingTest {
         emit(source, "service");
         assertNotNull(postedClick());
         notifications.forgetSession(source.mHandle);
-        ReflectionHelpers.setField(activity, "mTermuxService", service);
+        activity.mTermuxService = service;
         service.setTermuxTerminalSessionClient(client);
         emit(source, "activity");
         assertNotNull(postedClick());

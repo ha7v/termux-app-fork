@@ -5,11 +5,15 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 
 import com.termux.app.TermuxActivity;
+import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP;
@@ -129,6 +133,31 @@ public class TerminalViewInputIsolationTest {
         byte[] out = new byte[4096];
         int size = (Integer) read.invoke(queue, out, false);
         return new String(out, 0, size, StandardCharsets.UTF_8);
+    }
+
+    @Test
+    public void delayedPasteFromPreviousSessionDoesNotWriteIntoCurrentSession() throws Exception {
+        Fixture f = new Fixture();
+        setField(f.activity, "mIsVisible", true);
+        TermuxTerminalSessionActivityClient client = new TermuxTerminalSessionActivityClient(f.activity);
+        TerminalSession first = f.session();
+        TerminalSession second = f.session();
+        f.attach(first);
+        f.attach(second);
+        ClipboardManager clipboard = (ClipboardManager) f.activity.getSystemService(Context.CLIPBOARD_SERVICE);
+        clipboard.setPrimaryClip(ClipData.newPlainText("test", "sample"));
+        client.onPasteTextFromClipboard(first);
+        assertEquals("", drain(first));
+        assertEquals("", drain(second));
+
+        client.onPasteTextFromClipboard(second);
+        assertEquals("sample", drain(second));
+        second.getEmulator().doDecSetOrReset(true, 2004);
+        client.onPasteTextFromClipboard(null);
+        assertEquals("\033[200~sample\033[201~", drain(second));
+        setField(f.activity, "mIsVisible", false);
+        new TermuxTerminalViewClient(f.activity, client).doPaste();
+        assertEquals("", drain(second));
     }
 
     @Test

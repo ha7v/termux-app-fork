@@ -3,14 +3,9 @@ package com.termux.app.terminal;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
-import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.media.AudioAttributes;
 import android.media.SoundPool;
-import android.text.TextUtils;
 import android.widget.ListView;
 
 import androidx.annotation.NonNull;
@@ -28,11 +23,11 @@ import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.shared.termux.terminal.io.BellHandler;
 import com.termux.shared.logger.Logger;
 import com.termux.terminal.TerminalColors;
+import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalNotification;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
 import com.termux.terminal.TextStyle;
-import com.termux.view.TerminalView;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -133,16 +128,8 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
     @Override
     public void onTitleChanged(@NonNull TerminalSession updatedSession) {
-        if (!mActivity.isVisible()) return;
-
-        if (updatedSession != mActivity.getCurrentSession()) {
-            // Only show toast for other sessions than the current one, since the user
-            // probably consciously caused the title change to change in the current session
-            // and don't want an annoying toast for that.
-            mActivity.showToast(toToastTitle(updatedSession), true);
-        }
-
-        termuxSessionListNotifyUpdated();
+        // OSC 0/2 may carry a continuously changing progress indicator. Only update the drawer.
+        if (mActivity.isVisible()) mActivity.onSessionTitleChanged();
     }
 
     @Override
@@ -156,39 +143,18 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         }
 
         int index = service.getIndexOfSession(finishedSession);
+        if (index < 0) return;
 
-        // For plugin commands that expect the result back, we should immediately close the session
-        // and send the result back instead of waiting fo the user to press enter.
-        // The plugin can handle/show errors itself.
-        boolean isPluginExecutionCommandWithPendingResult = false;
-        TermuxSession termuxSession = service.getTermuxSession(index);
-        if (termuxSession != null) {
-            isPluginExecutionCommandWithPendingResult = termuxSession.getExecutionCommand().isPluginExecutionCommandWithPendingResult();
-            if (isPluginExecutionCommandWithPendingResult)
-                Logger.logVerbose(LOG_TAG, "The \"" + finishedSession.mSessionName + "\" session will be force finished automatically since result in pending.");
+        if (finishedSession != mActivity.getCurrentSession()) {
+            String title = TermuxSessionsListViewController.sessionTitle(index, finishedSession);
+            mActivity.showSessionToast(mActivity.getString(R.string.msg_session_exited, title), true);
         }
 
-        if (mActivity.isVisible() && finishedSession != mActivity.getCurrentSession()) {
-            // Show toast for non-current sessions that exit.
-            // Verify that session was not removed before we got told about it finishing:
-            if (index >= 0)
-                mActivity.showToast(toToastTitle(finishedSession) + " - exited", true);
-        }
-
-        if (mActivity.getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
-            // On Android TV devices we need to use older behaviour because we may
-            // not be able to have multiple launcher icons.
-            if (service.getTermuxSessionsSize() > 1 || isPluginExecutionCommandWithPendingResult
-                || finishedSession.isAutoCloseOnExit()) {
-                removeFinishedSession(finishedSession);
-            }
+        if (service.shouldAutoCloseSession(finishedSession)) {
+            removeFinishedSession(finishedSession);
         } else {
-            // Once we have a separate launcher icon for the failsafe session, it
-            // should be safe to auto-close session on exit code '0' or '130'.
-            if (finishedSession.getExitStatus() == 0 || finishedSession.getExitStatus() == 130
-                || isPluginExecutionCommandWithPendingResult || finishedSession.isAutoCloseOnExit()) {
-                removeFinishedSession(finishedSession);
-            }
+            // The row remains available for inspection. Refresh its exit status and colour.
+            termuxSessionListNotifyUpdated();
         }
     }
 
@@ -202,14 +168,15 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     @Override
     public void onPasteTextFromClipboard(@Nullable TerminalSession session) {
         if (!mActivity.isVisible()) return;
-        TerminalSession targetSession = session != null ? session : mActivity.getCurrentSession();
-        if (targetSession == null || !targetSession.hasChildProcess()) return;
-        TerminalView terminalView = mActivity.getTerminalView();
-        if (terminalView == null || terminalView.mEmulator == null) return;
+        TerminalSession current = mActivity.getCurrentSession();
+        // A delayed callback from an old session must never paste into the newly selected one.
+        if (current == null || (session != null && current != session) || !current.hasChildProcess()) return;
+        TerminalEmulator emulator = current.getEmulator();
+        if (emulator == null) return;
 
         String text = ShareUtils.getTextStringFromClipboardIfSet(mActivity, true);
         if (text != null)
-            terminalView.mEmulator.paste(text);
+            emulator.paste(text);
     }
 
     @Override
@@ -252,16 +219,13 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     }
 
     @Override
-    public void onTerminalCursorStateChange(boolean enabled) {
-        // Do not start cursor blinking thread if activity is not visible
-        if (enabled && !mActivity.isVisible()) {
-            Logger.logVerbose(LOG_TAG, "Ignoring call to start cursor blinking since activity is not visible");
-            return;
-        }
+    public void onTerminalCursorStateChange(@NonNull TerminalEmulator emulator, boolean enabled) {
+        if (mActivity.getTerminalView().mEmulator == emulator) onTerminalCursorStateChange(enabled);
+    }
 
-        // If cursor is to enabled now, then start cursor blinking if blinking is enabled
-        // otherwise stop cursor blinking
-        mActivity.getTerminalView().setTerminalCursorBlinkerState(enabled, false);
+    @Override
+    public void onTerminalCursorStateChange(boolean enabled) {
+        if (mActivity.isVisible()) mActivity.getTerminalView().setTerminalCursorBlinkerState(enabled, true);
     }
 
     @Override
@@ -273,17 +237,6 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         if (termuxSession != null)
             termuxSession.getExecutionCommand().mPid = pid;
     }
-
-
-    /**
-     * Should be called when mActivity.onResetTerminalSession() is called
-     */
-    public void onResetTerminalSession() {
-        // Ensure blinker starts again after reset if cursor blinking was disabled before reset like
-        // with "tput civis" which would have called onTerminalCursorStateChange()
-        mActivity.getTerminalView().setTerminalCursorBlinkerState(true, true);
-    }
-
 
 
     @Override
@@ -328,7 +281,10 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
             if (mActivity.getTermuxTerminalExtraKeys() != null) {
                 mActivity.getTermuxTerminalExtraKeys().disarmKillSession();
             }
-            notifyOfSessionChange();
+            TermuxService service = mActivity.getTermuxService();
+            int index = service == null ? -1 : service.getIndexOfSession(session);
+            if (index >= 0)
+                mActivity.showSessionToast(TermuxSessionsListViewController.sessionTitle(index, session), false);
         }
 
         // We call the following even when the session is already being displayed since config may
@@ -336,15 +292,6 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         checkAndScrollToSession(session);
         updateBackgroundColor();
         mActivity.updateTerminalNotificationWindowState();
-    }
-
-    void notifyOfSessionChange() {
-        if (!mActivity.isVisible()) return;
-
-        if (!mActivity.getProperties().areTerminalSessionChangeToastsDisabled()) {
-            TerminalSession session = mActivity.getCurrentSession();
-            mActivity.showToast(toToastTitle(session), false);
-        }
     }
 
     public void switchToSession(boolean forward) {
@@ -430,24 +377,20 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
             mActivity.getPreferences().setCurrentSession(null);
     }
 
-    /** The current session as stored or the last one if that does not exist. */
+    /** Prefer an explicit selection, then a still-attached replacement, then the last session. */
     public TerminalSession getCurrentStoredSessionOrLast() {
         TerminalSession stored = getCurrentStoredSession();
+        if (stored != null) return stored;
 
-        if (stored != null) {
-            // If a stored session is in the list of currently running sessions, then return it
-            return stored;
-        } else {
-            // Else return the last session currently running
-            TermuxService service = mActivity.getTermuxService();
-            if (service == null) return null;
+        TermuxService service = mActivity.getTermuxService();
+        if (service == null) return null;
 
-            TermuxSession termuxSession = service.getLastTermuxSession();
-            if (termuxSession != null)
-                return termuxSession.getTerminalSession();
-            else
-                return null;
-        }
+        // The session saved on stop may have exited while the activity was in the background.
+        TerminalSession current = mActivity.getCurrentSession();
+        if (service.getIndexOfSession(current) >= 0) return current;
+
+        TermuxSession last = service.getLastTermuxSession();
+        return last == null ? null : last.getTerminalSession();
     }
 
     private TerminalSession getCurrentStoredSession() {
@@ -465,21 +408,22 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     }
 
     public void removeFinishedSession(TerminalSession finishedSession) {
-        // Return pressed with finished session - remove it.
         TermuxService service = mActivity.getTermuxService();
         if (service == null) return;
 
+        TerminalSession current = mActivity.getCurrentSession();
         int index = service.removeTermuxSession(finishedSession);
+        if (index < 0) return;
 
         int size = service.getTermuxSessionsSize();
         if (size == 0) {
             // There are no sessions to show, so finish the activity.
             mActivity.finishActivityIfNotFinishing();
+        } else if (current != finishedSession && service.getIndexOfSession(current) >= 0) {
+            // Keep the user's active terminal and IME connection. Only the row index may have moved.
+            checkAndScrollToSession(current);
         } else {
-            if (index >= size) {
-                index = size - 1;
-            }
-            TermuxSession termuxSession = service.getTermuxSession(index);
+            TermuxSession termuxSession = service.getTermuxSession(Math.min(index, size - 1));
             if (termuxSession != null)
                 setCurrentSession(termuxSession.getTerminalSession());
         }
@@ -500,28 +444,12 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         if (termuxSessionsListView == null) return;
 
         termuxSessionsListView.setItemChecked(indexOfSession, true);
-        // Delay is necessary otherwise sometimes scroll to newly added session does not happen
-        termuxSessionsListView.postDelayed(() -> termuxSessionsListView.smoothScrollToPosition(indexOfSession), 1000);
-    }
-
-
-    String toToastTitle(TerminalSession session) {
-        TermuxService service = mActivity.getTermuxService();
-        if (service == null) return null;
-
-        final int indexOfSession = service.getIndexOfSession(session);
-        if (indexOfSession < 0) return null;
-        StringBuilder toastTitle = new StringBuilder("[" + (indexOfSession + 1) + "]");
-        if (!TextUtils.isEmpty(session.mSessionName)) {
-            toastTitle.append(" ").append(session.mSessionName);
-        }
-        String title = session.getTitle();
-        if (!TextUtils.isEmpty(title)) {
-            // Space to "[${NR}] or newline after session name:
-            toastTitle.append(session.mSessionName == null ? " " : "\n");
-            toastTitle.append(title);
-        }
-        return toastTitle.toString();
+        // Wait for the adapter update. A later switch or removal can invalidate the old position.
+        termuxSessionsListView.post(() -> {
+            if (mActivity.isVisible() && mActivity.getCurrentSession() == session &&
+                service.getIndexOfSession(session) == indexOfSession)
+                termuxSessionsListView.smoothScrollToPosition(indexOfSession);
+        });
     }
 
 
