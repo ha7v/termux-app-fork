@@ -3,8 +3,6 @@ package com.termux.app.terminal;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.media.AudioManager;
 import android.os.Environment;
@@ -15,7 +13,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.ListView;
-import android.widget.Toast;
 
 import com.termux.R;
 import com.termux.app.TermuxActivity;
@@ -72,8 +69,6 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     private boolean mShowSoftKeyboardIgnoreOnce;
     private boolean mShowSoftKeyboardWithDelayOnce;
 
-    private boolean mTerminalCursorBlinkerStateAlreadySet;
-
     private static final int KEYBOARD_MODE_UNSET = -1;
     private int mLastKeyboardMode = KEYBOARD_MODE_UNSET;
 
@@ -121,16 +116,9 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         // Show the soft keyboard if required
         setSoftKeyboardState(true, mActivity.isActivityRecreated());
 
-        mTerminalCursorBlinkerStateAlreadySet = false;
-
-        if (mActivity.getTerminalView().mEmulator != null) {
-            // Start terminal cursor blinking if enabled
-            // If emulator is already set, then start blinker now, otherwise wait for onEmulatorSet()
-            // event to start it. This is needed since onEmulatorSet() may not be called after
-            // TermuxActivity is started after device display timeout with double tap and not power button.
+        // Resuming the same terminal after screen timeout need not trigger onEmulatorSet().
+        if (mActivity.getTerminalView().mEmulator != null)
             setTerminalCursorBlinkerState(true);
-            mTerminalCursorBlinkerStateAlreadySet = true;
-        }
 
         // Restart the input connection only when the effective keyboard mode changed (e.g. in
         // settings), so resuming from another app does not reset an in-progress IME composition.
@@ -192,16 +180,8 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         if (mTermuxTerminalSessionActivityClient != null) {
             mTermuxTerminalSessionActivityClient.updateBackgroundColor();
         }
-        if (!mTerminalCursorBlinkerStateAlreadySet) {
-            // Start terminal cursor blinking if enabled
-            // We need to wait for the first session to be attached that's set in
-            // TermuxActivity.onServiceConnected() and then the multiple calls to TerminalView.updateSize()
-            // where the final one eventually sets the mEmulator when width/height is not 0. Otherwise
-            // blinker will not start again if TermuxActivity is started again after exiting it with
-            // double back press. Check TerminalView.setTerminalCursorBlinkerState().
-            setTerminalCursorBlinkerState(true);
-            mTerminalCursorBlinkerStateAlreadySet = true;
-        }
+        // Each attached emulator has its own cursor visibility, even within the same activity.
+        if (mActivity.isVisible()) setTerminalCursorBlinkerState(true);
     }
 
 
@@ -1144,14 +1124,8 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
     }
 
     public void doPaste() {
-        TerminalSession session = mActivity.getCurrentSession();
-        if (session == null || !session.hasChildProcess()) return;
-        TerminalEmulator emulator = session.getEmulator();
-        if (emulator == null) return;
-
-        String text = ShareUtils.getTextStringFromClipboardIfSet(mActivity, true);
-        if (text != null)
-            emulator.paste(text);
+        if (mTermuxTerminalSessionActivityClient != null)
+            mTermuxTerminalSessionActivityClient.onPasteTextFromClipboard(null);
     }
 
     /**

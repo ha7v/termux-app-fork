@@ -35,8 +35,9 @@ public class TermuxSessionsListViewController extends ArrayAdapter<TermuxSession
      */
     private int mTextColor = Color.WHITE;
 
-    final StyleSpan boldSpan = new StyleSpan(Typeface.BOLD);
-    final StyleSpan italicSpan = new StyleSpan(Typeface.ITALIC);
+    private final StyleSpan boldSpan = new StyleSpan(Typeface.BOLD);
+    private final StyleSpan italicSpan = new StyleSpan(Typeface.ITALIC);
+    private boolean mTitleUpdatePending;
 
     public TermuxSessionsListViewController(TermuxActivity activity, List<TermuxSession> sessionList) {
         super(activity.getApplicationContext(), R.layout.item_terminal_sessions_list, sessionList);
@@ -48,6 +49,26 @@ public class TermuxSessionsListViewController extends ArrayAdapter<TermuxSession
         if (mTextColor == textColor) return;
         mTextColor = textColor;
         notifyDataSetChanged();
+    }
+
+    /** Multiple progress updates can arrive in a single read. Never delay a change in row count. */
+    public void onTitleChanged() {
+        if (mTitleUpdatePending) return;
+        mTitleUpdatePending = true;
+        mActivity.getDrawer().postOnAnimation(() -> {
+            mTitleUpdatePending = false;
+            if (mActivity.isVisible()) notifyDataSetChanged();
+        });
+    }
+
+    /** Common label for session hints and drawer rows. */
+    static String sessionTitle(int position, TerminalSession session) {
+        String number = "[" + (position + 1) + "]";
+        String name = session.mSessionName;
+        String title = session.getTitle();
+        String label = TextUtils.isEmpty(name) ? number : number + " " + name;
+        if (TextUtils.isEmpty(title)) return label;
+        return label + (TextUtils.isEmpty(name) ? " " : "\n") + title;
     }
 
     @SuppressLint("SetTextI18n")
@@ -68,19 +89,15 @@ public class TermuxSessionsListViewController extends ArrayAdapter<TermuxSession
             return sessionRowView;
         }
 
-        String name = sessionAtRow.mSessionName;
-        String sessionTitle = sessionAtRow.getTitle();
-
-        String numberPart = "[" + (position + 1) + "] ";
-        String sessionNamePart = (TextUtils.isEmpty(name) ? "" : name);
-        String sessionTitlePart = (TextUtils.isEmpty(sessionTitle) ? "" : ((sessionNamePart.isEmpty() ? "" : "\n") + sessionTitle));
-
-        String fullSessionTitle = numberPart + sessionNamePart + sessionTitlePart;
-        SpannableString fullSessionTitleStyled = new SpannableString(fullSessionTitle);
-        fullSessionTitleStyled.setSpan(boldSpan, 0, numberPart.length() + sessionNamePart.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        fullSessionTitleStyled.setSpan(italicSpan, numberPart.length() + sessionNamePart.length(), fullSessionTitle.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-
-        sessionTitleView.setText(fullSessionTitleStyled);
+        SpannableString label = new SpannableString(sessionTitle(position, sessionAtRow));
+        int titleStart = label.length();
+        String title = sessionAtRow.getTitle();
+        if (!TextUtils.isEmpty(title)) {
+            titleStart -= title.length();
+            label.setSpan(italicSpan, titleStart, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        label.setSpan(boldSpan, 0, titleStart, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sessionTitleView.setText(label);
 
         boolean exited = sessionAtRow.hasExited();
 
