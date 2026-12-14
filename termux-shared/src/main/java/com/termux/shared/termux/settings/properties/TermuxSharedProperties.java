@@ -26,7 +26,9 @@ public abstract class TermuxSharedProperties {
     protected final Set<String> mPropertiesList;
     protected final SharedPropertiesParser mSharedPropertiesParser;
     protected File mPropertiesFile;
-    protected SharedProperties mSharedProperties;
+    protected volatile SharedProperties mSharedProperties;
+
+    private static final Object MISSING_PROPERTY = new Object();
 
     public static final String LOG_TAG = "TermuxSharedProperties";
 
@@ -44,14 +46,13 @@ public abstract class TermuxSharedProperties {
      * Reload the termux properties from disk into an in-memory cache.
      */
     public synchronized void loadTermuxPropertiesFromDisk() {
-        // Properties files must be searched everytime since no file may exist when constructor is
-        // called or a higher priority file may have been created afterward. Otherwise, if no file
-        // was found, then default props would keep loading, since mSharedProperties would be null. #2836
-        mPropertiesFile = SharedProperties.getPropertiesFileFromList(mPropertiesFilePaths, LOG_TAG);
-        mSharedProperties = null;
-        mSharedProperties = new SharedProperties(mContext, mPropertiesFile, mPropertiesList, mSharedPropertiesParser);
-
-        mSharedProperties.loadPropertiesFromDisk();
+        // A higher-priority file may have appeared since the last reload (#2836). Readers keep
+        // using the previous complete snapshot while the new file is being read and parsed.
+        File file = SharedProperties.getPropertiesFileFromList(mPropertiesFilePaths, LOG_TAG);
+        SharedProperties loaded = new SharedProperties(mContext, file, mPropertiesList, mSharedPropertiesParser);
+        loaded.loadPropertiesFromDisk();
+        mPropertiesFile = file;
+        mSharedProperties = loaded;
         dumpPropertiesToLog();
         dumpInternalPropertiesToLog();
     }
@@ -152,27 +153,14 @@ public abstract class TermuxSharedProperties {
      * the object stored against the key is {@code null}.
      */
     public Object getInternalPropertyValue(String key, boolean cached) {
-        Object value;
-        if (cached) {
-            value = mSharedProperties.getInternalProperty(key);
-            // If the value is not null since key was found or if the value was null since the
-            // object stored for the key was itself null, we detect the later by checking if the key
-            // exists in the map.
-            if (value != null || mSharedProperties.getInternalProperties().containsKey(key)) {
-                return value;
-            } else {
-                // This should not happen normally unless mMap was modified after the
-                // {@link #loadTermuxPropertiesFromDisk()} call
-                // A null value can still be returned by
-                // {@link #getInternalPropertyValueFromValue(Context,String,String)} for some keys
-                value = getInternalTermuxPropertyValueFromValue(mContext, key, null);
-                Logger.logWarn(LOG_TAG, "The value for \"" + key + "\" not found in SharedProperties cache, force returning default value: `" + value +  "`");
-                return value;
-            }
-        } else {
-            // We get the property value directly from file and return its internal value
+        if (!cached)
             return getInternalTermuxPropertyValueFromValue(mContext, key, mSharedProperties.getProperty(key, false));
-        }
+
+        Object value = mSharedProperties.getInternalProperty(key, MISSING_PROPERTY);
+        if (value != MISSING_PROPERTY) return value;
+
+        Logger.logWarn(LOG_TAG, "Unknown cached property \"" + key + "\", using its default");
+        return getInternalTermuxPropertyValueFromValue(mContext, key, null);
     }
 
 
@@ -709,6 +697,7 @@ public abstract class TermuxSharedProperties {
 
 
     public void dumpPropertiesToLog() {
+        if (Logger.getLogLevel() < Logger.LOG_LEVEL_VERBOSE) return;
         Properties properties = getProperties(true);
         StringBuilder propertiesDump = new StringBuilder();
 
@@ -725,7 +714,8 @@ public abstract class TermuxSharedProperties {
     }
 
     public void dumpInternalPropertiesToLog() {
-        HashMap<String, Object> internalProperties = (HashMap<String, Object>) getInternalProperties();
+        if (Logger.getLogLevel() < Logger.LOG_LEVEL_VERBOSE) return;
+        Map<String, Object> internalProperties = getInternalProperties();
         StringBuilder internalPropertiesDump = new StringBuilder();
 
         internalPropertiesDump.append(mLabel).append(" Internal Properties:");

@@ -1,7 +1,6 @@
 package com.termux.shared.settings.properties;
 
 import android.content.Context;
-import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -179,8 +178,10 @@ public class SharedProperties {
      * @return Returns the {@link String} object. This will be {@code null} if key is not found.
      */
     public String getProperty(String key, boolean cached) {
+        if (key == null) return null;
+        if (!cached) return getProperty(mContext, mPropertiesFile, key, null, mSharedPropertiesParser);
         synchronized (mLock) {
-            return (String) getProperties(cached).get(key);
+            return mProperties.getProperty(key);
         }
     }
 
@@ -203,17 +204,17 @@ public class SharedProperties {
      * {@link #loadPropertiesFromDisk()} must be made before this.
      *
      * @param key The key to read from the {@link #mMap} object.
-     * @return Returns the {@link Object} object. This will be {@code null} if key is not found or
-     * if object was {@code null}. Use {@link HashMap#containsKey(Object)} to detect the later.
-     * situation.
+     * @return The cached value, or {@code null} for a missing key or an explicit null value.
      */
     public Object getInternalProperty(String key) {
+        return getInternalProperty(key, null);
+    }
+
+    /** A cached null is distinct from an absent key. Single-key reads do not copy the map. */
+    public Object getInternalProperty(String key, @Nullable Object defaultValue) {
         synchronized (mLock) {
-            // null keys are not allowed to be stored in mMap
-            if (key != null)
-                return getInternalProperties().get(key);
-            else
-                return null;
+            Object value = mMap.get(key);
+            return value != null || mMap.containsKey(key) ? value : defaultValue;
         }
     }
 
@@ -245,8 +246,7 @@ public class SharedProperties {
                 properties.load(new InputStreamReader(in, StandardCharsets.UTF_8));
             }
         } catch (Exception e) {
-            if (context != null)
-                Toast.makeText(context, "Could not open properties file \"" + propertiesFile.getAbsolutePath() + "\": " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Logger.showToast(context, "Could not open properties file \"" + propertiesFile.getAbsolutePath() + "\": " + e.getMessage(), true);
             Logger.logStackTraceWithMessage(LOG_TAG, "Error loading properties file \"" + propertiesFile.getAbsolutePath() + "\"", e);
             return null;
         }
@@ -307,7 +307,9 @@ public class SharedProperties {
      * @return Returns the {@link String} object. This will be {@code null} if key is not found.
      */
     public static String getProperty(Context context, File propertiesFile, String key, String def, @Nullable SharedPropertiesParser sharedPropertiesParser) {
-        return (String) getDefaultIfNull(getDefaultIfNull(getPropertiesFromFile(context, propertiesFile, sharedPropertiesParser), new Properties()).get(key), def);
+        if (key == null) return def;
+        Properties properties = getPropertiesFromFile(context, propertiesFile, sharedPropertiesParser);
+        return properties == null ? def : properties.getProperty(key, def);
     }
 
     /**
@@ -322,7 +324,7 @@ public class SharedProperties {
      * {@link SharedPropertiesParser#getInternalPropertyValueFromValue(Context,String,String)}.
      */
     public static Object getInternalProperty(Context context, File propertiesFile, String key, @NonNull SharedPropertiesParser sharedPropertiesParser) {
-        String value = (String) getDefaultIfNull(getPropertiesFromFile(context, propertiesFile, sharedPropertiesParser), new Properties()).get(key);
+        String value = getProperty(context, propertiesFile, key, null, sharedPropertiesParser);
 
         // Call the {@link SharedPropertiesParser#getInternalPropertyValueFromValue(Context,String,String)}
         // interface method to get the internal value to return.
