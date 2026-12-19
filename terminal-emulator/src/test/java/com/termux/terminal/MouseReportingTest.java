@@ -67,13 +67,42 @@ public class MouseReportingTest extends TerminalTestCase {
         mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, 5, 3, true);
         assertEquals("\033[<32;5;3M", mOutput.getOutputAndClear());
 
-        // Switching to 1000 clears 1002: both motion types are suppressed, clicks still work.
+        // Switching to 1000 clears 1002: all button-drag motion types (32/33/34) are suppressed, clicks still work.
         enterString("\033[?1000h");
         assertTrue(mTerminal.isMouseTrackingActive());
         mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, 5, 3, true);
+        mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_MIDDLE_BUTTON_MOVED, 5, 3, true);
+        mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_RIGHT_BUTTON_MOVED, 5, 3, true);
         assertEquals("", mOutput.getOutputAndClear());
         mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_LEFT_BUTTON, 2, 2, true);
         assertEquals("\033[<0;2;2M", mOutput.getOutputAndClear());
+    }
+
+    public void testMiddleAndRightButtonMotionRespectsDecset1002And1003() {
+        withTerminalSized(10, 5);
+        enterString("\033[?1002h\033[?1006h");
+        mOutput.getOutputAndClear();
+
+        mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_MIDDLE_BUTTON_MOVED, 4, 2, true);
+        assertEquals("\033[<33;4;2M", mOutput.getOutputAndClear());
+        mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_RIGHT_BUTTON_MOVED, 6, 3, true);
+        assertEquals("\033[<34;6;3M", mOutput.getOutputAndClear());
+
+        // DECSET 1003 also supports middle/right drag motion.
+        enterString("\033[?1003h");
+        mOutput.getOutputAndClear();
+        mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_MIDDLE_BUTTON_MOVED, 7, 4, true);
+        assertEquals("\033[<33;7;4M", mOutput.getOutputAndClear());
+        mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_RIGHT_BUTTON_MOVED, 8, 5, true);
+        assertEquals("\033[<34;8;5M", mOutput.getOutputAndClear());
+
+        // X10 encoding for 33 and 34 under DECSET 1002.
+        enterString("\033[?1006l\033[?1002h");
+        mOutput.getOutputAndClear();
+        mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_MIDDLE_BUTTON_MOVED, 3, 2, true);
+        assertEquals(x10(32 + 33, 3, 2), mOutput.getOutputAndClear());
+        mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_RIGHT_BUTTON_MOVED, 4, 2, true);
+        assertEquals(x10(32 + 34, 4, 2), mOutput.getOutputAndClear());
     }
 
     /** Hover motion (35) in the legacy X10 encoding. */

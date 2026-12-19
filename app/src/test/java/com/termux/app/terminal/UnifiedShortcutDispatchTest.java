@@ -1,0 +1,477 @@
+package com.termux.app.terminal;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Application;
+import android.graphics.Color;
+import android.view.Gravity;
+import android.view.KeyEvent;
+
+import androidx.drawerlayout.widget.DrawerLayout;
+
+import com.termux.R;
+import com.termux.app.TermuxActivity;
+import com.termux.app.terminal.io.TermuxTerminalExtraKeys;
+import com.termux.shared.settings.properties.SharedProperties;
+import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
+import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
+import com.termux.shared.termux.extrakeys.ExtraKeysView;
+import com.termux.shared.termux.extrakeys.SpecialButton;
+import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
+import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP;
+import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
+import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
+import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
+import com.termux.terminal.TerminalEmulator;
+import com.termux.terminal.TerminalSession;
+import com.termux.view.TerminalView;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.util.ReflectionHelpers;
+
+import java.io.File;
+import java.io.FileWriter;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * End-to-end tests for unified custom shortcut dispatch, sticky ExtraKeys modifier zero-side-effect
+ * peeking/consuming, {@code disable-hardware-keyboard-shortcuts} orthogonality, selection-copy
+ * priority, property hot-reload, and toolbar extra-key session actions.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(
+    application = Application.class,
+    sdk = 28,
+    shadows = UnifiedShortcutDispatchTest.TestPropertiesShadow.class,
+    instrumentedPackages = "com.termux.shared.settings.properties"
+)
+public class UnifiedShortcutDispatchTest {
+
+    @Rule
+    public TemporaryFolder folder = new TemporaryFolder();
+
+    @Implements(SharedProperties.class)
+    public static class TestPropertiesShadow {
+        static File file;
+
+        @Implementation
+        protected static File getPropertiesFileFromList(List<String> paths, String tag) {
+            return file;
+        }
+    }
+
+    private static final class RecordingSessionClient extends TermuxTerminalSessionActivityClient {
+        final List<String> events = new ArrayList<>();
+
+        RecordingSessionClient(TermuxActivity activity) {
+            super(activity);
+        }
+
+        @Override
+        public void addNewSession(boolean isFailSafe, String sessionName) {
+            events.add("create");
+        }
+
+        @Override
+        public void switchToSession(boolean forward) {
+            events.add(forward ? "next" : "prev");
+        }
+
+        @Override
+        public void switchToSession(int index) {
+            events.add("switch:" + index);
+        }
+
+        @Override
+        public void renameSession(TerminalSession sessionToRename) {
+            events.add("rename");
+        }
+
+        @Override
+        public void onPasteTextFromClipboard(TerminalSession session) {
+            events.add("paste");
+        }
+
+        @Override
+        public void removeFinishedSession(TerminalSession finishedSession) {
+            events.add("remove-finished");
+        }
+    }
+
+    private static final class RecordingViewClient extends TermuxTerminalViewClient {
+        final List<String> actions = new ArrayList<>();
+        boolean forceSelectingText;
+        int copySelectionCount;
+
+        RecordingViewClient(TermuxActivity activity, TermuxTerminalSessionActivityClient sessionClient) {
+            super(activity, sessionClient);
+        }
+
+        @Override
+        public void onToggleSoftKeyboardRequest() {
+            actions.add("toggle-keyboard");
+        }
+
+        @Override
+        public void showUrlSelection() {
+            actions.add("select-url");
+        }
+
+        @Override
+        public void copyLastCommandOutput() {
+            actions.add("copy-last-output");
+        }
+
+        @Override
+        public void changeFontSize(boolean increase) {
+            actions.add(increase ? "font+" : "font-");
+        }
+
+        @Override
+        public boolean onKeyDownWhileSelectingText(int keyCode, KeyEvent e) {
+            return super.onKeyDownWhileSelectingText(keyCode, e);
+        }
+    }
+
+    private File propsFile;
+    private TermuxActivity activity;
+    private TermuxAppSharedProperties properties;
+    private TerminalView terminalView;
+    private ExtraKeysView extraKeysView;
+    private RecordingSessionClient sessionClient;
+    private RecordingViewClient viewClient;
+    private TerminalSession session;
+    private DrawerLayout drawerLayout;
+    private boolean drawerOpen;
+
+    @Before
+    public void setUp() throws Exception {
+        propsFile = folder.newFile("termux.properties");
+        TestPropertiesShadow.file = propsFile;
+        Application app = RuntimeEnvironment.getApplication();
+        TermuxAppSharedProperties.init(app);
+        properties = TermuxAppSharedProperties.getProperties();
+
+        activity = Robolectric.buildActivity(TermuxActivity.class).get();
+        TermuxAppSharedPreferences prefs = TermuxAppSharedPreferences.build(app);
+        assertNotNull(prefs);
+        prefs.setCtrlVPasteMode(TERMUX_APP.VALUE_CTRL_V_PASTE_ALWAYS);
+
+        terminalView = new TerminalView(activity, null);
+        terminalView.setFocusable(true);
+        terminalView.setFocusableInTouchMode(true);
+        terminalView.setTextSize(20);
+        ReflectionHelpers.setField(terminalView.mRenderer, "mFontLineSpacing", 20);
+        ReflectionHelpers.setField(terminalView.mRenderer, "mFontLineSpacingAndAscent", 4);
+        ReflectionHelpers.setField(terminalView.mRenderer, "mFontWidth", 10f);
+
+        extraKeysView = new ExtraKeysView(activity, null);
+        extraKeysView.setButtonColors(Color.WHITE, Color.CYAN, Color.BLACK, Color.DKGRAY);
+        extraKeysView.reload(
+            new ExtraKeysInfo("[[\"CTRL\",\"ALT\",\"SHIFT\",\"NEXT_SESSION\",\"PREV_SESSION\",\"RENAME_SESSION\"]]",
+                "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES),
+            40f);
+
+        drawerOpen = false;
+        drawerLayout = new DrawerLayout(activity) {
+            @Override
+            public boolean isDrawerOpen(int drawerGravity) {
+                return drawerOpen;
+            }
+
+            @Override
+            public void openDrawer(int gravity) {
+                drawerOpen = true;
+            }
+
+            @Override
+            public void closeDrawer(int gravity) {
+                drawerOpen = false;
+            }
+
+            @Override
+            public void closeDrawers() {
+                drawerOpen = false;
+            }
+        };
+        drawerLayout.setId(R.id.drawer_layout);
+        drawerLayout.addView(terminalView);
+        activity.setContentView(drawerLayout);
+
+        sessionClient = new RecordingSessionClient(activity);
+        viewClient = new RecordingViewClient(activity, sessionClient);
+        terminalView.setTerminalViewClient(viewClient);
+
+        TermuxTerminalSessionClientBase baseClient = new TermuxTerminalSessionClientBase();
+        session = new TerminalSession("/unused", "/", new String[0], new String[0], 100, baseClient);
+        ReflectionHelpers.setField(session, "mShellPid", 424242);
+        ReflectionHelpers.setField(session, "mEmulator", new TerminalEmulator(session, 40, 10, 10, 20, 100, baseClient));
+        terminalView.attachSession(session);
+        terminalView.mEmulator = session.getEmulator();
+
+        ReflectionHelpers.setField(activity, "mProperties", properties);
+        ReflectionHelpers.setField(activity, "mPreferences", prefs);
+        ReflectionHelpers.setField(activity, "mTerminalView", terminalView);
+        ReflectionHelpers.setField(activity, "mExtraKeysView", extraKeysView);
+        ReflectionHelpers.setField(activity, "mTermuxTerminalViewClient", viewClient);
+        ReflectionHelpers.setField(activity, "mTermuxTerminalSessionActivityClient", sessionClient);
+    }
+
+    @After
+    public void tearDown() {
+        TestPropertiesShadow.file = null;
+    }
+
+    private void applyProperties(String content) throws Exception {
+        try (FileWriter fw = new FileWriter(propsFile, false)) {
+            fw.write(content);
+        }
+        properties.loadTermuxPropertiesFromDisk();
+        viewClient.onReloadProperties();
+    }
+
+    private static KeyEvent keyDown(int keyCode, int metaState) {
+        return new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, keyCode, 0, metaState);
+    }
+
+    private void latchExtraKey(SpecialButton button) {
+        extraKeysView.getSpecialButtons().get(button).setIsActive(true);
+    }
+
+    private boolean isExtraKeyActive(SpecialButton button) {
+        Boolean state = extraKeysView.readSpecialButton(button, false);
+        return Boolean.TRUE.equals(state);
+    }
+
+    @Test
+    public void exactModifierIsolationPreventsMisfireOnExtraModifiers() throws Exception {
+        applyProperties("shortcut.create-session = ctrl+n\n");
+
+        // Exact Ctrl+N hits custom create-session.
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_N,
+            keyDown(KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON), session));
+        assertEquals(1, sessionClient.events.size());
+        assertEquals("create", sessionClient.events.get(0));
+        sessionClient.events.clear();
+
+        // Ctrl+Shift+N must NOT trigger ctrl+n.
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_N,
+            keyDown(KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON), session));
+        assertTrue(sessionClient.events.isEmpty());
+
+        // Ctrl+Alt+N must NOT trigger custom ctrl+n; it falls back to built-in Ctrl+Alt+N (next session).
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_N,
+            keyDown(KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON), session));
+        assertEquals(1, sessionClient.events.size());
+        assertEquals("next", sessionClient.events.get(0));
+    }
+
+    @Test
+    public void stickyExtraKeysCtrlPreservedOnMissAndConsumedOnlyOnMatch() throws Exception {
+        applyProperties("shortcut.create-session = ctrl+t\n");
+
+        // Latch CTRL, press an unbound key 'X': must return false and NOT clear the latch!
+        latchExtraKey(SpecialButton.CTRL);
+        assertTrue(isExtraKeyActive(SpecialButton.CTRL));
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_X, keyDown(KeyEvent.KEYCODE_X, 0), session));
+        assertTrue("Sticky CTRL latch must remain intact when no shortcut matched", isExtraKeyActive(SpecialButton.CTRL));
+        assertTrue(sessionClient.events.isEmpty());
+
+        // Now press bound key 'T' with the still-active sticky CTRL: must match and clear latch!
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_T, keyDown(KeyEvent.KEYCODE_T, 0), session));
+        assertEquals(1, sessionClient.events.size());
+        assertEquals("create", sessionClient.events.get(0));
+        assertFalse("Sticky CTRL latch must be cleared after matching a shortcut", isExtraKeyActive(SpecialButton.CTRL));
+
+        // Unbound arrow key with sticky CTRL passes through TerminalView.onKeyDown cleanly and
+        // TerminalView itself consumes the latch (proving zero side-effect interference).
+        latchExtraKey(SpecialButton.CTRL);
+        assertTrue(terminalView.onKeyDown(KeyEvent.KEYCODE_DPAD_LEFT, keyDown(KeyEvent.KEYCODE_DPAD_LEFT, 0)));
+        assertFalse("TerminalView should have consumed the untouched CTRL latch", isExtraKeyActive(SpecialButton.CTRL));
+    }
+
+    @Test
+    public void disableHardwareKeyboardShortcutsGatesBuiltInsButAllowsCustomShortcuts() throws Exception {
+        applyProperties(
+            "disable-hardware-keyboard-shortcuts = true\n" +
+            "shortcut.create-session = ctrl+shift+t\n" +
+            "shortcut.switch-session-3 = alt+3\n" +
+            "shortcut.rename-session = f5\n" +
+            "shortcut.next-session = ctrl+j\n"
+        );
+
+        // Built-in Ctrl+Alt+C, Ctrl+Alt+N, Ctrl+Shift+V are all blocked when disabled.
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_C,
+            keyDown(KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON), session));
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_N,
+            keyDown(KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON), session));
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_V,
+            keyDown(KeyEvent.KEYCODE_V, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON), session));
+        assertTrue(sessionClient.events.isEmpty());
+
+        // Explicit user shortcuts work across both hardware onKeyDown and soft/extra-keys onCodePoint!
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_T,
+            keyDown(KeyEvent.KEYCODE_T, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON), session));
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_3,
+            keyDown(KeyEvent.KEYCODE_3, KeyEvent.META_ALT_ON), session));
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_F5, keyDown(KeyEvent.KEYCODE_F5, 0), session));
+        assertTrue(viewClient.onCodePoint('j', true, false, false, session));
+
+        assertEquals(4, sessionClient.events.size());
+        assertEquals("create", sessionClient.events.get(0));
+        assertEquals("switch:2", sessionClient.events.get(1));
+        assertEquals("rename", sessionClient.events.get(2));
+        assertEquals("next", sessionClient.events.get(3));
+    }
+
+    @Test
+    public void selectionCopyTakesPriorityOverCustomCtrlCBinding() throws Exception {
+        applyProperties(
+            "disable-hardware-keyboard-shortcuts = true\n" +
+            "shortcut.create-session = ctrl+c\n"
+        );
+
+        // Put text on screen and enter text selection mode.
+        byte[] content = "hello selection\r\n".getBytes();
+        session.getEmulator().append(content, content.length);
+        terminalView.startTextSelectionMode(
+            android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, 10f, 10f, 0));
+        assertTrue(terminalView.isSelectingText());
+        // Advance past TextSelectionCursorController's 300ms post-show hide guard.
+        ReflectionHelpers.setField(
+            ReflectionHelpers.getField(terminalView, "mTextSelectionCursorController"), "mShowStartTime", 0L);
+
+        // Hardware Ctrl+C while selecting must copy selection, NOT trigger custom create-session.
+        assertTrue(terminalView.onKeyDown(KeyEvent.KEYCODE_C,
+            keyDown(KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON)));
+        assertTrue("Custom shortcut must not fire when selection copy handles Ctrl+C", sessionClient.events.isEmpty());
+        assertFalse("Selection should finish after copy", terminalView.isSelectingText());
+
+        // Also verify onCodePoint path when selecting text.
+        terminalView.startTextSelectionMode(
+            android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, 10f, 10f, 0));
+        assertTrue(terminalView.isSelectingText());
+        ReflectionHelpers.setField(
+            ReflectionHelpers.getField(terminalView, "mTextSelectionCursorController"), "mShowStartTime", 0L);
+        assertTrue(viewClient.onCodePoint('c', true, false, false, session));
+        assertTrue(sessionClient.events.isEmpty());
+        assertFalse(terminalView.isSelectingText());
+    }
+
+    @Test
+    public void hotReloadUpdatesAndClearsShortcutsAtomically() throws Exception {
+        applyProperties("shortcut.create-session = ctrl+t\n");
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_T, keyDown(KeyEvent.KEYCODE_T, KeyEvent.META_CTRL_ON), session));
+        assertEquals(1, sessionClient.events.size());
+        sessionClient.events.clear();
+
+        // Rebind to alt+n and disable via none on subsequent reload.
+        applyProperties("shortcut.create-session = alt+n\n");
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_T, keyDown(KeyEvent.KEYCODE_T, KeyEvent.META_CTRL_ON), session));
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_N, keyDown(KeyEvent.KEYCODE_N, KeyEvent.META_ALT_ON), session));
+        assertEquals(1, sessionClient.events.size());
+        sessionClient.events.clear();
+
+        applyProperties("shortcut.create-session = none\n");
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_N, keyDown(KeyEvent.KEYCODE_N, KeyEvent.META_ALT_ON), session));
+        assertTrue(sessionClient.events.isEmpty());
+    }
+
+    @Test
+    public void extendedActionsAndExtraKeysToolbarShareUnifiedDispatch() throws Exception {
+        applyProperties(
+            "shortcut.toggle-keyboard = f2\n" +
+            "shortcut.toggle-drawer = f3\n" +
+            "shortcut.paste = f4\n" +
+            "shortcut.copy-last-output = f6\n" +
+            "shortcut.select-url = f7\n" +
+            "shortcut.font-size-increase = ctrl++\n" +
+            "shortcut.font-size-decrease = ctrl+-\n" +
+            "shortcut.switch-session-8 = alt+8\n" +
+            "shortcut.previous-prompt = ctrl+alt+p\n"
+        );
+
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_F2, keyDown(KeyEvent.KEYCODE_F2, 0), session));
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_F3, keyDown(KeyEvent.KEYCODE_F3, 0), session));
+        assertTrue(drawerOpen);
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_F3, keyDown(KeyEvent.KEYCODE_F3, 0), session));
+        assertFalse(drawerOpen);
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_F4, keyDown(KeyEvent.KEYCODE_F4, 0), session));
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_F6, keyDown(KeyEvent.KEYCODE_F6, 0), session));
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_F7, keyDown(KeyEvent.KEYCODE_F7, 0), session));
+        // US keyboard Shift+= produces '+' under Ctrl+Shift+= -> matches ctrl++ via shifted-symbol fallback.
+        KeyEvent ctrlShiftEquals = new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_EQUALS, 0,
+            KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON) {
+            @Override
+            public int getUnicodeChar(int metaState) {
+                return (metaState & KeyEvent.META_SHIFT_ON) != 0 ? '+' : '=';
+            }
+        };
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_EQUALS, ctrlShiftEquals, session));
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_MINUS,
+            keyDown(KeyEvent.KEYCODE_MINUS, KeyEvent.META_CTRL_ON), session));
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_8,
+            keyDown(KeyEvent.KEYCODE_8, KeyEvent.META_ALT_ON), session));
+
+        // Custom previous-prompt bound to ctrl+alt+p with no prompts: must return false and NOT
+        // fall through to built-in Ctrl+Alt+P (previous session)!
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_P,
+            keyDown(KeyEvent.KEYCODE_P, KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON), session));
+
+        assertEquals(5, viewClient.actions.size());
+        assertEquals("toggle-keyboard", viewClient.actions.get(0));
+        assertEquals("copy-last-output", viewClient.actions.get(1));
+        assertEquals("select-url", viewClient.actions.get(2));
+        assertEquals("font+", viewClient.actions.get(3));
+        assertEquals("font-", viewClient.actions.get(4));
+        assertEquals(2, sessionClient.events.size());
+        assertEquals("paste", sessionClient.events.get(0));
+        assertEquals("switch:7", sessionClient.events.get(1));
+
+        // Verify ExtraKeys display labels and unified toolbar dispatch for NEXT/PREV/RENAME_SESSION.
+        ExtraKeysInfo info = new ExtraKeysInfo(
+            "[[\"NEXT_SESSION\",\"PREV_SESSION\",\"RENAME_SESSION\"]]",
+            "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
+        assertEquals("S→", info.getMatrix()[0][0].getDisplay());
+        assertEquals("S←", info.getMatrix()[0][1].getDisplay());
+        assertEquals("REN", info.getMatrix()[0][2].getDisplay());
+
+        sessionClient.events.clear();
+        TermuxTerminalExtraKeys extraKeys = new TermuxTerminalExtraKeys(activity, terminalView, viewClient, sessionClient);
+        extraKeys.onTerminalExtraKeyButtonClick(null, "NEXT_SESSION", false, false, false, false);
+        extraKeys.onTerminalExtraKeyButtonClick(null, "PREV_SESSION", false, false, false, false);
+        extraKeys.onTerminalExtraKeyButtonClick(null, "RENAME_SESSION", false, false, false, false);
+        assertEquals(3, sessionClient.events.size());
+        assertEquals("next", sessionClient.events.get(0));
+        assertEquals("prev", sessionClient.events.get(1));
+        assertEquals("rename", sessionClient.events.get(2));
+
+        // Sanity check: MAP_SESSION_SHORTCUTS covers all 22 configurable actions.
+        assertEquals(22, TermuxPropertyConstants.MAP_SESSION_SHORTCUTS.size());
+    }
+
+    @Test
+    public void virtualFnChordPrecedesCustomShortcuts() throws Exception {
+        applyProperties("shortcut.create-session = ctrl+w\n");
+        viewClient.mVirtualFnKeyDown = true;
+        // onKeyDown must yield while Volume-Up virtual Fn is held so onCodePoint can map 'w' to UP arrow.
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_W, keyDown(KeyEvent.KEYCODE_W, KeyEvent.META_CTRL_ON), session));
+        assertTrue(sessionClient.events.isEmpty());
+        viewClient.mVirtualFnKeyDown = false;
+    }
+}

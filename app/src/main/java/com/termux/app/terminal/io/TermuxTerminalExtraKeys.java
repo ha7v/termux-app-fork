@@ -1,14 +1,11 @@
 package com.termux.app.terminal.io;
 
-import android.annotation.SuppressLint;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.Gravity;
 import android.view.View;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.drawerlayout.widget.DrawerLayout;
 
 import com.termux.app.TermuxActivity;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
@@ -35,6 +32,9 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
 
     private static final String LOG_TAG = "TermuxTerminalExtraKeys";
     private static final String KEY_NEW_SESSION = "NEW_SESSION";
+    private static final String KEY_NEXT_SESSION = "NEXT_SESSION";
+    private static final String KEY_PREV_SESSION = "PREV_SESSION";
+    private static final String KEY_RENAME_SESSION = "RENAME_SESSION";
     private static final String KEY_KILL_SESSION = "KILL_SESSION";
     private static final long KILL_SESSION_ARM_TIMEOUT_MS = 2000L;
 
@@ -100,35 +100,48 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
         return mExtraKeysInfo;
     }
 
-    @SuppressLint("RtlHardcoded")
     @Override
     public void onTerminalExtraKeyButtonClick(View view, String key, boolean ctrlDown, boolean altDown, boolean shiftDown, boolean fnDown) {
         if (!KEY_KILL_SESSION.equals(key)) {
             disarmKillSession();
         }
-        if ("KEYBOARD".equals(key)) {
-            if(mTermuxTerminalViewClient != null)
-                mTermuxTerminalViewClient.onToggleSoftKeyboardRequest();
-        } else if ("DRAWER".equals(key)) {
-            DrawerLayout drawerLayout = mTermuxTerminalViewClient.getActivity().getDrawer();
-            if (drawerLayout.isDrawerOpen(Gravity.LEFT))
-                drawerLayout.closeDrawer(Gravity.LEFT);
-            else
-                drawerLayout.openDrawer(Gravity.LEFT);
-        } else if ("PASTE".equals(key)) {
-            if(mTermuxTerminalSessionActivityClient != null)
-                mTermuxTerminalSessionActivityClient.onPasteTextFromClipboard(null);
-        } else if ("SCROLL".equals(key)) {
-            TerminalView terminalView = mTermuxTerminalViewClient.getActivity().getTerminalView();
+        int shortcutAction = resolveExtraKeyShortcutAction(key);
+        if (shortcutAction != 0) {
+            if (mTermuxTerminalViewClient != null) {
+                mTermuxTerminalViewClient.performShortcutAction(shortcutAction, mActivity != null ? mActivity.getCurrentSession() : null);
+            }
+            return;
+        }
+        if ("SCROLL".equals(key)) {
+            TerminalView terminalView = mTermuxTerminalViewClient != null ? mTermuxTerminalViewClient.getActivity().getTerminalView() : null;
             if (terminalView != null && terminalView.mEmulator != null)
                 terminalView.mEmulator.toggleAutoScrollDisabled();
-        } else if (KEY_NEW_SESSION.equals(key)) {
-            if (mTermuxTerminalSessionActivityClient != null)
-                mTermuxTerminalSessionActivityClient.addNewSession(false, null);
         } else if (KEY_KILL_SESSION.equals(key)) {
             handleKillSessionKey();
         } else {
             super.onTerminalExtraKeyButtonClick(view, key, ctrlDown, altDown, shiftDown, fnDown);
+        }
+    }
+
+    static int resolveExtraKeyShortcutAction(@Nullable String key) {
+        if (key == null) return 0;
+        switch (key) {
+            case "KEYBOARD":
+                return TermuxPropertyConstants.ACTION_SHORTCUT_TOGGLE_KEYBOARD;
+            case "DRAWER":
+                return TermuxPropertyConstants.ACTION_SHORTCUT_TOGGLE_DRAWER;
+            case "PASTE":
+                return TermuxPropertyConstants.ACTION_SHORTCUT_PASTE;
+            case KEY_NEW_SESSION:
+                return TermuxPropertyConstants.ACTION_SHORTCUT_CREATE_SESSION;
+            case KEY_NEXT_SESSION:
+                return TermuxPropertyConstants.ACTION_SHORTCUT_NEXT_SESSION;
+            case KEY_PREV_SESSION:
+                return TermuxPropertyConstants.ACTION_SHORTCUT_PREVIOUS_SESSION;
+            case KEY_RENAME_SESSION:
+                return TermuxPropertyConstants.ACTION_SHORTCUT_RENAME_SESSION;
+            default:
+                return 0;
         }
     }
 

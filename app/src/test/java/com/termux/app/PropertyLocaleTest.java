@@ -52,6 +52,14 @@ public class PropertyLocaleTest {
         String key = TermuxPropertyConstants.KEY_SHORTCUT_CREATE_SESSION;
         assertEquals(Integer.valueOf('i'), TermuxSharedProperties.getCodePointForSessionShortcuts(key, " Ctrl + I "));
         assertEquals(Integer.valueOf('i'), TermuxSharedProperties.getCodePointForSessionShortcuts(key, "ctrl+i"));
+        assertEquals(Integer.valueOf('+'), TermuxSharedProperties.getCodePointForSessionShortcuts(key, "ctrl++"));
+        // Valid UTF-16 high+low surrogate pair (U+1F600) must decode to its supplementary code point.
+        assertEquals(Integer.valueOf(0x1F600), TermuxSharedProperties.getCodePointForSessionShortcuts(key, "ctrl+\uD83D\uDE00"));
+        // Reversed or unpaired surrogates and multi-character triggers must be rejected.
+        assertNull(TermuxSharedProperties.getCodePointForSessionShortcuts(key, "ctrl+\uDE00\uD83D"));
+        assertNull(TermuxSharedProperties.getCodePointForSessionShortcuts(key, "ctrl+\uD83D"));
+        assertNull(TermuxSharedProperties.getCodePointForSessionShortcuts(key, "ctrl+\uDE00"));
+        assertNull(TermuxSharedProperties.getCodePointForSessionShortcuts(key, "ctrl+ab"));
         assertNull(TermuxSharedProperties.getCodePointForSessionShortcuts(key, "Alt+I"));
         assertNull(TermuxSharedProperties.getCodePointForSessionShortcuts(key, null));
     }

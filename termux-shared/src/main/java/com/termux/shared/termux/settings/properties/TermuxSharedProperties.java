@@ -269,13 +269,6 @@ public abstract class TermuxSharedProperties {
             case TermuxPropertyConstants.KEY_EXTRA_KEYS_CORNER_SPREAD:
                 return (float) getExtraKeysCornerSpreadInternalPropertyValueFromValue(value);
 
-            /* Integer (may be null) */
-            case TermuxPropertyConstants.KEY_SHORTCUT_CREATE_SESSION:
-            case TermuxPropertyConstants.KEY_SHORTCUT_NEXT_SESSION:
-            case TermuxPropertyConstants.KEY_SHORTCUT_PREVIOUS_SESSION:
-            case TermuxPropertyConstants.KEY_SHORTCUT_RENAME_SESSION:
-                return (Integer) getCodePointForSessionShortcuts(key, value);
-
             /* String (may be null) */
             case TermuxPropertyConstants.KEY_BACK_KEY_BEHAVIOUR:
                 return (String) getBackKeyBehaviourInternalPropertyValueFromValue(value);
@@ -293,6 +286,10 @@ public abstract class TermuxSharedProperties {
                 return (String) getVolumeKeysBehaviourInternalPropertyValueFromValue(value);
 
             default:
+                if (TermuxPropertyConstants.MAP_SESSION_SHORTCUTS.containsKey(key)) {
+                    ShortcutKeySpec spec = getShortcutKeySpecForProperty(key, value);
+                    return spec != null ? spec.toString() : null;
+                }
                 // default false boolean behaviour
                 if (TermuxPropertyConstants.TERMUX_DEFAULT_FALSE_BOOLEAN_BEHAVIOUR_PROPERTIES_LIST.contains(key))
                     return (boolean) SharedProperties.getBooleanValueForStringValue(key, value, false, true, LOG_TAG);
@@ -461,35 +458,51 @@ public abstract class TermuxSharedProperties {
     }
 
     /**
-     * Returns the code point for the value if key is not {@code null} and value is not {@code null} and is valid,
-     * otherwise returns {@code null}.
+     * Parses a {@code shortcut.*} property value into a {@link ShortcutKeySpec}, logging an error
+     * and returning {@code null} when the value is invalid or violates the self-lockout guardrail.
+     * Blank values and explicit {@code none}/{@code disabled} return {@code null} without logging.
+     */
+    public static ShortcutKeySpec getShortcutKeySpecForProperty(String key, String value) {
+        if (key == null || value == null) return null;
+        ShortcutKeySpec.ParseResult result = ShortcutKeySpec.parseWithError(value);
+        if (result.isError()) {
+            Logger.logError(LOG_TAG, "Invalid keyboard shortcut '" + key + "': " + result.error);
+            return null;
+        }
+        return result.spec;
+    }
+
+    /**
+     * Returns the code point for the value if key is not {@code null} and value is not {@code null} and is valid
+     * {@code Ctrl+<single code point>}, otherwise returns {@code null}.
      *
      * @param key The key for session shortcut.
      * @param value The {@link String} value to convert.
-     * @return Returns the internal value for value.
+     * @return Returns the internal code point for value.
      */
     public static Integer getCodePointForSessionShortcuts(String key, String value) {
         if (key == null) return null;
         if (value == null) return null;
-        String[] parts = value.toLowerCase(Locale.ROOT).trim().split("\\+");
-        String input = parts.length == 2 ? parts[1].trim() : null;
-        if (!(parts.length == 2 && parts[0].trim().equals("ctrl")) || input.isEmpty() || input.length() > 2) {
+        String trimmed = value.trim();
+        int plusIdx = trimmed.indexOf('+');
+        if (plusIdx <= 0) {
+            Logger.logError(LOG_TAG, "Keyboard shortcut '" + key + "' is not Ctrl+<something>");
+            return null;
+        }
+        String modifier = trimmed.substring(0, plusIdx).trim().toLowerCase(Locale.ROOT);
+        String input = trimmed.substring(plusIdx + 1).trim();
+        if (!"ctrl".equals(modifier)) {
             Logger.logError(LOG_TAG, "Keyboard shortcut '" + key + "' is not Ctrl+<something>");
             return null;
         }
 
-        char c = input.charAt(0);
-        int codePoint = c;
-        if (Character.isLowSurrogate(c)) {
-            if (input.length() != 2 || Character.isHighSurrogate(input.charAt(1))) {
-                Logger.logError(LOG_TAG, "Keyboard shortcut '" + key + "' is not Ctrl+<something>");
-                return null;
-            } else {
-                codePoint = Character.toCodePoint(input.charAt(1), c);
-            }
+        Integer codePoint = ShortcutKeySpec.parseSingleCodePoint(input);
+        if (codePoint == null) {
+            Logger.logError(LOG_TAG, "Keyboard shortcut '" + key + "' is not Ctrl+<something>");
+            return null;
         }
 
-        return codePoint;
+        return ShortcutKeySpec.normalizeCodePoint(codePoint);
     }
 
     /**
@@ -690,6 +703,24 @@ public abstract class TermuxSharedProperties {
 
     public boolean areVirtualVolumeKeysDisabled() {
         return (boolean) TermuxPropertyConstants.IVALUE_VOLUME_KEY_BEHAVIOUR_VOLUME.equals(getInternalPropertyValue(TermuxPropertyConstants.KEY_VOLUME_KEYS_BEHAVIOUR, true));
+    }
+
+    /**
+     * Returns the parsed {@link ShortcutKeySpec} for a cached {@code shortcut.*} property key,
+     * or {@code null} if unset, explicitly disabled, or invalid.
+     */
+    public ShortcutKeySpec getShortcutKeySpec(String key) {
+        Object value = getInternalPropertyValue(key, true);
+        if (value instanceof ShortcutKeySpec) {
+            return (ShortcutKeySpec) value;
+        }
+        if (value instanceof String) {
+            return ShortcutKeySpec.parse((String) value);
+        }
+        if (value instanceof Integer) {
+            return ShortcutKeySpec.ofCodePoint(ShortcutKeySpec.MOD_CTRL, (Integer) value);
+        }
+        return null;
     }
 
 

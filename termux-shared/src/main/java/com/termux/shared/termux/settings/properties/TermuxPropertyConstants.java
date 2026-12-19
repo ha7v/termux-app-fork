@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Set;
 
 /*
- * Version: v0.18.0
+ * Version: v0.19.0
  * SPDX-License-Identifier: MIT
  *
  * Changelog
@@ -81,6 +81,9 @@ import java.util.Set;
  *
  * - 0.18.0 (2022-06-13)
  *      - Add `KEY_DISABLE_FILE_SHARE_RECEIVER` and `KEY_DISABLE_FILE_VIEW_RECEIVER`.
+ *
+ * - 0.19.0 (2026-12-19)
+ *      - Expand configurable `shortcut.*` action keys for unified shortcut dispatch.
  */
 
 /**
@@ -276,7 +279,7 @@ public final class TermuxPropertyConstants {
 
 
 
-    /* Integer */
+    /* ShortcutKeySpec */
 
     /** Defines the key for create session shortcut */
     public static final String KEY_SHORTCUT_CREATE_SESSION =  "shortcut.create-session"; // Default: "shortcut.create-session"
@@ -286,19 +289,76 @@ public final class TermuxPropertyConstants {
     public static final String KEY_SHORTCUT_PREVIOUS_SESSION =  "shortcut.previous-session"; // Default: "shortcut.previous-session"
     /** Defines the key for rename session shortcut */
     public static final String KEY_SHORTCUT_RENAME_SESSION =  "shortcut.rename-session"; // Default: "shortcut.rename-session"
+    /** Defines the keys for switching directly to sessions 1..8 (bounded by MAX_SESSIONS). */
+    public static final String KEY_SHORTCUT_SWITCH_SESSION_1 = "shortcut.switch-session-1";
+    public static final String KEY_SHORTCUT_SWITCH_SESSION_2 = "shortcut.switch-session-2";
+    public static final String KEY_SHORTCUT_SWITCH_SESSION_3 = "shortcut.switch-session-3";
+    public static final String KEY_SHORTCUT_SWITCH_SESSION_4 = "shortcut.switch-session-4";
+    public static final String KEY_SHORTCUT_SWITCH_SESSION_5 = "shortcut.switch-session-5";
+    public static final String KEY_SHORTCUT_SWITCH_SESSION_6 = "shortcut.switch-session-6";
+    public static final String KEY_SHORTCUT_SWITCH_SESSION_7 = "shortcut.switch-session-7";
+    public static final String KEY_SHORTCUT_SWITCH_SESSION_8 = "shortcut.switch-session-8";
+    /** Defines the keys for jumping to previous/next shell prompt (OSC 133). */
+    public static final String KEY_SHORTCUT_PREVIOUS_PROMPT = "shortcut.previous-prompt";
+    public static final String KEY_SHORTCUT_NEXT_PROMPT = "shortcut.next-prompt";
+    /** Defines the keys for UI, clipboard, URL, font size, and context menu shortcuts. */
+    public static final String KEY_SHORTCUT_TOGGLE_KEYBOARD = "shortcut.toggle-keyboard";
+    public static final String KEY_SHORTCUT_TOGGLE_DRAWER = "shortcut.toggle-drawer";
+    public static final String KEY_SHORTCUT_PASTE = "shortcut.paste";
+    public static final String KEY_SHORTCUT_COPY_LAST_OUTPUT = "shortcut.copy-last-output";
+    public static final String KEY_SHORTCUT_SELECT_URL = "shortcut.select-url";
+    public static final String KEY_SHORTCUT_FONT_SIZE_INCREASE = "shortcut.font-size-increase";
+    public static final String KEY_SHORTCUT_FONT_SIZE_DECREASE = "shortcut.font-size-decrease";
+    public static final String KEY_SHORTCUT_CONTEXT_MENU = "shortcut.context-menu";
 
     public static final int ACTION_SHORTCUT_CREATE_SESSION = 1;
     public static final int ACTION_SHORTCUT_NEXT_SESSION = 2;
     public static final int ACTION_SHORTCUT_PREVIOUS_SESSION = 3;
     public static final int ACTION_SHORTCUT_RENAME_SESSION = 4;
+    public static final int ACTION_SHORTCUT_SWITCH_SESSION_1 = 5;
+    public static final int ACTION_SHORTCUT_SWITCH_SESSION_2 = 6;
+    public static final int ACTION_SHORTCUT_SWITCH_SESSION_3 = 7;
+    public static final int ACTION_SHORTCUT_SWITCH_SESSION_4 = 8;
+    public static final int ACTION_SHORTCUT_SWITCH_SESSION_5 = 9;
+    public static final int ACTION_SHORTCUT_SWITCH_SESSION_6 = 10;
+    public static final int ACTION_SHORTCUT_SWITCH_SESSION_7 = 11;
+    public static final int ACTION_SHORTCUT_SWITCH_SESSION_8 = 12;
+    public static final int ACTION_SHORTCUT_PREVIOUS_PROMPT = 13;
+    public static final int ACTION_SHORTCUT_NEXT_PROMPT = 14;
+    public static final int ACTION_SHORTCUT_TOGGLE_KEYBOARD = 15;
+    public static final int ACTION_SHORTCUT_TOGGLE_DRAWER = 16;
+    public static final int ACTION_SHORTCUT_PASTE = 17;
+    public static final int ACTION_SHORTCUT_COPY_LAST_OUTPUT = 18;
+    public static final int ACTION_SHORTCUT_SELECT_URL = 19;
+    public static final int ACTION_SHORTCUT_FONT_SIZE_INCREASE = 20;
+    public static final int ACTION_SHORTCUT_FONT_SIZE_DECREASE = 21;
+    public static final int ACTION_SHORTCUT_CONTEXT_MENU = 22;
 
-    /** Defines the bidirectional map for session shortcut values and their internal actions */
+    /** Defines the bidirectional map for shortcut property keys and their internal actions */
     public static final ImmutableBiMap<String, Integer> MAP_SESSION_SHORTCUTS =
         new ImmutableBiMap.Builder<String, Integer>()
             .put(KEY_SHORTCUT_CREATE_SESSION, ACTION_SHORTCUT_CREATE_SESSION)
             .put(KEY_SHORTCUT_NEXT_SESSION, ACTION_SHORTCUT_NEXT_SESSION)
             .put(KEY_SHORTCUT_PREVIOUS_SESSION, ACTION_SHORTCUT_PREVIOUS_SESSION)
             .put(KEY_SHORTCUT_RENAME_SESSION, ACTION_SHORTCUT_RENAME_SESSION)
+            .put(KEY_SHORTCUT_SWITCH_SESSION_1, ACTION_SHORTCUT_SWITCH_SESSION_1)
+            .put(KEY_SHORTCUT_SWITCH_SESSION_2, ACTION_SHORTCUT_SWITCH_SESSION_2)
+            .put(KEY_SHORTCUT_SWITCH_SESSION_3, ACTION_SHORTCUT_SWITCH_SESSION_3)
+            .put(KEY_SHORTCUT_SWITCH_SESSION_4, ACTION_SHORTCUT_SWITCH_SESSION_4)
+            .put(KEY_SHORTCUT_SWITCH_SESSION_5, ACTION_SHORTCUT_SWITCH_SESSION_5)
+            .put(KEY_SHORTCUT_SWITCH_SESSION_6, ACTION_SHORTCUT_SWITCH_SESSION_6)
+            .put(KEY_SHORTCUT_SWITCH_SESSION_7, ACTION_SHORTCUT_SWITCH_SESSION_7)
+            .put(KEY_SHORTCUT_SWITCH_SESSION_8, ACTION_SHORTCUT_SWITCH_SESSION_8)
+            .put(KEY_SHORTCUT_PREVIOUS_PROMPT, ACTION_SHORTCUT_PREVIOUS_PROMPT)
+            .put(KEY_SHORTCUT_NEXT_PROMPT, ACTION_SHORTCUT_NEXT_PROMPT)
+            .put(KEY_SHORTCUT_TOGGLE_KEYBOARD, ACTION_SHORTCUT_TOGGLE_KEYBOARD)
+            .put(KEY_SHORTCUT_TOGGLE_DRAWER, ACTION_SHORTCUT_TOGGLE_DRAWER)
+            .put(KEY_SHORTCUT_PASTE, ACTION_SHORTCUT_PASTE)
+            .put(KEY_SHORTCUT_COPY_LAST_OUTPUT, ACTION_SHORTCUT_COPY_LAST_OUTPUT)
+            .put(KEY_SHORTCUT_SELECT_URL, ACTION_SHORTCUT_SELECT_URL)
+            .put(KEY_SHORTCUT_FONT_SIZE_INCREASE, ACTION_SHORTCUT_FONT_SIZE_INCREASE)
+            .put(KEY_SHORTCUT_FONT_SIZE_DECREASE, ACTION_SHORTCUT_FONT_SIZE_DECREASE)
+            .put(KEY_SHORTCUT_CONTEXT_MENU, ACTION_SHORTCUT_CONTEXT_MENU)
             .build();
 
 
@@ -425,11 +485,29 @@ public final class TermuxPropertyConstants {
         KEY_TERMINAL_TOOLBAR_HEIGHT_SCALE_FACTOR,
         KEY_EXTRA_KEYS_CORNER_SPREAD,
 
-        /* Integer */
+        /* ShortcutKeySpec */
         KEY_SHORTCUT_CREATE_SESSION,
         KEY_SHORTCUT_NEXT_SESSION,
         KEY_SHORTCUT_PREVIOUS_SESSION,
         KEY_SHORTCUT_RENAME_SESSION,
+        KEY_SHORTCUT_SWITCH_SESSION_1,
+        KEY_SHORTCUT_SWITCH_SESSION_2,
+        KEY_SHORTCUT_SWITCH_SESSION_3,
+        KEY_SHORTCUT_SWITCH_SESSION_4,
+        KEY_SHORTCUT_SWITCH_SESSION_5,
+        KEY_SHORTCUT_SWITCH_SESSION_6,
+        KEY_SHORTCUT_SWITCH_SESSION_7,
+        KEY_SHORTCUT_SWITCH_SESSION_8,
+        KEY_SHORTCUT_PREVIOUS_PROMPT,
+        KEY_SHORTCUT_NEXT_PROMPT,
+        KEY_SHORTCUT_TOGGLE_KEYBOARD,
+        KEY_SHORTCUT_TOGGLE_DRAWER,
+        KEY_SHORTCUT_PASTE,
+        KEY_SHORTCUT_COPY_LAST_OUTPUT,
+        KEY_SHORTCUT_SELECT_URL,
+        KEY_SHORTCUT_FONT_SIZE_INCREASE,
+        KEY_SHORTCUT_FONT_SIZE_DECREASE,
+        KEY_SHORTCUT_CONTEXT_MENU,
 
         /* String */
         KEY_BACK_KEY_BEHAVIOUR,

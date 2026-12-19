@@ -95,8 +95,20 @@ public final class TerminalView extends View {
     /** Whether the current gesture triggered a pinch, so it must not also swipe or count as a tap. */
     boolean mGestureWasScale;
 
-    /** Whether a left button press was forwarded to a mouse-aware program and not released yet. */
-    boolean mForwardedButtonDown;
+    /** Sentinel value indicating no mouse button press is currently forwarded to the emulator. */
+    static final int NO_FORWARDED_MOUSE_BUTTON = -1;
+    /**
+     * Mouse button ({@link TerminalEmulator#MOUSE_LEFT_BUTTON}, {@link TerminalEmulator#MOUSE_MIDDLE_BUTTON},
+     * or {@link TerminalEmulator#MOUSE_RIGHT_BUTTON}) currently pressed in a mouse-aware program and
+     * not released yet, or {@link #NO_FORWARDED_MOUSE_BUTTON}.
+     */
+    int mForwardedMouseButton = NO_FORWARDED_MOUSE_BUTTON;
+    /**
+     * Non-primary external mouse button ({@link TerminalEmulator#MOUSE_MIDDLE_BUTTON} or
+     * {@link TerminalEmulator#MOUSE_RIGHT_BUTTON}) owning the current mouse touch stream,
+     * kept separate from {@link #mMousePrimaryDetector}.
+     */
+    private int mActiveNonPrimaryMouseButton = NO_FORWARDED_MOUSE_BUTTON;
     /** Last forwarded pointer position, used to release the button on cancel/detach. */
     float mForwardedX, mForwardedY;
 
@@ -464,6 +476,7 @@ public final class TerminalView extends View {
         cancelFling();
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
+        cancelMouseNonPrimaryGesture();
         stopTextSelectionMode();
         if (mEmulator != null) {
             // updateSize() may be deferred while the new terminal has no layout yet.
@@ -1030,17 +1043,21 @@ public final class TerminalView extends View {
         dispatchMouseEventAtCell(button, pixelToCol(x) + 1, pixelToRow(y, false) + 1, pressed);
     }
 
-    /** Like xterm, only report left button drag motion when the pointer moves to a different cell. */
+    /** Like xterm, only report button drag motion when the pointer moves to a different cell. */
     private void dispatchMouseEventAtCell(int button, int column, int row, boolean pressed) {
         int clampedCol = Math.max(1, Math.min(mEmulator.mColumns, column));
         int clampedRow = Math.max(1, Math.min(mEmulator.mRows, row));
-        if (button == TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED) {
+        if (button == TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED
+            || button == TerminalEmulator.MOUSE_MIDDLE_BUTTON_MOVED
+            || button == TerminalEmulator.MOUSE_RIGHT_BUTTON_MOVED) {
             if (clampedCol == mLastDragCol && clampedRow == mLastDragRow) {
                 return;
             }
             mLastDragCol = clampedCol;
             mLastDragRow = clampedRow;
-        } else if (button == TerminalEmulator.MOUSE_LEFT_BUTTON) {
+        } else if (button == TerminalEmulator.MOUSE_LEFT_BUTTON
+            || button == TerminalEmulator.MOUSE_MIDDLE_BUTTON
+            || button == TerminalEmulator.MOUSE_RIGHT_BUTTON) {
             mLastDragCol = pressed ? clampedCol : -1;
             mLastDragRow = pressed ? clampedRow : -1;
         }
@@ -1069,6 +1086,7 @@ public final class TerminalView extends View {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 cancelMousePrimaryGesture();
+                cancelMouseNonPrimaryGesture();
                 mMultiFingerTapDetector.onDown(event.getEventTime(), event.getPointerId(0), event.getX(), event.getY());
                 mMultiFingerSwipeDetector.onDown();
                 mGestureWasSwipe = false;
@@ -1125,7 +1143,7 @@ public final class TerminalView extends View {
                 int upPointerId = event.getPointerId(upIdx);
                 mMultiFingerTapDetector.onPointerMove(upPointerId, event.getX(upIdx), event.getY(upIdx));
                 mMultiFingerTapDetector.onPointerUp(upPointerId);
-                if (mForwardedButtonDown) {
+                if (mForwardedMouseButton != NO_FORWARDED_MOUSE_BUTTON) {
                     releaseForwardedButton();
                 }
                 break;
@@ -1137,7 +1155,7 @@ public final class TerminalView extends View {
                     handleHoldAction(mHoldDetector.onUp(event.getX(), event.getY()));
                     mMultiFingerTapDetector.onCancel();
                 } else {
-                    if (mForwardedButtonDown) releaseForwardedButton();
+                    if (mForwardedMouseButton != NO_FORWARDED_MOUSE_BUTTON) releaseForwardedButton();
                     int tap = mMultiFingerTapDetector.onUp(event.getEventTime());
                     if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                         mClient.logInfo(LOG_TAG, "up: maxPointers=" + mMultiFingerTapDetector.getMaxPointerCount() + ", tap=" + tap);
@@ -1153,7 +1171,7 @@ public final class TerminalView extends View {
                 mMultiFingerTapDetector.onCancel();
                 mMultiFingerSwipeDetector.onCancel();
                 cancelSingleFingerHold(true);
-                if (mForwardedButtonDown) releaseForwardedButton();
+                if (mForwardedMouseButton != NO_FORWARDED_MOUSE_BUTTON) releaseForwardedButton();
                 requestParentDisallowIntercept(false);
                 break;
         }
@@ -1199,7 +1217,7 @@ public final class TerminalView extends View {
                 stopHoldTimersAndAutoScroll();
                 requestParentDisallowIntercept(true);
                 if (mEmulator.isMouseTrackingActive()) {
-                    mForwardedButtonDown = true;
+                    mForwardedMouseButton = TerminalEmulator.MOUSE_LEFT_BUTTON;
                     mForwardedX = mHoldDetector.getAnchorX();
                     mForwardedY = mHoldDetector.getAnchorY();
                     sendMouseEventCodeAt(TerminalEmulator.MOUSE_LEFT_BUTTON, mForwardedX, mForwardedY, true);
@@ -1209,7 +1227,7 @@ public final class TerminalView extends View {
                 }
                 break;
             case UPDATE_MOUSE_DRAG:
-                if (mForwardedButtonDown && mEmulator.isMouseTrackingActive()) {
+                if (mForwardedMouseButton == TerminalEmulator.MOUSE_LEFT_BUTTON && mEmulator.isMouseTrackingActive()) {
                     mForwardedX = mHoldDetector.getLastX();
                     mForwardedY = mHoldDetector.getLastY();
                     sendMouseEventCodeAt(TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, mForwardedX, mForwardedY, true);
@@ -1336,7 +1354,7 @@ public final class TerminalView extends View {
                     mForwardedX = mMousePrimaryDetector.getAnchorX();
                     mForwardedY = mMousePrimaryDetector.getAnchorY();
                     sendMouseEventCodeAt(TerminalEmulator.MOUSE_LEFT_BUTTON, mForwardedX, mForwardedY, true);
-                    mForwardedButtonDown = true;
+                    mForwardedMouseButton = TerminalEmulator.MOUSE_LEFT_BUTTON;
                 }
                 postDelayed(mMouseStage2Runnable, HOLD_STAGE_2_TIMEOUT_MS);
                 break;
@@ -1344,7 +1362,7 @@ public final class TerminalView extends View {
                 removeCallbacks(mMouseStage2Runnable);
                 // fall through
             case MOVE_TUI:
-                if (mForwardedButtonDown && mEmulator.isMouseTrackingActive()) {
+                if (mForwardedMouseButton == TerminalEmulator.MOUSE_LEFT_BUTTON && mEmulator.isMouseTrackingActive()) {
                     mForwardedX = mMousePrimaryDetector.getLastX();
                     mForwardedY = mMousePrimaryDetector.getLastY();
                     sendMouseEventCodeAt(TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, mForwardedX, mForwardedY, true);
@@ -1352,6 +1370,10 @@ public final class TerminalView extends View {
                 break;
             case RELEASE_TUI:
                 stopMouseHoldTimersAndAutoScroll();
+                if (event != null) {
+                    mForwardedX = event.getX();
+                    mForwardedY = event.getY();
+                }
                 releaseForwardedButton();
                 break;
             case START_CHAR_DRAG_SELECTION:
@@ -1491,14 +1513,43 @@ public final class TerminalView extends View {
     }
 
     /**
-     * Release a forwarded left button after a cancelled gesture. If the program stopped accepting
-     * mouse events, sending a release would be typed into the shell as garbage, so it is skipped.
+     * Release any forwarded mouse button press ({@code left}, {@code middle}, or {@code right}).
+     * If the program stopped accepting mouse events, sending a release would be typed into the
+     * shell as garbage, so it is skipped.
      */
     private void releaseForwardedButton() {
-        if (!mForwardedButtonDown) return;
-        mForwardedButtonDown = false;
+        int button = mForwardedMouseButton;
+        if (button == NO_FORWARDED_MOUSE_BUTTON) return;
+        mForwardedMouseButton = NO_FORWARDED_MOUSE_BUTTON;
         if (mEmulator != null && mEmulator.isMouseTrackingActive())
-            sendMouseEventCodeAt(TerminalEmulator.MOUSE_LEFT_BUTTON, mForwardedX, mForwardedY, false);
+            sendMouseEventCodeAt(button, mForwardedX, mForwardedY, false);
+    }
+
+    private void cancelMouseNonPrimaryGesture() {
+        if (mActiveNonPrimaryMouseButton != NO_FORWARDED_MOUSE_BUTTON) {
+            mActiveNonPrimaryMouseButton = NO_FORWARDED_MOUSE_BUTTON;
+            releaseForwardedButton();
+        }
+    }
+
+    private void beginMouseNonPrimaryForwarding(int button, float x, float y) {
+        mActiveNonPrimaryMouseButton = button;
+        mForwardedMouseButton = button;
+        mForwardedX = x;
+        mForwardedY = y;
+        sendMouseEventCodeAt(button, x, y, true);
+    }
+
+    private void pasteFromClipboard() {
+        ClipboardManager clipboardManager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+        ClipData clipData = clipboardManager != null ? clipboardManager.getPrimaryClip() : null;
+        if (clipData != null && clipData.getItemCount() > 0) {
+            ClipData.Item clipItem = clipData.getItemAt(0);
+            if (clipItem != null) {
+                CharSequence text = clipItem.coerceToText(getContext());
+                if (!TextUtils.isEmpty(text)) mEmulator.paste(text.toString());
+            }
+        }
     }
 
     private void handleMultiFingerTap(int fingers) {
@@ -1558,9 +1609,25 @@ public final class TerminalView extends View {
                     mEmulator.sendMouseEvent(TerminalEmulator.MOUSE_MOTION_NO_BUTTON, col, row, true);
                 }
                 return true;
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && action == MotionEvent.ACTION_BUTTON_RELEASE) {
+                return handleMouseButtonReleaseEvent(event);
             }
         }
         return false;
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.M)
+    private boolean handleMouseButtonReleaseEvent(MotionEvent event) {
+        if (mActiveNonPrimaryMouseButton == NO_FORWARDED_MOUSE_BUTTON) return false;
+        int actionButton = event.getActionButton();
+        boolean matches =
+            (actionButton == MotionEvent.BUTTON_SECONDARY && mActiveNonPrimaryMouseButton == TerminalEmulator.MOUSE_RIGHT_BUTTON) ||
+            (actionButton == MotionEvent.BUTTON_TERTIARY && mActiveNonPrimaryMouseButton == TerminalEmulator.MOUSE_MIDDLE_BUTTON);
+        if (!matches) return false;
+        mForwardedX = event.getX();
+        mForwardedY = event.getY();
+        releaseForwardedButton();
+        return true;
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1590,29 +1657,36 @@ public final class TerminalView extends View {
                 requestFocus();
                 if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) {
                     cancelMousePrimaryGesture();
-                    if (isSelectingText()) {
-                        if (mTextSelectionCursorController != null) {
-                            mTextSelectionCursorController.storeSelectedText();
+                    cancelMouseNonPrimaryGesture();
+                    boolean shiftBypass = mClient != null && mClient.isShiftModifierActive(event);
+                    if (!mEmulator.isMouseTrackingActive() || shiftBypass || isSelectingText()) {
+                        if (shiftBypass) mClient.readShiftKey();
+                        if (isSelectingText()) {
+                            if (mTextSelectionCursorController != null) {
+                                mTextSelectionCursorController.storeSelectedText();
+                            }
+                            stopTextSelectionMode();
                         }
-                        stopTextSelectionMode();
+                        showContextMenu();
+                    } else {
+                        beginMouseNonPrimaryForwarding(TerminalEmulator.MOUSE_RIGHT_BUTTON, event.getX(), event.getY());
                     }
-                    showContextMenu();
                 } else if (event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) {
                     cancelMousePrimaryGesture();
-                    if (isSelectingText()) {
-                        stopTextSelectionMode();
-                    }
-                    ClipboardManager clipboardManager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-                    ClipData clipData = clipboardManager != null ? clipboardManager.getPrimaryClip() : null;
-                    if (clipData != null && clipData.getItemCount() > 0) {
-                        ClipData.Item clipItem = clipData.getItemAt(0);
-                        if (clipItem != null) {
-                            CharSequence text = clipItem.coerceToText(getContext());
-                            if (!TextUtils.isEmpty(text)) mEmulator.paste(text.toString());
+                    cancelMouseNonPrimaryGesture();
+                    boolean shiftBypass = mClient != null && mClient.isShiftModifierActive(event);
+                    if (!mEmulator.isMouseTrackingActive() || shiftBypass || isSelectingText()) {
+                        if (shiftBypass) mClient.readShiftKey();
+                        if (isSelectingText()) {
+                            stopTextSelectionMode();
                         }
+                        pasteFromClipboard();
+                    } else {
+                        beginMouseNonPrimaryForwarding(TerminalEmulator.MOUSE_MIDDLE_BUTTON, event.getX(), event.getY());
                     }
                 } else if (event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)) {
                     cancelMousePrimaryGesture();
+                    cancelMouseNonPrimaryGesture();
                     boolean modifiedIntercept = mClient.shouldInterceptModifiedTap(event);
                     boolean shiftBypass = !modifiedIntercept && mClient.isShiftModifierActive(event);
                     handleMousePrimaryAction(mMousePrimaryDetector.onDown(
@@ -1622,13 +1696,40 @@ public final class TerminalView extends View {
                 }
                 break;
             case MotionEvent.ACTION_MOVE:
-                handleMousePrimaryAction(mMousePrimaryDetector.onMove(event.getX(), event.getY()), event);
+                if (mActiveNonPrimaryMouseButton != NO_FORWARDED_MOUSE_BUTTON) {
+                    int expectedMask = (mActiveNonPrimaryMouseButton == TerminalEmulator.MOUSE_RIGHT_BUTTON)
+                        ? MotionEvent.BUTTON_SECONDARY : MotionEvent.BUTTON_TERTIARY;
+                    int buttonState = event.getButtonState();
+                    if (buttonState != 0 && (buttonState & expectedMask) == 0) {
+                        // Released mid-stream while another button remained held.
+                        mForwardedX = event.getX();
+                        mForwardedY = event.getY();
+                        releaseForwardedButton();
+                    } else if (mForwardedMouseButton == mActiveNonPrimaryMouseButton && mEmulator.isMouseTrackingActive()) {
+                        mForwardedX = event.getX();
+                        mForwardedY = event.getY();
+                        int movedButton = (mActiveNonPrimaryMouseButton == TerminalEmulator.MOUSE_RIGHT_BUTTON)
+                            ? TerminalEmulator.MOUSE_RIGHT_BUTTON_MOVED
+                            : TerminalEmulator.MOUSE_MIDDLE_BUTTON_MOVED;
+                        sendMouseEventCodeAt(movedButton, mForwardedX, mForwardedY, true);
+                    }
+                } else {
+                    handleMousePrimaryAction(mMousePrimaryDetector.onMove(event.getX(), event.getY()), event);
+                }
                 break;
             case MotionEvent.ACTION_UP:
-                handleMousePrimaryAction(mMousePrimaryDetector.onUp(event.getX(), event.getY()), event);
+                if (mActiveNonPrimaryMouseButton != NO_FORWARDED_MOUSE_BUTTON) {
+                    mForwardedX = event.getX();
+                    mForwardedY = event.getY();
+                    mActiveNonPrimaryMouseButton = NO_FORWARDED_MOUSE_BUTTON;
+                    releaseForwardedButton();
+                } else {
+                    handleMousePrimaryAction(mMousePrimaryDetector.onUp(event.getX(), event.getY()), event);
+                }
                 break;
             case MotionEvent.ACTION_CANCEL:
                 cancelMousePrimaryGesture();
+                cancelMouseNonPrimaryGesture();
                 break;
         }
         return true;
@@ -2539,6 +2640,7 @@ public final class TerminalView extends View {
         mHasLastCursorAnchorInfo = false;
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
+        cancelMouseNonPrimaryGesture();
         stopDragAutoScroll();
         resetMouseMotionState();
         releaseForwardedButton();

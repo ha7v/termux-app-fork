@@ -40,6 +40,10 @@ public final class TerminalEmulator {
 
     /** Mouse moving while having left mouse button pressed. */
     public static final int MOUSE_LEFT_BUTTON_MOVED = 32;
+    /** Mouse moving while having middle mouse button pressed. */
+    public static final int MOUSE_MIDDLE_BUTTON_MOVED = 33;
+    /** Mouse moving while having right mouse button pressed. */
+    public static final int MOUSE_RIGHT_BUTTON_MOVED = 34;
     /** Mouse moving without any button pressed (DECSET 1003 any-event tracking). */
     public static final int MOUSE_MOTION_NO_BUTTON = 35;
     public static final int MOUSE_WHEELUP_BUTTON = 64;
@@ -600,10 +604,14 @@ public final class TerminalEmulator {
         if (row < 1) row = 1;
         if (row > mRows) row = mRows;
 
+        final boolean isButtonMotion =
+            mouseButton == MOUSE_LEFT_BUTTON_MOVED ||
+            mouseButton == MOUSE_MIDDLE_BUTTON_MOVED ||
+            mouseButton == MOUSE_RIGHT_BUTTON_MOVED;
         final boolean supportsButtonMotion =
             isDecsetInternalBitSet(DECSET_BIT_MOUSE_TRACKING_BUTTON_EVENT) ||
             isDecsetInternalBitSet(DECSET_BIT_MOUSE_TRACKING_ANY_EVENT);
-        if (mouseButton == MOUSE_LEFT_BUTTON_MOVED && !supportsButtonMotion) {
+        if (isButtonMotion && !supportsButtonMotion) {
             // Do not send button-motion tracking.
         } else if (mouseButton == MOUSE_MOTION_NO_BUTTON && !isDecsetInternalBitSet(DECSET_BIT_MOUSE_TRACKING_ANY_EVENT)) {
             // Do not send hover motion unless DECSET 1003 is active.
