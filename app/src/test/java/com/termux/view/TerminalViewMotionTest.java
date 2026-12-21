@@ -1,6 +1,7 @@
 package com.termux.view;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -12,6 +13,7 @@ import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 
 import com.termux.shared.termux.extrakeys.ExtraKeyButtonView;
@@ -24,6 +26,7 @@ import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalOutput;
 import com.termux.terminal.TerminalSession;
+import com.termux.terminal.TerminalViewTestSession;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -122,6 +125,10 @@ public class TerminalViewMotionTest {
         MotionEvent up = MotionEvent.obtain(t0, t0 + 800, MotionEvent.ACTION_UP, 200f, 5f, 0);
         view.onTouchEvent(up);
         up.recycle();
+        assertTrue("The UP that finishes the drag must not dismiss its handles", view.isSelectingText());
+        int finalTop = view.getTopRow();
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS);
+        assertEquals(finalTop, view.getTopRow());
     }
 
     @Test
@@ -161,6 +168,34 @@ public class TerminalViewMotionTest {
         @Override
         public void onPasteTextFromClipboard(TerminalSession session) {
             pasteRequests++;
+        }
+    }
+
+    private static final class GestureClient extends TermuxTerminalViewClientBase {
+        int taps, modifiedChecks, swipes, scales;
+        boolean consumeModified;
+
+        @Override public void onSingleTapUp(MotionEvent event) {
+            assertEquals(MotionEvent.ACTION_UP, event.getActionMasked());
+            taps++;
+        }
+
+        @Override public boolean onModifiedSingleTap(MotionEvent event) {
+            modifiedChecks++;
+            return consumeModified;
+        }
+
+        @Override public boolean onSessionSwipe(boolean forward) {
+            swipes++;
+            return true;
+        }
+
+        float maxScale = 1f;
+
+        @Override public float onScale(float scale) {
+            scales++;
+            if (scale > maxScale) maxScale = scale;
+            return scale;
         }
     }
 
@@ -217,6 +252,110 @@ public class TerminalViewMotionTest {
         } finally {
             event.recycle();
         }
+    }
+
+    @Test
+    public void tapsCommitSynchronouslyOnEachUpEvenWithinDoubleTapTimeout() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        for (int i = 0; i < 2; i++) {
+            long now = SystemClock.uptimeMillis() + i * 100L;
+            sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{25, 15}});
+            assertEquals(i, client.taps);
+            sendMultiTouch(view, now, now + 40, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{25, 15}});
+            assertEquals(i + 1, client.taps);
+            assertEquals(i + 1, client.modifiedChecks);
+        }
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertEquals(2, client.taps);
+    }
+
+    @Test
+    public void selectionThenModifiedTapThenExactlyOneTuiClick() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        byte[] mode = "hello\033[?1000h\033[?1006h".getBytes(StandardCharsets.UTF_8);
+        view.mEmulator.append(mode, mode.length);
+        view.getTextSelectionCursorController().setDragSelection(0, 0, 4, 0);
+        view.getTextSelectionCursorController().finishDragSelection();
+        assertTrue(view.isSelectingText());
+
+        float x = 1.5f * view.mRenderer.getFontWidth();
+        float y = view.mRenderer.mFontLineSpacingAndAscent + 0.5f * view.mRenderer.getFontLineSpacing();
+        client.consumeModified = true;
+        tap(view, x, y);
+        assertFalse(view.isSelectingText());
+        assertEquals(0, client.modifiedChecks);
+        assertEquals("", TerminalViewTestSession.drain(view.mTermSession));
+        tap(view, x, y);
+        assertEquals(1, client.modifiedChecks);
+        assertEquals("", TerminalViewTestSession.drain(view.mTermSession));
+        client.consumeModified = false;
+        tap(view, x, y);
+        assertEquals(2, client.modifiedChecks);
+        assertEquals("\033[<0;2;1M\033[<0;2;1m", TerminalViewTestSession.drain(view.mTermSession));
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertEquals("", TerminalViewTestSession.drain(view.mTermSession));
+        assertEquals(0, client.taps);
+    }
+
+    private static void tap(TerminalView view, float x, float y) {
+        long now = SystemClock.uptimeMillis();
+        sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{x, y}});
+        sendMultiTouch(view, now, now + 30, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{x, y}});
+    }
+
+    @Test
+    public void symmetricSpreadLocksZoomBeforeDriftAndParallelSwipeStillSwitchesOnce() throws Exception {
+        PasteCountingSessionClient session = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(session);
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        twoFingerGesture(view, new float[][]{{80, 100}, {320, 100}},
+            new float[][]{{60, 100}, {340, 100}}, new float[][]{{110, 100}, {390, 100}});
+        assertTrue(view.mMultiFingerSwipeDetector.isScaleLocked());
+        assertTrue(client.scales > 0);
+        assertEquals(0, client.swipes);
+        int scales = client.scales;
+        twoFingerGesture(view, new float[][]{{150, 100}, {350, 100}}, new float[][]{{180, 100}, {380, 100}});
+        assertEquals(1, client.swipes);
+        assertEquals(scales, client.scales);
+        assertEquals(0, session.pasteRequests);
+        assertEquals(0, client.taps);
+    }
+
+    @Test
+    public void smallAnchoredPinchCancelsPasteEvenIfOnlyPointerUpCrossesSlop() throws Exception {
+        PasteCountingSessionClient session = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(session);
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        int slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
+        // Diagonal motion: span changes by > one slop, but each finger stays inside tap slop
+        // and centroid translation is too large to lock a symmetric pinch.
+        float[][] moved = {{100, 100}, {300 - 1.5f * slop, 100 + slop}};
+        twoFingerGesture(view, moved, new float[][]{{100, 100}, {300, 100}});
+        twoFingerGesture(view, moved);
+        assertEquals(0, session.pasteRequests);
+        assertEquals(0, client.swipes);
+        assertEquals(0, client.taps);
+    }
+
+    /** Each sample except the last is a MOVE. The last is the final two-pointer UP position. */
+    private static void twoFingerGesture(TerminalView view, float[][]... samples) {
+        long now = SystemClock.uptimeMillis();
+        int[] both = {0, 1};
+        int second = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{100, 100}});
+        sendMultiTouch(view, now, now + 10, MotionEvent.ACTION_POINTER_DOWN | second, both, new float[][]{{100, 100}, {300, 100}});
+        for (int i = 0; i < samples.length; i++) {
+            int action = i == samples.length - 1 ? MotionEvent.ACTION_POINTER_UP | second : MotionEvent.ACTION_MOVE;
+            sendMultiTouch(view, now, now + 30 + i * 20L, action, both, samples[i]);
+        }
+        sendMultiTouch(view, now, now + 30 + samples.length * 20L, MotionEvent.ACTION_UP,
+            new int[]{0}, new float[][]{samples[samples.length - 1][0]});
     }
 
     @Test
@@ -289,5 +428,69 @@ public class TerminalViewMotionTest {
         sendMultiTouch(view, 1000, 1090, MotionEvent.ACTION_UP, new int[] {0}, new float[][] {{100, 100}});
 
         assertEquals(1, sessionClient.pasteRequests);
+    }
+
+    @Test
+    public void fastTwoFingerSwipeOnPointerUpSwitchesSessionWithoutPasting() throws Exception {
+        PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(sessionClient);
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        int slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
+        // Horizontal displacement between swipe threshold (3*slop) and tap slop (4*slop) delivered
+        // directly on ACTION_POINTER_UP with no intervening ACTION_MOVE.
+        float dx = slop * 3.5f;
+        twoFingerGesture(view, new float[][]{{100 + dx, 100}, {300 + dx, 100}});
+        assertEquals(1, client.swipes);
+        assertEquals(0, sessionClient.pasteRequests);
+    }
+
+    @Test
+    public void sessionSwitchMidTwoFingerTapCancelsPendingPaste() throws Exception {
+        PasteCountingSessionClient firstClient = new PasteCountingSessionClient();
+        PasteCountingSessionClient secondClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(firstClient);
+        TerminalSession second = TerminalViewTestSession.create(40, 20);
+        second.updateTerminalSessionClient(secondClient);
+        int[] both = {0, 1};
+        float[][] pos = {{100, 100}, {300, 100}};
+
+        sendMultiTouch(view, 1000, 1000, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{100, 100}});
+        sendMultiTouch(view, 1000, 1015, MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), both, pos);
+        view.attachSession(second);
+        sendMultiTouch(view, 1000, 1060, MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT), both, pos);
+        sendMultiTouch(view, 1000, 1080, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{100, 100}});
+
+        assertEquals(0, firstClient.pasteRequests);
+        assertEquals("Session switch mid-tap must not paste into the newly attached session", 0, secondClient.pasteRequests);
+    }
+
+    @Test
+    public void gradualAnchoredVerticalPinchPreservesAccumulatedScaleFactor() throws Exception {
+        PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(sessionClient);
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+
+        long now = SystemClock.uptimeMillis();
+        int[] both = {0, 1};
+        int second = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{100, 100}});
+        sendMultiTouch(view, now, now + 10, MotionEvent.ACTION_POINTER_DOWN | second, both,
+            new float[][]{{100, 100}, {100, 500}});
+        for (int i = 1; i <= 12; i++) {
+            sendMultiTouch(view, now, now + 10 + i * 16L, MotionEvent.ACTION_MOVE, both,
+                new float[][]{{100, 100}, {100 + i, 500 + 10 * i}});
+        }
+        sendMultiTouch(view, now, now + 220, MotionEvent.ACTION_POINTER_UP | second, both,
+            new float[][]{{100, 100}, {112, 620}});
+        sendMultiTouch(view, now, now + 240, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{100, 100}});
+        ShadowLooper.idleMainLooper();
+
+        assertTrue(view.mMultiFingerSwipeDetector.isScaleLocked());
+        assertTrue("Gradual anchored vertical pinch must deliver accumulated scale > 1.15, got " + client.maxScale,
+            client.maxScale > 1.15f);
+        assertEquals(0, client.swipes);
+        assertEquals(0, sessionClient.pasteRequests);
     }
 }

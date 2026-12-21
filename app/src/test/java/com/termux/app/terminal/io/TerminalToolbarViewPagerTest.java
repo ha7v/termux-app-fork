@@ -55,6 +55,23 @@ public class TerminalToolbarViewPagerTest {
     }
 
     @Test
+    public void finalUpSampleCanReattachJustLikeACapturedMove() {
+        for (boolean includeMove : new boolean[]{false, true}) {
+            PageZeroSwipeController c = controller();
+            c.onDown(true, 0, 100L, 300f, 20f);
+            assertEquals(MoveEvent.JUST_DETACHED_LEFT, move(c, 140L, 60f, 20f));
+            // At 152px left pull we're back at the reattach threshold, even without another MOVE.
+            if (includeMove) assertEquals(MoveEvent.JUST_REATTACHED, move(c, 180L, 148f, 20f));
+            assertEquals(ReleaseAction.SPRING_BACK, c.onUp(0, 148f, 20f, 0f, TOOLBAR_WIDTH));
+
+            c.onDown(true, 0, 200L, 300f, 20f);
+            move(c, 240L, 60f, 20f);
+            if (includeMove) move(c, 280L, 147f, 20f);
+            assertEquals(ReleaseAction.OPEN_TEXT_INPUT, c.onUp(0, 147f, 20f, 0f, TOOLBAR_WIDTH));
+        }
+    }
+
+    @Test
     public void slowDragSignalsDetentOnceSurvivesLiftRollbackAndCancelsOnRetreat() {
         // Cross detent -> signals once; slight lift rollback still commits
         PageZeroSwipeController commit = controller();

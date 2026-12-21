@@ -1,5 +1,6 @@
 package com.termux.app;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -8,6 +9,7 @@ import android.app.Application;
 
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.app.terminal.TermuxTerminalSessionServiceClient;
+import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.terminal.ITermImage;
 import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
@@ -25,6 +27,29 @@ import org.robolectric.util.ReflectionHelpers;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class)
 public class TermuxServiceSessionClientTest {
+
+    @Test
+    public void programCursorStyleSurvivesClientChangesUntilDefaultOrReset() throws Exception {
+        TerminalSession session = new TerminalSessionTestFixture().session();
+        TerminalEmulator emulator = session.getEmulator();
+        TerminalSessionClient underline = new TermuxTerminalSessionClientBase() {
+            @Override public Integer getTerminalCursorStyle() { return TerminalEmulator.TERMINAL_CURSOR_STYLE_UNDERLINE; }
+        };
+        TerminalSessionTestFixture.emit(session, "\033[5 q");
+        session.updateTerminalSessionClient(underline);
+        assertEquals(TerminalEmulator.TERMINAL_CURSOR_STYLE_BAR, emulator.getCursorStyle());
+        TerminalSessionTestFixture.emit(session, "\033[0 q");
+        assertEquals(TerminalEmulator.TERMINAL_CURSOR_STYLE_UNDERLINE, emulator.getCursorStyle());
+        session.updateTerminalSessionClient(new TermuxTerminalSessionClientBase());
+        assertEquals(TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK, emulator.getCursorStyle());
+        TerminalSessionTestFixture.emit(session, "\033[6 q");
+        session.updateTerminalSessionClient(underline);
+        assertEquals(TerminalEmulator.TERMINAL_CURSOR_STYLE_BAR, emulator.getCursorStyle());
+        emulator.reset();
+        assertEquals(TerminalEmulator.TERMINAL_CURSOR_STYLE_UNDERLINE, emulator.getCursorStyle());
+        session.updateTerminalSessionClient(new TermuxTerminalSessionClientBase());
+        assertEquals(TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK, emulator.getCursorStyle());
+    }
 
     @Test
     public void unbindingAlsoReleasesActivityFromBothScreensAndInProgressImages() throws Exception {

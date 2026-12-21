@@ -9,6 +9,7 @@ import android.app.Application;
 import android.graphics.Color;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 
 import androidx.drawerlayout.widget.DrawerLayout;
 
@@ -27,7 +28,9 @@ import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
+import com.termux.terminal.TerminalViewTestSession;
 import com.termux.view.TerminalView;
+import com.termux.view.textselection.TextSelectionCursorController;
 
 import org.junit.After;
 import org.junit.Before;
@@ -340,6 +343,41 @@ public class UnifiedShortcutDispatchTest {
     }
 
     @Test
+    public void leavingTouchModeBeforeHardwareCtrlCCopiesHoldSelectionWithoutSendingSigint() {
+        List<String> copies = new ArrayList<>();
+        session.updateTerminalSessionClient(new TermuxTerminalSessionClientBase() {
+            @Override public void onCopyTextToClipboard(TerminalSession session, String text) {
+                copies.add(text);
+            }
+        });
+        byte[] content = "hello selection".getBytes();
+        session.getEmulator().append(content, content.length);
+        MotionEvent down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 15, 10, 0);
+        MotionEvent up = MotionEvent.obtain(0, 500, MotionEvent.ACTION_UP, 15, 10, 0);
+        try {
+            terminalView.onTouchEvent(down);
+            // This fixture has no attached window to service View.postDelayed.
+            Runnable hold = ReflectionHelpers.getField(terminalView, "mHoldStage1Runnable");
+            hold.run();
+            terminalView.onTouchEvent(up);
+        } finally {
+            down.recycle();
+            up.recycle();
+        }
+        assertEquals("hello", terminalView.getSelectedText());
+        TextSelectionCursorController controller = ReflectionHelpers.getField(terminalView, "mTextSelectionCursorController");
+        controller.onTouchModeChanged(false);
+        int ctrl = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        terminalView.onKeyDown(KeyEvent.KEYCODE_CTRL_LEFT, keyDown(KeyEvent.KEYCODE_CTRL_LEFT, ctrl));
+        assertTrue(terminalView.isSelectingText());
+        assertTrue(terminalView.onKeyDown(KeyEvent.KEYCODE_C, keyDown(KeyEvent.KEYCODE_C, ctrl)));
+        assertEquals(1, copies.size());
+        assertEquals("hello", copies.get(0));
+        assertFalse(terminalView.isSelectingText());
+        assertEquals("", TerminalViewTestSession.drain(session));
+    }
+
+    @Test
     public void selectionCopyTakesPriorityOverCustomCtrlCBinding() throws Exception {
         applyProperties(
             "disable-hardware-keyboard-shortcuts = true\n" +
@@ -352,9 +390,6 @@ public class UnifiedShortcutDispatchTest {
         terminalView.startTextSelectionMode(
             android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, 10f, 10f, 0));
         assertTrue(terminalView.isSelectingText());
-        // Advance past TextSelectionCursorController's 300ms post-show hide guard.
-        ReflectionHelpers.setField(
-            ReflectionHelpers.getField(terminalView, "mTextSelectionCursorController"), "mShowStartTime", 0L);
 
         // Hardware Ctrl+C while selecting must copy selection, NOT trigger custom create-session.
         assertTrue(terminalView.onKeyDown(KeyEvent.KEYCODE_C,
@@ -366,8 +401,6 @@ public class UnifiedShortcutDispatchTest {
         terminalView.startTextSelectionMode(
             android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, 10f, 10f, 0));
         assertTrue(terminalView.isSelectingText());
-        ReflectionHelpers.setField(
-            ReflectionHelpers.getField(terminalView, "mTextSelectionCursorController"), "mShowStartTime", 0L);
         assertTrue(viewClient.onCodePoint('c', true, false, false, session));
         assertTrue(sessionClient.events.isEmpty());
         assertFalse(terminalView.isSelectingText());

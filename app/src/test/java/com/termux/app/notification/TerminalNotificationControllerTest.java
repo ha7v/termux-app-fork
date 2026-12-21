@@ -124,6 +124,73 @@ public class TerminalNotificationControllerTest {
         assertNull(card(1));
     }
 
+    @Test
+    @Config(sdk = {28, 33})
+    public void permissionBlockDoesNotInvalidateAnExistingAction() throws Exception {
+        TerminalSession session = session();
+        controller.post(session, notification("i=task;original"));
+        Notification original = card(1);
+        shadow.setNotificationsEnabled(false);
+        controller.post(session, notification("i=task;blocked update"));
+        assertSame(session, controller.activate(click(original)));
+    }
+
+    @Test
+    @Config(sdk = {28, 33})
+    public void blockedChannelCannotReplaceSameIdOrEvictAnEnabledCardAtCapacity() throws Exception {
+        TerminalSession session = session();
+        for (int i = 1; i <= 8; i++) controller.post(session, notification("i=n" + i + ";card " + i));
+        Notification oldest = card(1), latest = card(8);
+        manager.getNotificationChannel(TerminalNotificationController.SILENT_CHANNEL_ID)
+            .setImportance(NotificationManager.IMPORTANCE_NONE);
+
+        controller.post(session, notification("i=n8:s=c2lsZW50;blocked update"));
+        preferences.setTerminalNotificationsSilent(true);
+        controller.post(session, notification("i=n9;blocked overflow"));
+        assertEquals(8, shadow.getAllNotifications().size());
+        assertEquals(oldest.contentIntent, card(1).contentIntent);
+        assertEquals(latest.contentIntent, card(8).contentIntent);
+        // The originals must remain actionable, not just visible with cancelled intents.
+        assertSame(session, controller.activate(click(oldest)));
+        assertSame(session, controller.activate(click(latest)));
+    }
+
+    @Test
+    @Config(sdk = {28, 33})
+    public void blockedNormalChannelDoesNotTakeASlotFromSilentNotifications() throws Exception {
+        TerminalSession session = session();
+        manager.getNotificationChannel(TerminalNotificationController.CHANNEL_ID)
+            .setImportance(NotificationManager.IMPORTANCE_NONE);
+        controller.post(session, notification(";blocked"));
+        assertNull(card(1));
+        controller.post(session, notification("i=task:s=c2lsZW50;quiet"));
+        Notification quiet = card(1);
+        assertNotNull(quiet);
+        controller.post(session, notification("i=task;blocked replacement"));
+        assertSame(session, controller.activate(click(quiet)));
+    }
+
+    @Test
+    @Config(sdk = {28, 33})
+    public void newSilentChannelReplacesLegacyChannelButKeepsNormalChannelSettings() {
+        controller.close();
+        String legacyId = "termux_terminal_notifications_silent";
+        NotificationChannel old = new NotificationChannel(legacyId, "Legacy", NotificationManager.IMPORTANCE_HIGH);
+        old.enableVibration(true);
+        manager.createNotificationChannel(old);
+        manager.getNotificationChannel(TerminalNotificationController.CHANNEL_ID)
+            .setImportance(NotificationManager.IMPORTANCE_NONE);
+        controller = new TerminalNotificationController(app, sessions::get);
+        assertNull(manager.getNotificationChannel(legacyId));
+        assertEquals("termux_terminal_notifications_silent_v2", TerminalNotificationController.SILENT_CHANNEL_ID);
+        NotificationChannel silent = manager.getNotificationChannel(TerminalNotificationController.SILENT_CHANNEL_ID);
+        assertEquals(NotificationManager.IMPORTANCE_LOW, silent.getImportance());
+        assertNull(silent.getSound());
+        assertFalse(silent.shouldVibrate());
+        assertEquals(NotificationManager.IMPORTANCE_NONE,
+            manager.getNotificationChannel(TerminalNotificationController.CHANNEL_ID).getImportance());
+    }
+
     @Test public void conditionsArePerSessionAndVisibleUnfocusedIsNotInvisible() {
         TerminalSession a = session(), b = session();
         controller.setWindowState(a.mHandle, true, true);
@@ -177,6 +244,24 @@ public class TerminalNotificationControllerTest {
         assertEquals("\033]99;i=task;\033\\", queuedInput(session));
         assertNull(card(1));
         assertNull(Shadows.shadowOf(app).getNextStartedActivity());
+    }
+
+    @Test public void postAfterCloseIsIgnoredAndActivationReportPreservesScrollbackPosition() throws Exception {
+        TerminalSession scrolled = com.termux.terminal.TerminalViewTestSession.create(20, 4);
+        sessions.put(scrolled.mHandle, scrolled);
+        byte[] lines = "0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        scrolled.getEmulator().append(lines, lines.length);
+        scrolled.getEmulator().setTopRow(-3);
+
+        controller.post(scrolled, notification("i=scroll:a=report,-focus;done"));
+        deliverBroadcast(card(1).contentIntent);
+        assertEquals("\033]99;i=scroll;\033\\", queuedInput(scrolled));
+        assertEquals("Protocol activation report must not yank scrolled-up viewport back to bottom",
+            -3, scrolled.getEmulator().getTopRow());
+
+        controller.close();
+        controller.post(scrolled, notification(";late after close"));
+        assertNull("Controller must ignore late notifications after close()", card(1));
     }
 
     private void deliverBroadcast(PendingIntent intent) throws Exception {
@@ -262,5 +347,16 @@ public class TerminalNotificationControllerTest {
         controller.withdraw(a, "same");
         assertNull(card(1));
         assertNotNull(card(2));
+    }
+
+    @Test public void clearOnlyCancelsTaggedTerminalNotificationsAndPreservesServiceNotification() {
+        Notification serviceCard = new Notification.Builder(app).setContentTitle("Termux").build();
+        manager.notify(1337, serviceCard);
+        TerminalSession session = session();
+        controller.post(session, notification(";task done"));
+        assertNotNull(card(1));
+        controller.close();
+        assertNull(card(1));
+        assertNotNull(shadow.getNotification(1337));
     }
 }

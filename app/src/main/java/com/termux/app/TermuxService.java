@@ -215,6 +215,7 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
     private void runStartForeground() {
         setupNotificationChannel();
         startForeground(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, buildNotification());
+        NotificationUtils.deleteNotificationChannels(this, "termux_notification_channel");
     }
 
     /** Make service leave foreground mode. */

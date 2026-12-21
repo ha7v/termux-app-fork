@@ -295,6 +295,7 @@ public class RunCommandService extends Service {
 
         NotificationUtils.setupNotificationChannel(this, TermuxConstants.TERMUX_RUN_COMMAND_NOTIFICATION_CHANNEL_ID,
             TermuxConstants.TERMUX_RUN_COMMAND_NOTIFICATION_CHANNEL_NAME, NotificationManager.IMPORTANCE_LOW);
+        NotificationUtils.deleteNotificationChannels(this, "termux_run_command_notification_channel");
     }
 
 }

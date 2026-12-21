@@ -1,5 +1,6 @@
 package com.termux.app.fragments.settings.termux;
 
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -16,6 +17,7 @@ import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceManager;
 
 import com.termux.R;
+import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 
@@ -36,7 +38,17 @@ public class TerminalIOPreferencesFragment extends PreferenceFragmentCompat {
             Intent intent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
                 : new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.getPackageName()));
-            startActivity(intent);
+            try {
+                startActivity(intent);
+            } catch (ActivityNotFoundException e) {
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + context.getPackageName()));
+                try {
+                    startActivity(fallback);
+                } catch (ActivityNotFoundException e2) {
+                    Logger.logStackTraceWithMessage("TerminalIOPreferences", "Unable to open notification settings", e2);
+                }
+            }
             return true;
         });
     }

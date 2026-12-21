@@ -13,6 +13,7 @@ import android.content.ServiceConnection;
 import android.content.res.ColorStateList;
 import android.graphics.Rect;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.view.ContextMenu;
@@ -159,10 +160,20 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private boolean mIsSessionToast;
 
     /**
-     * If between onResume() and onStop(). Note that only one session is in the foreground of the terminal view at the
+     * If between onStart() and onStop(). Note that only one session is in the foreground of the terminal view at the
      * time, so if the session causing a change is not in the foreground it should probably be treated as background.
      */
     private boolean mIsVisible;
+
+    /**
+     * Foreground/focus tracking for OSC 99 notification suppression: {@link #mIsResumed} and
+     * {@link #mIsTopResumed} bridge the window between {@code onStart()}/{@code onResume()} and
+     * {@link #onWindowFocusChanged(boolean)} while preserving split-screen unfocused detection.
+     */
+    private boolean mIsResumed;
+    private boolean mIsTopResumed;
+    private boolean mHasTopResumedState;
+    private boolean mHasWindowFocus;
 
     /**
      * Whether {@link #mTermuxActivityBroadcastReceiver} is currently registered.
@@ -380,6 +391,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mIsInvalidState) return;
 
+        mIsResumed = true;
+        updateTerminalNotificationWindowState();
+
         if (mTermuxTerminalSessionActivityClient != null)
             mTermuxTerminalSessionActivityClient.onResume();
 
@@ -397,14 +411,45 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+
+        Logger.logVerbose(LOG_TAG, "onPause");
+
+        if (mExtraKeysView != null) mExtraKeysView.cancelActiveTouches();
+        if (mIsInvalidState) return;
+
+        mIsResumed = false;
+        mIsTopResumed = false;
+        mHasTopResumedState = false;
+        updateTerminalNotificationWindowState();
+    }
+
+    @Override
+    public void onTopResumedActivityChanged(boolean isTopResumedActivity) {
+        super.onTopResumedActivityChanged(isTopResumedActivity);
+
+        if (mIsInvalidState) return;
+
+        mHasTopResumedState = true;
+        mIsTopResumed = isTopResumedActivity;
+        updateTerminalNotificationWindowState();
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
 
         Logger.logDebug(LOG_TAG, "onStop");
 
+        if (mExtraKeysView != null) mExtraKeysView.cancelActiveTouches();
         if (mIsInvalidState) return;
 
         mIsVisible = false;
+        mIsResumed = false;
+        mIsTopResumed = false;
+        mHasTopResumedState = false;
+        mHasWindowFocus = false;
         dismissSessionToast();
         updateTerminalNotificationWindowState();
 
@@ -477,8 +522,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         setIntent(null);
 
         if (handleTerminalNotificationIntent(intent)) {
-            mTermuxService.setTermuxTerminalSessionClient(mTermuxTerminalSessionActivityClient);
-            updateTerminalNotificationWindowState();
+            if (!isFinishing()) {
+                mTermuxService.setTermuxTerminalSessionClient(mTermuxTerminalSessionActivityClient);
+                updateTerminalNotificationWindowState();
+            }
             return;
         }
 
@@ -499,6 +546,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             } else {
                 // The service connected while not in foreground - just bail out.
                 finishActivityIfNotFinishing();
+                return;
             }
         } else {
             // If termux was started from launcher "New session" shortcut and activity is recreated,
@@ -528,6 +576,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        mHasWindowFocus = hasFocus;
+        if (!hasFocus && mTermuxTerminalViewClient != null) {
+            mTermuxTerminalViewClient.resetVirtualVolumeKeys();
+        }
         updateTerminalNotificationWindowState();
     }
 
@@ -536,8 +588,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mTermuxService == null || mTermuxService.getTerminalNotifications() == null
             || mTermuxService.getTermuxTerminalSessionClient() != mTermuxTerminalSessionActivityClient) return;
         TerminalSession session = getCurrentSession();
+        boolean topResumed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            && (mHasTopResumedState || isInMultiWindowMode())
+            ? mIsTopResumed : mIsResumed;
+        boolean focused = mIsVisible && mIsResumed && (mHasWindowFocus || topResumed);
         mTermuxService.getTerminalNotifications().setWindowState(session == null ? null : session.mHandle,
-            mIsVisible, hasWindowFocus());
+            mIsVisible, focused);
     }
 
     /** A notification intent is consumed once, after the service is available. Never create a shell for it. */
@@ -682,10 +738,13 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         final boolean showNow = mPreferences.toogleShowTerminalToolbar();
         Logger.showToast(this, (showNow ? getString(R.string.msg_enabling_terminal_toolbar) : getString(R.string.msg_disabling_terminal_toolbar)), true);
         terminalToolbarViewPager.setVisibility(showNow ? View.VISIBLE : View.GONE);
-        if (isTerminalToolbarTextInputViewSelected()) {
+        if (terminalToolbarViewPager.getCurrentItem() == 1) {
             if (showNow) {
                 // Ensure the text input view can accept the IME and receives focus when revealed.
                 KeyboardUtils.clearDisableSoftKeyboardFlags(this);
+                if (mTermuxTerminalViewClient != null) {
+                    mTermuxTerminalViewClient.cancelPendingShowSoftKeyboard();
+                }
                 View textInput = findViewById(R.id.terminal_toolbar_text_input);
                 if (textInput != null) {
                     textInput.requestFocus();
@@ -773,7 +832,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     private void dismissSessionToast() {
         if (!mIsSessionToast) return;
-        mLastToast.cancel();
+        if (mLastToast != null) mLastToast.cancel();
         mLastToast = null;
         mIsSessionToast = false;
     }
@@ -1170,20 +1229,24 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     public boolean isTerminalViewSelected() {
-        return getTerminalToolbarViewPager().getCurrentItem() == 0;
+        TerminalToolbarViewPager pager = getTerminalToolbarViewPager();
+        return pager == null || pager.getVisibility() != View.VISIBLE || pager.getCurrentItem() == 0;
     }
 
     public boolean isTerminalToolbarTextInputViewSelected() {
-        return getTerminalToolbarViewPager().getCurrentItem() == 1;
+        TerminalToolbarViewPager pager = getTerminalToolbarViewPager();
+        return pager != null && pager.getVisibility() == View.VISIBLE && pager.getCurrentItem() == 1;
     }
 
 
     public void termuxSessionListNotifyUpdated() {
-        mTermuxSessionListViewController.notifyDataSetChanged();
+        if (mTermuxSessionListViewController != null)
+            mTermuxSessionListViewController.notifyDataSetChanged();
     }
 
     public void onSessionTitleChanged() {
-        mTermuxSessionListViewController.onTitleChanged();
+        if (mTermuxSessionListViewController != null)
+            mTermuxSessionListViewController.onTitleChanged();
     }
 
     public boolean isVisible() {

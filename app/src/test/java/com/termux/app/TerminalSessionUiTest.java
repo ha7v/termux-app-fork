@@ -2,16 +2,23 @@ package com.termux.app;
 
 import static com.termux.app.TerminalSessionTestFixture.emit;
 import static com.termux.app.TerminalSessionTestFixture.exit;
+import static com.termux.terminal.TerminalViewTestSession.drain;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.DataSetObserver;
+import android.os.SystemClock;
+import android.os.Vibrator;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -22,8 +29,13 @@ import android.widget.Toast;
 import com.termux.R;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.shared.settings.properties.SharedProperties;
+import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
+import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
+import com.termux.shared.termux.extrakeys.ExtraKeysView;
+import com.termux.shared.termux.extrakeys.SpecialButton;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
+import com.termux.shared.termux.terminal.io.BellHandler;
 import com.termux.terminal.TerminalSession;
 
 import org.junit.After;
@@ -303,6 +315,119 @@ public class TerminalSessionUiTest {
         assertNull(activity.mTerminalView.mEmulator);
         ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
         assertTrue(first.getEmulator().shouldCursorBeVisible());
+    }
+
+    @Test public void backgroundSessionOsc52ClipboardIsIgnored() {
+        client.setCurrentSession(first);
+        ClipboardManager clipboard = (ClipboardManager) fixture.app.getSystemService(Context.CLIPBOARD_SERVICE);
+        clipboard.setPrimaryClip(ClipData.newPlainText("initial", "keep-me"));
+
+        emit(second, "\033]52;c;c3RvbGVu\033\\");
+        assertEquals("keep-me", clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+
+        emit(first, "\033]52;c;Zm9yZWdyb3VuZA==\033\\");
+        assertEquals("foreground", clipboard.getPrimaryClip().getItemAt(0).getText().toString());
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void switchingPagesSessionsOrStoppingCancelsExtraKeyRepeatsButNotCtrlLock() throws Exception {
+        client.setCurrentSession(first);
+        ReflectionHelpers.setField(first, "mShellPid", 42);
+        ReflectionHelpers.setField(second, "mShellPid", 43);
+        activity.mTerminalView.mEmulator = first.getEmulator();
+        ExtraKeysView keys = new ExtraKeysView(activity, null);
+        keys.setExtraKeysViewClient(activity.getTermuxTerminalExtraKeys());
+        keys.reload(new ExtraKeysInfo("[['BKSP','CTRL']]", "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES), 64);
+        activity.setExtraKeysView(keys);
+        keys.getSpecialButtons().get(SpecialButton.CTRL).setIsActive(true);
+        keys.getSpecialButtons().get(SpecialButton.CTRL).setIsLocked(true);
+
+        holdBackspace(keys, first);
+        client.setCurrentSession(second);
+        activity.mTerminalView.mEmulator = second.getEmulator();
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertEquals("", drain(first));
+        assertEquals("", drain(second));
+        assertEquals(Boolean.TRUE, keys.readSpecialButton(SpecialButton.CTRL, true));
+
+        holdBackspace(keys, second);
+        activity.getTerminalToolbarViewPager().setCurrentItem(1, false);
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertEquals("", drain(second));
+        activity.getTerminalToolbarViewPager().setCurrentItem(0, false);
+
+        holdBackspace(keys, second);
+        controller.stop();
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertEquals("", drain(second));
+        assertEquals(Boolean.TRUE, keys.readSpecialButton(SpecialButton.CTRL, true));
+    }
+
+    private void holdBackspace(ExtraKeysView keys, TerminalSession target) {
+        long now = SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 10, 10, 0);
+        try {
+            assertTrue(keys.getChildAt(0).dispatchTouchEvent(down));
+        } finally {
+            down.recycle();
+        }
+        ShadowLooper.idleMainLooper(keys.getLongPressTimeout() + keys.getLongPressRepeatDelay(), TimeUnit.MILLISECONDS);
+        assertEquals("\b\b", drain(target)); // Two Ctrl+Backspaces.
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void switchAndStopInvalidateEvenAlreadyDequeuedThrottledBells() {
+        client.setCurrentSession(first);
+        Vibrator vibrator = (Vibrator) fixture.app.getSystemService(Context.VIBRATOR_SERVICE);
+        BellHandler handler = BellHandler.getInstance(activity);
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS);
+        emit(first, "\007\007");
+        assertTrue(Shadows.shadowOf(vibrator).isVibrating());
+        vibrator.cancel();
+        Runnable stale = ReflectionHelpers.getField(handler, "bellRunnable");
+        assertNotNull(stale);
+        client.setCurrentSession(second);
+        assertNull(ReflectionHelpers.getField(handler, "bellRunnable"));
+        stale.run();
+        assertFalse(Shadows.shadowOf(vibrator).isVibrating());
+        ShadowLooper.idleMainLooper(160, TimeUnit.MILLISECONDS);
+        assertFalse(Shadows.shadowOf(vibrator).isVibrating());
+
+        emit(second, "\007\007");
+        vibrator.cancel();
+        Runnable current = ReflectionHelpers.getField(handler, "bellRunnable");
+        assertNotNull(current);
+        stale.run();
+        assertSame(current, ReflectionHelpers.getField(handler, "bellRunnable"));
+        assertFalse(Shadows.shadowOf(vibrator).isVibrating());
+        ShadowLooper.idleMainLooper(160, TimeUnit.MILLISECONDS);
+        assertTrue(Shadows.shadowOf(vibrator).isVibrating());
+
+        vibrator.cancel();
+        emit(second, "\007");
+        assertNotNull(ReflectionHelpers.getField(handler, "bellRunnable"));
+        controller.stop();
+        ShadowLooper.idleMainLooper(160, TimeUnit.MILLISECONDS);
+        assertFalse(Shadows.shadowOf(vibrator).isVibrating());
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void backgroundSessionBellDoesNotVibrate() {
+        client.setCurrentSession(first);
+        Vibrator vibrator = (Vibrator) fixture.app.getSystemService(Context.VIBRATOR_SERVICE);
+        vibrator.cancel();
+        ReflectionHelpers.setStaticField(BellHandler.class, "instance", null);
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS);
+
+        emit(second, "\007");
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS);
+        assertFalse(Shadows.shadowOf(vibrator).isVibrating());
+
+        emit(first, "\007");
+        assertTrue(Shadows.shadowOf(vibrator).isVibrating());
     }
 
     private void setProperty(String key, Object value) {

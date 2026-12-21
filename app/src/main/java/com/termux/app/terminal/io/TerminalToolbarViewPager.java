@@ -10,6 +10,7 @@ import android.os.Build;
 import android.provider.Settings;
 import android.util.AttributeSet;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -18,6 +19,7 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.animation.DecelerateInterpolator;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EdgeEffect;
 import android.widget.EditText;
 
@@ -991,6 +993,7 @@ public class TerminalToolbarViewPager extends ViewPager {
 
         ReleaseAction onUp(int pointerId, float x, float y, float velocityX, int toolbarWidthPx) {
             boolean valid = isCaptured() && pointerId == mActivePointerId;
+            if (valid) updateCapturedPosition(x - mDownX, y - mDownY, toolbarWidthPx);
             boolean detachedLeft = mState == State.DETACHED_LEFT;
             boolean wasSessionArmed = mSessionArmed;
             boolean hasEverDetachedLeft = mHasEverDetachedLeft;
@@ -1006,10 +1009,7 @@ public class TerminalToolbarViewPager extends ViewPager {
 
             float dx = x - downX;
             float dy = y - downY;
-            float width = effectiveWidth(toolbarWidthPx);
-            float breakawayPx = breakawayThreshold(width);
-
-            if (detachedLeft || (-dx >= breakawayPx && Math.abs(dx) > Math.abs(dy) * 1.5f)) {
+            if (detachedLeft) {
                 // Committed past the 55% breakaway point; open text input unless sharply flung right.
                 if (velocityX > mMinFlingVelocity) {
                     return ReleaseAction.SPRING_BACK;
@@ -1161,6 +1161,15 @@ public class TerminalToolbarViewPager extends ViewPager {
                 }
 
                 editText.setOnEditorActionListener((v, actionId, event) -> {
+                    if (event != null) {
+                        // Enter's UP follows DOWN after the draft has been cleared. It must not
+                        // submit the now-empty field as a second, command-executing Enter.
+                        if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
+                    } else if (actionId != EditorInfo.IME_ACTION_SEND && actionId != EditorInfo.IME_ACTION_DONE
+                        && actionId != EditorInfo.IME_ACTION_GO && actionId != EditorInfo.IME_ACTION_UNSPECIFIED
+                        && actionId != EditorInfo.IME_NULL) {
+                        return true;
+                    }
                     TerminalSession session = mActivity.getCurrentSession();
                     if (session != null) {
                         if (session.hasChildProcess()) {
@@ -1219,6 +1228,10 @@ public class TerminalToolbarViewPager extends ViewPager {
                     mActivity.getTerminalView().requestFocus();
                 }
             } else {
+                ExtraKeysView extraKeysView = mActivity.getExtraKeysView();
+                if (extraKeysView != null) extraKeysView.cancelActiveTouches();
+                TermuxTerminalViewClient client = mActivity.getTermuxTerminalViewClient();
+                if (client != null) client.cancelPendingShowSoftKeyboard();
                 // The flags that disable the soft keyboard may be set for the terminal view, but the
                 // text input view can only be typed into if the window is IME focusable.
                 KeyboardUtils.clearDisableSoftKeyboardFlags(mActivity);

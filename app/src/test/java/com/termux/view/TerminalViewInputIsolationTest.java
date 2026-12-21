@@ -1,7 +1,9 @@
 package com.termux.view;
 
+import static com.termux.terminal.TerminalViewTestSession.drain;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
@@ -9,17 +11,21 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.view.KeyEvent;
+import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 
 import com.termux.app.TermuxActivity;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.app.terminal.TermuxTerminalViewClient;
+import com.termux.app.terminal.io.TerminalToolbarViewPager;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP;
-import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
-import com.termux.terminal.TerminalEmulator;
+import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
 import com.termux.terminal.TerminalSession;
+import com.termux.terminal.TerminalViewTestSession;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -27,9 +33,9 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -97,7 +103,6 @@ public class TerminalViewInputIsolationTest {
         final TermuxActivity activity;
         final TerminalView view;
         final RecordingViewClient client;
-        final TermuxTerminalSessionClientBase sessionClient = new TermuxTerminalSessionClientBase();
 
         Fixture() throws Exception {
             activity = Robolectric.buildActivity(TermuxActivity.class).get();
@@ -111,11 +116,8 @@ public class TerminalViewInputIsolationTest {
             setField(activity, "mTerminalView", view);
         }
 
-        TerminalSession session() throws Exception {
-            TerminalSession session = new TerminalSession("/unused", "/unused", new String[0], new String[0], 100, sessionClient);
-            setField(session, "mShellPid", 424242);
-            setField(session, "mEmulator", new TerminalEmulator(session, 40, 10, 10, 20, 100, sessionClient));
-            return session;
+        TerminalSession session() {
+            return TerminalViewTestSession.create(40, 10);
         }
 
         void attach(TerminalSession session) {
@@ -124,15 +126,100 @@ public class TerminalViewInputIsolationTest {
         }
     }
 
-    private static String drain(TerminalSession session) throws Exception {
-        Field field = TerminalSession.class.getDeclaredField("mTerminalToProcessIOQueue");
-        field.setAccessible(true);
-        Object queue = field.get(session);
-        Method read = queue.getClass().getDeclaredMethod("read", byte[].class, boolean.class);
-        read.setAccessible(true);
-        byte[] out = new byte[4096];
-        int size = (Integer) read.invoke(queue, out, false);
-        return new String(out, 0, size, StandardCharsets.UTF_8);
+    @Test
+    public void toolbarHardwareEnterPastesOnceAndIgnoresUnrelatedImeActions() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+        TerminalToolbarViewPager.PageAdapter adapter = new TerminalToolbarViewPager.PageAdapter(f.activity, "echo draft");
+        EditText input = (EditText) adapter.instantiateItem(new FrameLayout(f.activity), 1);
+        input.onEditorAction(EditorInfo.IME_ACTION_NEXT);
+        assertEquals("echo draft", input.getText().toString());
+        assertEquals("", drain(session));
+
+        assertTrue(input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)));
+        assertEquals("", input.getText().toString());
+        assertTrue(input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)));
+        assertEquals("echo draft", drain(session));
+
+        // A separate deliberate Enter on an empty field still runs the command, exactly once.
+        input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
+        input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER));
+        assertEquals("\r", drain(session));
+        for (int action : new int[]{EditorInfo.IME_ACTION_SEND, EditorInfo.IME_ACTION_DONE,
+            EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_UNSPECIFIED}) {
+            input.setText("draft");
+            input.onEditorAction(action);
+            assertEquals("draft", drain(session));
+        }
+    }
+
+    @Test
+    public void shortcutDuringCommitOrCompositionStopsTheSnapshotEvenAfterSwitchBack() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session(), second = f.session();
+        for (boolean composing : new boolean[]{false, true}) {
+            f.attach(first);
+            InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+            f.view.setTerminalViewClient(new TermuxTerminalViewClientBase() {
+                @Override public boolean onCodePoint(int codePoint, boolean ctrl, TerminalSession session) {
+                    assertSame(first, session);
+                    assertEquals('x', codePoint);
+                    assertEquals(0, ((BaseInputConnection) connection).getEditable().length());
+                    f.attach(second);
+                    if (composing) f.attach(first); // Same identity, new input epoch.
+                    return !composing; // A switch is a boundary even if the callback didn't consume the key.
+                }
+            });
+            if (composing) {
+                assertTrue(connection.setComposingText("x中😀tail", 1));
+                assertTrue(connection.finishComposingText());
+            } else {
+                assertTrue(connection.commitText("x中😀tail", 1));
+            }
+            assertSame(composing ? first : second, f.view.getCurrentSession());
+            assertFalse(connection.commitText("late", 1));
+            assertEquals("", drain(first));
+            assertEquals("", drain(second));
+        }
+    }
+
+    @Test
+    public void imeDeleteAndArrowsDispatchSynchronouslyOnlyToTheirBoundSession() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session(), second = f.session();
+        f.attach(first);
+        f.view.setTerminalViewClient(new TermuxTerminalViewClientBase());
+        InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+        assertFalse(connection.sendKeyEvent(null));
+        assertTrue(connection.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL)));
+        assertTrue(connection.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL)));
+        assertTrue(connection.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP)));
+        assertEquals("\u007f\033[A", drain(first));
+        f.attach(second);
+        assertFalse(connection.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL)));
+        ShadowLooper.idleMainLooper();
+        assertEquals("", drain(first));
+        assertEquals("", drain(second));
+    }
+
+    @Test
+    public void imeDeleteCannotFollowASessionSwitchDuringCompositionFlush() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session(), second = f.session();
+        f.attach(first);
+        f.view.setTerminalViewClient(new TermuxTerminalViewClientBase() {
+            @Override public boolean onCodePoint(int codePoint, boolean ctrl, TerminalSession session) {
+                f.attach(second);
+                return true;
+            }
+        });
+        InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(connection.setComposingText("x", 1));
+        assertTrue(connection.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL)));
+        assertSame(second, f.view.getCurrentSession());
+        assertEquals("", drain(first));
+        assertEquals("", drain(second));
     }
 
     @Test
@@ -409,5 +496,39 @@ public class TerminalViewInputIsolationTest {
         InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
         assertTrue(connection.commitText("A你", 1));
         assertEquals("A你", drain(session));
+    }
+
+    @Test
+    public void ctrlCWhileSelectingWithActiveComposingCopiesWithoutLeakingInput() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+        byte[] content = "hello world".getBytes(StandardCharsets.UTF_8);
+        session.getEmulator().append(content, content.length);
+        f.view.onScreenUpdated();
+
+        InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(connection.setComposingText("x", 1));
+        f.view.getTextSelectionCursorController().setDragSelection(0, 0, 4, 0);
+        f.view.getTextSelectionCursorController().finishDragSelection();
+        assertTrue(f.view.isSelectingText());
+
+        KeyEvent ctrlC = new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 0, KeyEvent.META_CTRL_ON);
+        assertTrue(f.view.onKeyDown(KeyEvent.KEYCODE_C, ctrlC));
+        assertFalse(f.view.isSelectingText());
+        assertEquals("Ctrl+C while selecting must copy without committing composing text or sending ^C",
+            "", drain(session));
+    }
+
+    @Test
+    public void unpairedSurrogatesInImeCommitEmitReplacementCharWithoutCrashing() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+        InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+
+        assertTrue(connection.commitText("\udc00", 1));
+        assertTrue(connection.commitText("\ud800a", 1));
+        assertEquals("\ufffd\ufffda", drain(session));
     }
 }

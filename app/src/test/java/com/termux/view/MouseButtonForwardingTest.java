@@ -253,8 +253,6 @@ public class MouseButtonForwardingTest {
         view.startTextSelectionMode(startSelect);
         startSelect.recycle();
         assertTrue(view.isSelectingText());
-        // Advance past TextSelectionCursorController's 300ms post-show hide guard.
-        org.robolectric.util.ReflectionHelpers.setField(view.getTextSelectionCursorController(), "mShowStartTime", 0L);
 
         dispatchTouch(300, 300, MotionEvent.ACTION_DOWN, 25f, 44f, MotionEvent.BUTTON_SECONDARY, 0);
         dispatchTouch(300, 320, MotionEvent.ACTION_UP, 25f, 44f, 0, 0);

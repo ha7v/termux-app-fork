@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.graphics.Paint;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
@@ -95,6 +96,7 @@ public class TerminalToolbarViewPagerMotionTest {
     private AtomicInteger mNextSessionCount;
     private AtomicInteger mPrevSessionCount;
     private List<String> mFiredKeys;
+    private final List<Boolean> mCtrlAtClick = new ArrayList<>();
     private AtomicInteger mKeyHapticCount;
 
     @Before
@@ -114,6 +116,7 @@ public class TerminalToolbarViewPagerMotionTest {
             @Override
             public void onExtraKeyButtonClick(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
                 mFiredKeys.add(buttonInfo.getKey());
+                mCtrlAtClick.add(mExtraKeysView.readSpecialButton(SpecialButton.CTRL, true));
             }
 
             @Override
@@ -385,6 +388,157 @@ public class TerminalToolbarViewPagerMotionTest {
     }
 
     @Test
+    public void finalUpSampleSelectsSwipeKeyOrReturnsToPrimaryWithoutAnExtraMove() {
+        long now = SystemClock.uptimeMillis();
+        dispatchTouch(now, now, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(now, now + 15, MotionEvent.ACTION_UP, BKSP_CENTER_X, BAR_CENTER_Y - 30);
+        assertEquals(Arrays.asList("DEL"), mFiredKeys);
+        assertFalse(isAnyPopupShowing());
+
+        now += 100;
+        dispatchTouch(now, now, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(now, now + 10, MotionEvent.ACTION_MOVE, BKSP_CENTER_X, BAR_CENTER_Y - 32);
+        dispatchTouch(now, now + 20, MotionEvent.ACTION_UP, BKSP_CENTER_X, BAR_CENTER_Y);
+        assertEquals(Arrays.asList("DEL", "BKSP"), mFiredKeys);
+        assertFalse(isAnyPopupShowing());
+    }
+
+    @Test
+    public void pointerUpOfOwningFingerUsesItsLastPositionEvenWithAnotherFingerOnSameKey() {
+        long now = SystemClock.uptimeMillis();
+        dispatchMultiTouch(now, now, MotionEvent.ACTION_DOWN, new int[]{3}, new float[][]{{50, 66}});
+        dispatchMultiTouch(now, now + 10, MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            new int[]{3, 7}, new float[][]{{50, 66}, {80, 66}});
+        dispatchMultiTouch(now, now + 20, MotionEvent.ACTION_POINTER_UP,
+            new int[]{3, 7}, new float[][]{{50, 32}, {80, 66}});
+        assertEquals(Arrays.asList("DEL"), mFiredKeys);
+        dispatchMultiTouch(now, now + 30, MotionEvent.ACTION_UP, new int[]{7}, new float[][]{{80, 66}});
+        assertEquals(1, mFiredKeys.size());
+    }
+
+    private void tapKey(float x) {
+        long now = SystemClock.uptimeMillis();
+        dispatchTouch(now, now, MotionEvent.ACTION_DOWN, x, BAR_CENTER_Y);
+        dispatchTouch(now, now + 20, MotionEvent.ACTION_UP, x, BAR_CENTER_Y);
+    }
+
+    private void tapWithSecondFinger(long down, float firstY, float secondX) {
+        int second = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        int[] both = {0, 5};
+        float[][] positions = {{CTRL_CENTER_X, firstY}, {secondX, BAR_CENTER_Y}};
+        long now = SystemClock.uptimeMillis();
+        dispatchMultiTouch(down, now + 16, MotionEvent.ACTION_POINTER_DOWN | second, both, positions);
+        dispatchMultiTouch(down, now + 32, MotionEvent.ACTION_POINTER_UP | second, both, positions);
+    }
+
+    @Test
+    public void physicalCtrlModifiesEveryChordButDoesNotLockAfterFiveHundredMs() {
+        MaterialButton ctrl = (MaterialButton) mExtraKeysView.getChildAt(1);
+        long now = SystemClock.uptimeMillis();
+        dispatchTouch(now, now, MotionEvent.ACTION_DOWN, CTRL_CENTER_X, BAR_CENTER_Y);
+        assertEquals(mExtraKeysView.getButtonActiveTextColor(), ctrl.getCurrentTextColor());
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+        tapWithSecondFinger(now, BAR_CENTER_Y, BKSP_CENTER_X);
+        assertEquals(Arrays.asList("BKSP"), mFiredKeys);
+        assertEquals(Arrays.asList(true), mCtrlAtClick);
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertEquals(0, ctrl.getPaintFlags() & Paint.UNDERLINE_TEXT_FLAG);
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+        tapWithSecondFinger(now, BAR_CENTER_Y, LEFT_CENTER_X);
+        dispatchTouch(now, now + 560, MotionEvent.ACTION_UP, CTRL_CENTER_X, BAR_CENTER_Y);
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+        assertEquals(mExtraKeysView.getButtonTextColor(), ctrl.getCurrentTextColor());
+        tapKey(BKSP_CENTER_X);
+        assertEquals(Arrays.asList("BKSP", "LEFT", "BKSP"), mFiredKeys);
+        assertEquals(Arrays.asList(true, true, false), mCtrlAtClick);
+        assertEquals(0, mNextSessionCount.get() + mPrevSessionCount.get());
+    }
+
+    @Test
+    public void standaloneCtrlTapsLatchForOneKeyAndLongHoldLocksUntilTappedAgain() {
+        tapKey(CTRL_CENTER_X);
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+        tapKey(BKSP_CENTER_X);
+        tapKey(BKSP_CENTER_X);
+        assertEquals(Arrays.asList(true, false), mCtrlAtClick);
+
+        long now = SystemClock.uptimeMillis();
+        dispatchTouch(now, now, MotionEvent.ACTION_DOWN, CTRL_CENTER_X, BAR_CENTER_Y);
+        // A peek is not a chord and must leave the lock timer armed.
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        dispatchTouch(now, now + 500, MotionEvent.ACTION_UP, CTRL_CENTER_X, BAR_CENTER_Y);
+        tapKey(BKSP_CENTER_X);
+        tapKey(LEFT_CENTER_X);
+        tapKey(CTRL_CENTER_X);
+        tapKey(LEFT_CENTER_X);
+        assertEquals(Arrays.asList(true, false, true, true, false), mCtrlAtClick);
+    }
+
+    @Test
+    public void cancelledHoldPreservesOnlyUnconsumedLatchAndClearsChordUsage() {
+        tapKey(CTRL_CENTER_X);
+        long now = SystemClock.uptimeMillis();
+        dispatchTouch(now, now, MotionEvent.ACTION_DOWN, CTRL_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(now, now + 10, MotionEvent.ACTION_CANCEL, CTRL_CENTER_X, BAR_CENTER_Y);
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+
+        dispatchTouch(now, now, MotionEvent.ACTION_DOWN, CTRL_CENTER_X, BAR_CENTER_Y);
+        tapWithSecondFinger(now, BAR_CENTER_Y, BKSP_CENTER_X);
+        mExtraKeysView.cancelActiveTouches();
+        dispatchTouch(now, now + 50, MotionEvent.ACTION_UP, CTRL_CENTER_X, BAR_CENTER_Y);
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+        tapKey(CTRL_CENTER_X);
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, true));
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, true));
+    }
+
+    @Test
+    public void swipeModifierSupportsChordsAndReturningToCenterRearmsLockAndRepeat() throws Exception {
+        mExtraKeysView.reload(new ExtraKeysInfo(
+            "[[{key:'BKSP', up:'DEL'}, {key:'ALT', up:'CTRL'}, 'LEFT', 'TAB']]",
+            "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES), TOOLBAR_HEIGHT);
+        mPager.measure(View.MeasureSpec.makeMeasureSpec(TOOLBAR_WIDTH, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(TOOLBAR_HEIGHT, View.MeasureSpec.EXACTLY));
+        mPager.layout(0, 0, TOOLBAR_WIDTH, TOOLBAR_HEIGHT);
+
+        long now = SystemClock.uptimeMillis();
+        dispatchTouch(now, now, MotionEvent.ACTION_DOWN, CTRL_CENTER_X, BAR_CENTER_Y);
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.ALT, false));
+        dispatchTouch(now, now + 10, MotionEvent.ACTION_MOVE, CTRL_CENTER_X, BAR_CENTER_Y - 30);
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.ALT, false));
+        tapWithSecondFinger(now, BAR_CENTER_Y - 30, BKSP_CENTER_X);
+        assertEquals(Arrays.asList(true), mCtrlAtClick);
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        // Once used as a chord, lift drift must not latch the center ALT or the swipe CTRL.
+        dispatchTouch(now, now + 500, MotionEvent.ACTION_UP, CTRL_CENTER_X, BAR_CENTER_Y);
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.ALT, false));
+
+        now = SystemClock.uptimeMillis();
+        dispatchTouch(now, now, MotionEvent.ACTION_DOWN, CTRL_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(now, now + 10, MotionEvent.ACTION_MOVE, CTRL_CENTER_X, BAR_CENTER_Y - 30);
+        dispatchTouch(now, now + 20, MotionEvent.ACTION_MOVE, CTRL_CENTER_X, BAR_CENTER_Y);
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        dispatchTouch(now, now + 500, MotionEvent.ACTION_UP, CTRL_CENTER_X, BAR_CENTER_Y);
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.ALT, true));
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.ALT, true));
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, true));
+
+        mFiredKeys.clear();
+        now = SystemClock.uptimeMillis();
+        dispatchTouch(now, now, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(now, now + 10, MotionEvent.ACTION_MOVE, BKSP_CENTER_X, BAR_CENTER_Y - 30);
+        dispatchTouch(now, now + 20, MotionEvent.ACTION_MOVE, BKSP_CENTER_X, BAR_CENTER_Y);
+        ShadowLooper.idleMainLooper(mExtraKeysView.getLongPressTimeout()
+            + mExtraKeysView.getLongPressRepeatDelay() + 1, TimeUnit.MILLISECONDS);
+        assertEquals(Arrays.asList("BKSP", "BKSP"), mFiredKeys);
+        dispatchTouch(now, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, BKSP_CENTER_X, BAR_CENTER_Y);
+        assertEquals(2, mFiredKeys.size());
+    }
+
+    @Test
     public void multiTouchChordingNeverSwitchesSessionEvenAfterFirstThumbLifts() {
         // Left thumb holds CTRL, right thumb lands on BKSP, left thumb lifts first,
         // then right thumb swipes shallow 15-deg horizontally on BKSP -> must fire END, never switch session.
@@ -437,6 +591,55 @@ public class TerminalToolbarViewPagerMotionTest {
         for (String key : mFiredKeys) {
             assertEquals("Slip after BKSP repeat must not fire any sub-key", "BKSP", key);
         }
+    }
+
+    @Test
+    public void cancellationFocusLossAndHideStopRepeatsWithoutUnlockingCtrl() {
+        long down = SystemClock.uptimeMillis();
+        dispatchTouch(down, down, MotionEvent.ACTION_DOWN, CTRL_CENTER_X, BAR_CENTER_Y);
+        ShadowLooper.idleMainLooper(mExtraKeysView.getSpecialButtonLockTimeout() + 1, TimeUnit.MILLISECONDS);
+        dispatchTouch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, CTRL_CENTER_X, BAR_CENTER_Y);
+
+        assertRepeatStopsAt(mExtraKeysView::cancelActiveTouches);
+        assertRepeatStopsAt(() -> mExtraKeysView.onWindowFocusChanged(false));
+        mExtraKeysView.onWindowFocusChanged(true);
+        assertRepeatStopsAt(() -> mPager.setVisibility(View.GONE));
+    }
+
+    private void assertRepeatStopsAt(Runnable cancel) {
+        mFiredKeys.clear();
+        long down = SystemClock.uptimeMillis();
+        dispatchTouch(down, down, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        ShadowLooper.idleMainLooper(mExtraKeysView.getLongPressTimeout()
+            + 2L * mExtraKeysView.getLongPressRepeatDelay(), TimeUnit.MILLISECONDS);
+        assertTrue(mFiredKeys.size() >= 2);
+        int count = mFiredKeys.size();
+        cancel.run();
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+        dispatchTouch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, BKSP_CENTER_X, BAR_CENTER_Y);
+        assertEquals(count, mFiredKeys.size());
+        // Reading with auto-clear twice distinguishes a lock from a one-shot latch.
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, true));
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, true));
+    }
+
+    @Test
+    public void cancellationDismissesSwipePopupAndDisarmsPendingModifierHold() {
+        long down = SystemClock.uptimeMillis();
+        dispatchTouch(down, down, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(down, down + 16, MotionEvent.ACTION_MOVE, BKSP_CENTER_X, BAR_CENTER_Y - 32);
+        assertTrue(isAnyPopupShowing());
+        mExtraKeysView.cancelActiveTouches();
+        assertFalse(isAnyPopupShowing());
+        dispatchTouch(down, down + 32, MotionEvent.ACTION_UP, BKSP_CENTER_X, BAR_CENTER_Y - 32);
+        assertTrue(mFiredKeys.isEmpty());
+
+        down = SystemClock.uptimeMillis();
+        dispatchTouch(down, down, MotionEvent.ACTION_DOWN, CTRL_CENTER_X, BAR_CENTER_Y);
+        mExtraKeysView.cancelActiveTouches();
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+        dispatchTouch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, CTRL_CENTER_X, BAR_CENTER_Y);
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
     }
 
     @Test

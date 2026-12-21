@@ -13,6 +13,7 @@ import androidx.annotation.Nullable;
 
 import com.termux.R;
 import com.termux.shared.interact.ShareUtils;
+import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.termux.shell.command.runner.terminal.TermuxSession;
 import com.termux.shared.termux.interact.TextInputDialogUtils;
 import com.termux.app.TermuxActivity;
@@ -28,6 +29,7 @@ import com.termux.terminal.TerminalNotification;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
 import com.termux.terminal.TextStyle;
+import com.termux.view.TerminalView;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -94,6 +96,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
      * Should be called when mActivity.onStop() is called
      */
     public void onStop() {
+        BellHandler.cancelPendingBell();
         // Store current session in shared preferences so that it can be restored later in
         // {@link #onStart} if needed, unless a newer TermuxActivity has already claimed the service
         // session client before our deferred onStop() runs.
@@ -160,7 +163,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
     @Override
     public void onCopyTextToClipboard(@NonNull TerminalSession session, String text) {
-        if (!mActivity.isVisible()) return;
+        if (!mActivity.isVisible() || mActivity.getCurrentSession() != session) return;
 
         ShareUtils.copyTextToClipboard(mActivity, text);
     }
@@ -171,6 +174,9 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         TerminalSession current = mActivity.getCurrentSession();
         // A delayed callback from an old session must never paste into the newly selected one.
         if (current == null || (session != null && current != session) || !current.hasChildProcess()) return;
+        TerminalView terminalView = mActivity.getTerminalView();
+        if (terminalView != null) terminalView.flushComposingText();
+        if (mActivity.getCurrentSession() != current || !current.hasChildProcess()) return;
         TerminalEmulator emulator = current.getEmulator();
         if (emulator == null) return;
 
@@ -195,7 +201,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
 
     @Override
     public void onBell(@NonNull TerminalSession session) {
-        if (!mActivity.isVisible()) return;
+        if (!mActivity.isVisible() || mActivity.getCurrentSession() != session) return;
 
         switch (mActivity.getProperties().getBellBehaviour()) {
             case TermuxPropertyConstants.IVALUE_BELL_BEHAVIOUR_VIBRATE:
@@ -277,6 +283,11 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         if (session == null) return;
 
         if (mActivity.getTerminalView().attachSession(session)) {
+            BellHandler.cancelPendingBell();
+            ExtraKeysView extraKeysView = mActivity.getExtraKeysView();
+            if (extraKeysView != null) extraKeysView.cancelActiveTouches();
+            TermuxTerminalViewClient viewClient = mActivity.getTermuxTerminalViewClient();
+            if (viewClient != null) viewClient.resetVirtualVolumeKeys();
             // notify about switched session if not already displaying the session
             if (mActivity.getTermuxTerminalExtraKeys() != null) {
                 mActivity.getTermuxTerminalExtraKeys().disarmKillSession();
@@ -466,6 +477,15 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
             }
 
             TerminalColors.COLOR_SCHEME.updateWith(props);
+            TermuxService service = mActivity.getTermuxService();
+            if (service != null) {
+                for (TermuxSession termuxSession : service.getTermuxSessions()) {
+                    TerminalSession ts = termuxSession != null ? termuxSession.getTerminalSession() : null;
+                    if (ts != null && ts.getEmulator() != null) {
+                        ts.getEmulator().mColors.reset();
+                    }
+                }
+            }
             TerminalSession session = mActivity.getCurrentSession();
             if (session != null && session.getEmulator() != null) {
                 session.getEmulator().mColors.reset();

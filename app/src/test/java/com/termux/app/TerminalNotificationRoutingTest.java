@@ -125,6 +125,7 @@ public class TerminalNotificationRoutingTest {
         assertEquals(0, selections);
         assertTrue(activity.isFinishing());
         assertNull(activity.getIntent());
+        assertNotSame(client, service.getTermuxTerminalSessionClient());
     }
 
     @Test public void staleColdClickShowsAnExistingSessionWithoutCreatingAnother() throws Exception {
@@ -153,5 +154,92 @@ public class TerminalNotificationRoutingTest {
         service.unsetTermuxTerminalSessionClient(client);
         emit(source, "background");
         assertNotNull(postedClick());
+    }
+
+    @Test public void resumedActivitySuppressesUnfocusedBeforeWindowFocusAndDuringTransientDialogs() throws Exception {
+        TerminalSession source = session();
+        TerminalSession other = session();
+        activity.mTermuxService = service;
+        service.setTermuxTerminalSessionClient(client);
+        activity.mTerminalView = new com.termux.view.TerminalView(activity, null);
+        activity.mTerminalView.attachSession(source);
+
+        ReflectionHelpers.setField(activity, "mIsVisible", true);
+        ReflectionHelpers.setField(activity, "mIsResumed", true);
+        activity.updateTerminalNotificationWindowState();
+
+        // Resumed entry before onWindowFocusChanged(true) suppresses o=unfocused for the active session.
+        TerminalSessionTestFixture.emit(source, "\033]99;o=unfocused;entry\033\\");
+        NotificationManager manager = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+        assertTrue(Shadows.shadowOf(manager).getAllNotifications().isEmpty());
+
+        // Background session still notifies.
+        TerminalSessionTestFixture.emit(other, "\033]99;o=invisible;other\033\\");
+        assertEquals(1, Shadows.shadowOf(manager).getAllNotifications().size());
+        notifications.forgetSession(other.mHandle);
+
+        // Transient window focus loss while still resumed (dialog/IME) stays focused.
+        activity.onWindowFocusChanged(false);
+        TerminalSessionTestFixture.emit(source, "\033]99;o=unfocused;dialog\033\\");
+        assertTrue(Shadows.shadowOf(manager).getAllNotifications().isEmpty());
+
+        // Losing resumed state while still visible (split-screen) allows o=unfocused but not o=invisible.
+        ReflectionHelpers.setField(activity, "mIsResumed", false);
+        activity.updateTerminalNotificationWindowState();
+        TerminalSessionTestFixture.emit(source, "\033]99;o=invisible;split-hidden\033\\");
+        assertTrue(Shadows.shadowOf(manager).getAllNotifications().isEmpty());
+        TerminalSessionTestFixture.emit(source, "\033]99;o=unfocused;split-unfocused\033\\");
+        assertEquals(1, Shadows.shadowOf(manager).getAllNotifications().size());
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void multiResumeSplitScreenUsesTopResumedStateForUnfocusedOccasion() throws Exception {
+        TerminalSession source = session();
+        activity.mTermuxService = service;
+        service.setTermuxTerminalSessionClient(client);
+        activity.mTerminalView = new com.termux.view.TerminalView(activity, null);
+        activity.mTerminalView.attachSession(source);
+
+        ReflectionHelpers.setField(activity, "mIsVisible", true);
+        ReflectionHelpers.setField(activity, "mIsResumed", true);
+        activity.onTopResumedActivityChanged(true);
+
+        NotificationManager manager = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+        TerminalSessionTestFixture.emit(source, "\033]99;o=unfocused;top-resumed\033\\");
+        assertTrue(Shadows.shadowOf(manager).getAllNotifications().isEmpty());
+
+        // In API 29+ split-screen, both activities remain resumed while the other becomes top-resumed.
+        activity.onTopResumedActivityChanged(false);
+        activity.onWindowFocusChanged(false);
+        TerminalSessionTestFixture.emit(source, "\033]99;o=invisible;split-visible\033\\");
+        assertTrue(Shadows.shadowOf(manager).getAllNotifications().isEmpty());
+        TerminalSessionTestFixture.emit(source, "\033]99;o=unfocused;split-other-focused\033\\");
+        assertEquals(1, Shadows.shadowOf(manager).getAllNotifications().size());
+        notifications.forgetSession(source.mHandle);
+
+        // Resuming as the unfocused split pane (never receiving onTopResumedActivityChanged) must stay unfocused.
+        ReflectionHelpers.setField(activity, "mHasTopResumedState", false);
+        ReflectionHelpers.setField(activity, "mIsTopResumed", false);
+        Shadows.shadowOf(activity).setInMultiWindowMode(true);
+        activity.updateTerminalNotificationWindowState();
+        TerminalSessionTestFixture.emit(source, "\033]99;o=unfocused;split-resumed-unfocused\033\\");
+        assertEquals(1, Shadows.shadowOf(manager).getAllNotifications().size());
+        notifications.forgetSession(source.mHandle);
+
+        // Pausing immediately drops focus even if WindowManager has not yet delivered onWindowFocusChanged(false).
+        Shadows.shadowOf(activity).setInMultiWindowMode(false);
+        activity.onWindowFocusChanged(true);
+        ReflectionHelpers.setField(activity, "mIsResumed", false);
+        activity.updateTerminalNotificationWindowState();
+        TerminalSessionTestFixture.emit(source, "\033]99;o=unfocused;paused-before-focus-loss\033\\");
+        assertEquals(1, Shadows.shadowOf(manager).getAllNotifications().size());
+    }
+
+    @Test public void invisibleColdConnectWithEmptySessionsFinishesWithoutClaimingServiceClient() {
+        ReflectionHelpers.setField(activity, "mIsVisible", false);
+        activity.onServiceConnected(new ComponentName(app, TermuxService.class), service.new LocalBinder());
+        assertTrue(activity.isFinishing());
+        assertNotSame(client, service.getTermuxTerminalSessionClient());
     }
 }
