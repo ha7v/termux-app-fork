@@ -28,9 +28,9 @@ public interface CursorController extends ViewTreeObserver.OnTouchModeChangeList
     void render();
 
     /**
-     * Update the cursor positions.
+     * Move a handle to an inclusive cell in terminal coordinates (negative rows are history).
      */
-    void updatePosition(TextSelectionHandleView handle, int x, int y);
+    void updatePosition(TextSelectionHandleView handle, int column, int row);
 
     /**
      * This method is called by {@link #onTouchEvent(MotionEvent)} and gives the cursors

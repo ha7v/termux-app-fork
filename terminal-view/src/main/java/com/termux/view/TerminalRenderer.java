@@ -137,7 +137,9 @@ public final class TerminalRenderer {
                 final int codePoint = charIsHighsurrogate ? Character.toCodePoint(charAtIndex, line[currentCharIndex + 1]) : charAtIndex;
                 final int codePointWcWidth = WcWidth.width(codePoint);
                 final boolean insideCursor = (cursorX == column || (codePointWcWidth == 2 && cursorX == column + 1));
-                final boolean insideSelection = column >= selx1 && column <= selx2;
+                // Highlight the whole glyph even if the screen changed under a selection and
+                // its start now falls on the second cell of a wide character.
+                final boolean insideSelection = column + codePointWcWidth > selx1 && column <= selx2;
 
                 // Check if the measured text width for this code point is not the same as that expected by wcwidth().
                 // This could happen for some fonts which are not truly monospace, or for more exotic characters such as
@@ -204,7 +206,22 @@ public final class TerminalRenderer {
         boolean invertCursorTextColor = insideCursor && cursorShape == TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK;
         drawTextRun(canvas, line, palette, heightOffset, startColumn, columnWidthSinceLastRun,
             startIndex, charsSinceLastRun, measuredWidthForRun,
-            cursorColor, cursorShape, style, reverseVideo || invertCursorTextColor || insideSelection);
+            cursorColor, cursorShape, style,
+            reverseVideo, insideSelection, invertCursorTextColor);
+    }
+
+    /**
+     * Selection and SGR 7 XOR with DECSET 5 global reverse video so highlighted and inverse cells
+     * stay visible under reverse screen; a block cursor paints {@code COLOR_INDEX_CURSOR} over the
+     * whole cell and always swaps foreground/background so the glyph stays readable on top of it.
+     */
+    static boolean shouldSwapForegroundAndBackground(boolean globalReverseVideo, boolean insideSelection,
+                                                     boolean sgrInverse, boolean blockCursor) {
+        return blockCursor || (globalReverseVideo ^ insideSelection ^ sgrInverse);
+    }
+
+    static int canvasBackgroundColor(int[] palette, boolean globalReverseVideo) {
+        return palette[globalReverseVideo ? TextStyle.COLOR_INDEX_FOREGROUND : TextStyle.COLOR_INDEX_BACKGROUND];
     }
 
     static int rowSelectionStartCol(int row, int selectionY1, int selectionY2, int selectionX1, int selectionX2) {
@@ -320,7 +337,8 @@ public final class TerminalRenderer {
 
     private void drawTextRun(Canvas canvas, char[] text, int[] palette, float y, int startColumn, int runWidthColumns,
                              int startCharIndex, int runWidthChars, float mes, int cursor, int cursorStyle,
-                             long textStyle, boolean reverseVideo) {
+                             long textStyle, boolean globalReverseVideo, boolean insideSelection,
+                             boolean invertCursorTextColor) {
         int foreColor = TextStyle.decodeForeColor(textStyle);
         final int effect = TextStyle.decodeEffect(textStyle);
         int backColor = TextStyle.decodeBackColor(textStyle);
@@ -340,9 +358,8 @@ public final class TerminalRenderer {
             backColor = palette[backColor];
         }
 
-        // Reverse video here if _one and only one_ of the reverse flags are set:
-        final boolean reverseVideoHere = reverseVideo ^ (effect & (TextStyle.CHARACTER_ATTRIBUTE_INVERSE)) != 0;
-        if (reverseVideoHere) {
+        final boolean sgrInverse = (effect & TextStyle.CHARACTER_ATTRIBUTE_INVERSE) != 0;
+        if (shouldSwapForegroundAndBackground(globalReverseVideo, insideSelection, sgrInverse, invertCursorTextColor)) {
             int tmp = foreColor;
             foreColor = backColor;
             backColor = tmp;
@@ -361,8 +378,8 @@ public final class TerminalRenderer {
             savedMatrix = true;
         }
 
-        if (backColor != palette[TextStyle.COLOR_INDEX_BACKGROUND]) {
-            // Only draw non-default background.
+        if (backColor != canvasBackgroundColor(palette, globalReverseVideo)) {
+            // Only draw background when it differs from the color already filling the canvas.
             mTextPaint.setColor(backColor);
             canvas.drawRect(left, y - mFontLineSpacingAndAscent + mFontAscent, right, y, mTextPaint);
         }

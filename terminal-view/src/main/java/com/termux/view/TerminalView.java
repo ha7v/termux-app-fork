@@ -9,6 +9,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -46,6 +47,7 @@ import com.termux.terminal.KeyHandler;
 import com.termux.terminal.KeyboardProtocol;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
+import com.termux.terminal.TextStyle;
 import com.termux.view.textselection.TextSelectionCursorController;
 
 /** View displaying and interacting with a {@link TerminalSession}. */
@@ -82,15 +84,10 @@ public final class TerminalView extends View {
     /** Detects two/three-finger taps, which the platform GestureDetector does not report. */
     final MultiFingerTapDetector mMultiFingerTapDetector;
 
-    /** Keep track of where mouse touch event started which we report as mouse scroll. */
-    private int mMouseScrollStartX = -1, mMouseScrollStartY = -1;
-    /** Keep track of the time when a touch event leading to sending mouse scroll events started. */
-    private long mMouseStartDownTime = -1;
-
     final Scroller mScroller;
-
-    /** What was left in from scrolling movement. */
-    float mScrollRemainder;
+    private final ScrollDispatcher mScrollDispatcher = new ScrollDispatcher(this);
+    private boolean mScrollingWithFinger;
+    private int mScrollbarColor;
 
     /** Whether the current gesture triggered a pinch, so it must not also swipe or count as a tap. */
     boolean mGestureWasScale;
@@ -126,9 +123,6 @@ public final class TerminalView extends View {
     private static final long HOLD_STAGE_2_TIMEOUT_MS = 1200L;
     private static final long DRAG_AUTO_SCROLL_INTERVAL_MS = 60L;
 
-    /** Whether {@code onUp} already consumed a tap (e.g. Ctrl+Tap on URL or mouse left click). */
-    boolean mConsumedTapInOnUp;
-
     private int mLastHoverCol = -1, mLastHoverRow = -1;
     private int mLastDragCol = -1, mLastDragRow = -1;
 
@@ -136,32 +130,30 @@ public final class TerminalView extends View {
     private final Runnable mHoldStage2Runnable = this::onHoldStage2Timeout;
     private final Runnable mMouseStage1Runnable = this::onMouseStage1Timeout;
     private final Runnable mMouseStage2Runnable = this::onMouseStage2Timeout;
-    private boolean mDragAutoScrollScheduled;
-    private Runnable mFlingRunnable;
+    private final Runnable mUpdateTouchDrag, mUpdateMouseDrag;
+    /** A non-null owner means one tick is pending. Further MOVE events must not postpone it. */
+    private Runnable mDragAutoScrollTarget;
+    private int mDragAutoScrollDirection;
+    Runnable mFlingRunnable;
     private final Runnable mDragAutoScrollRunnable = new Runnable() {
         @Override
         public void run() {
-            mDragAutoScrollScheduled = false;
-            final boolean touchDrag = mHoldDetector.hasDraggedSelectionBeyondSlop();
-            final boolean mouseDrag = mMousePrimaryDetector.hasDraggedSelectionBeyondSlop();
-            if ((!touchDrag && !mouseDrag) || mEmulator == null || mEmulator.isAlternateBufferActive()) {
+            Runnable update = mDragAutoScrollTarget;
+            if (update == null || mEmulator == null || mEmulator.isAlternateBufferActive()) {
+                mDragAutoScrollTarget = null;
                 return;
             }
-            final float lastX = touchDrag ? mHoldDetector.getLastX() : mMousePrimaryDetector.getLastX();
-            final float lastY = touchDrag ? mHoldDetector.getLastY() : mMousePrimaryDetector.getLastY();
-            int dir = computeDragAutoScrollDirection(lastY);
-            if (dir == 0) return;
-
-            int minTopRow = -mEmulator.getScreen().getActiveTranscriptRows();
-            int nextTopRow = Math.min(0, Math.max(minTopRow, mTopRow + dir));
+            int nextTopRow = mEmulator.getScreen().clampTopRow(mTopRow + mDragAutoScrollDirection);
             if (nextTopRow != mTopRow) {
                 setTopRow(nextTopRow);
-                updateHoldDragSelection(lastX, lastY);
+                update.run();
                 if (!awakenScrollBars()) invalidate();
             }
-            if ((dir < 0 && mTopRow > minTopRow) || (dir > 0 && mTopRow < 0)) {
-                mDragAutoScrollScheduled = true;
+            if (mDragAutoScrollTarget != update) return;
+            if (mTopRow != mEmulator.getScreen().clampTopRow(mTopRow + mDragAutoScrollDirection)) {
                 postDelayed(this, DRAG_AUTO_SCROLL_INTERVAL_MS);
+            } else {
+                mDragAutoScrollTarget = null;
             }
         }
     };
@@ -276,53 +268,34 @@ public final class TerminalView extends View {
         final int touchSlop = viewConfiguration.getScaledTouchSlop();
         // A multi-finger tap allows modest touch slop across every finger, bounded to a short tap window.
         mMultiFingerTapDetector = new MultiFingerTapDetector(touchSlop * 4, 600);
-        mMultiFingerSwipeDetector = new MultiFingerSwipeDetector(2, touchSlop * 3, touchSlop * 4);
+        mMultiFingerSwipeDetector = new MultiFingerSwipeDetector(2, touchSlop * 3, touchSlop * 4,
+            MultiFingerSwipeDetector.DEFAULT_SCALE_SPAN_RATIO_THRESHOLD, touchSlop);
         mHoldDetector = new SingleFingerHoldDetector(touchSlop, touchSlop * 1.25f);
         mMousePrimaryDetector = new MousePrimaryGestureDetector(touchSlop, touchSlop * 1.25f);
+        mUpdateTouchDrag = () -> updateHoldDragSelection(mHoldDetector.getLastX(), mHoldDetector.getLastY());
+        mUpdateMouseDrag = () -> updateHoldDragSelection(mMousePrimaryDetector.getLastX(), mMousePrimaryDetector.getLastY());
         mGestureRecognizer = new GestureAndScaleRecognizer(context, new GestureAndScaleRecognizer.Listener() {
 
-            boolean scrolledWithFinger;
-
             @Override
-            public boolean onUp(MotionEvent event) {
-                mScrollRemainder = 0.0f;
-                if (mHoldDetector.consumedCurrentGesture()) {
-                    scrolledWithFinger = false;
-                    return true;
-                }
-                // A two/three-finger gesture is a tap (handled by the detector) or a swipe/pinch,
-                // never a single-finger click.
-                if (mEmulator != null && !isSelectingText() && !scrolledWithFinger && mMultiFingerTapDetector.getMaxPointerCount() < 2) {
-                    if (mClient.onModifiedSingleTap(event)) {
-                        mConsumedTapInOnUp = true;
-                        return true;
-                    }
-                    if (mEmulator.isMouseTrackingActive()) {
-                        // Quick event processing when mouse tracking is active - do not wait for
-                        // check of double tapping for zooming.
-                        sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, true);
-                        sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, false);
-                        mConsumedTapInOnUp = true;
-                        return true;
-                    }
-                }
-                scrolledWithFinger = false;
-                return false;
+            public void onUp() {
+                mScrollingWithFinger = false;
+                mScrollDispatcher.reset();
             }
 
             @Override
             public boolean onSingleTapUp(MotionEvent event) {
-                if (mEmulator == null) return true;
-                if (mHoldDetector.consumedCurrentGesture() || mMultiFingerTapDetector.getMaxPointerCount() >= 2) {
+                if (mEmulator == null || mHoldDetector.consumedCurrentGesture() || mScrollingWithFinger
+                    || mMultiFingerTapDetector.getMaxPointerCount() >= 2) {
                     return true;
                 }
-                if (mConsumedTapInOnUp) {
-                    mConsumedTapInOnUp = false;
-                    return true;
-                }
-
                 if (isSelectingText()) {
                     stopTextSelectionMode();
+                    return true;
+                }
+                if (mClient.onModifiedSingleTap(event)) return true;
+                if (mEmulator.isMouseTrackingActive()) {
+                    sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, true);
+                    sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, false);
                     return true;
                 }
                 requestFocus();
@@ -336,98 +309,52 @@ public final class TerminalView extends View {
                 if (mHoldDetector.consumedCurrentGesture()) return true;
                 if (e.getPointerCount() == 1 && mMultiFingerTapDetector.getMaxPointerCount() < 2) {
                     // Immediate single-finger drag (< 0.45s) scrolls, in every mode.
-                    scrolledWithFinger = true;
+                    observeViewport(mEmulator);
+                    mScrollingWithFinger = true;
                     mMultiFingerTapDetector.onCancel();
-                    distanceY += mScrollRemainder;
-                    int deltaRows = (int) (distanceY / mRenderer.mFontLineSpacing);
-                    mScrollRemainder = distanceY - deltaRows * mRenderer.mFontLineSpacing;
-                    doScroll(e, deltaRows);
+                    mScrollDispatcher.drag(e.getX(), e.getY(), distanceY);
                 }
                 return true;
             }
 
             @Override
             public boolean onScale(float focusX, float focusY, float scale) {
-                if (mEmulator == null || isSelectingText()) return true;
-                if (mMultiFingerSwipeDetector.isSwipeLocked() || mMultiFingerTapDetector.getMaxPointerCount() > 2) {
-                    return true;
-                }
-                mScaleFactor *= scale;
-                if (mMultiFingerSwipeDetector.isScaleLocked()) {
-                    mGestureWasScale = true;
-                    mMultiFingerTapDetector.onCancel();
-                    mScaleFactor = mClient.onScale(mScaleFactor);
-                }
+                if (mEmulator == null || isSelectingText() || mMultiFingerSwipeDetector.isSwipeLocked()) return true;
+                // Keep ScaleGestureDetector's previous span anchored until pinch wins arbitration so
+                // gradual pinches do not lose their accumulated expansion before scale locks.
+                if (!mMultiFingerSwipeDetector.isScaleLocked()) return false;
+                mScaleFactor = mClient.onScale(mScaleFactor * scale);
                 return true;
             }
 
             @Override
             public boolean onFling(final MotionEvent e2, float velocityX, float velocityY) {
-                if (mEmulator == null) return true;
+                cancelFling();
+                if (mEmulator == null || mRenderer == null) return true;
                 // A hold gesture or multi-finger gesture must not fling the view.
                 if (mHoldDetector.consumedCurrentGesture() || mMultiFingerTapDetector.getMaxPointerCount() >= 2) return true;
-                // Do not start scrolling until last fling has been taken care of:
-                if (!mScroller.isFinished()) return true;
-
-                final boolean mouseTrackingAtStartOfFling = mEmulator.isMouseTrackingActive();
-                float SCALE = 0.25f;
-                if (mouseTrackingAtStartOfFling) {
-                    mScroller.fling(0, 0, 0, -(int) (velocityY * SCALE), 0, 0, -mEmulator.mRows / 2, mEmulator.mRows / 2);
-                } else {
-                    mScroller.fling(0, mTopRow, 0, -(int) (velocityY * SCALE), 0, 0, -mEmulator.getScreen().getActiveTranscriptRows(), 0);
-                }
-
-                mFlingRunnable = new Runnable() {
-                    private int mLastY = 0;
-
-                    @Override
-                    public void run() {
-                        if (mEmulator == null || mouseTrackingAtStartOfFling != mEmulator.isMouseTrackingActive()) {
-                            mScroller.abortAnimation();
-                            if (mFlingRunnable == this) mFlingRunnable = null;
-                            return;
-                        }
-                        if (mScroller.isFinished()) {
-                            if (mFlingRunnable == this) mFlingRunnable = null;
-                            return;
-                        }
-                        boolean more = mScroller.computeScrollOffset();
-                        int newY = mScroller.getCurrY();
-                        int diff = mouseTrackingAtStartOfFling ? (newY - mLastY) : (newY - mTopRow);
-                        doScroll(e2, diff);
-                        mLastY = newY;
-                        if (more) {
-                            post(this);
-                        } else if (mFlingRunnable == this) {
-                            mFlingRunnable = null;
-                        }
-                    }
-                };
-                post(mFlingRunnable);
-
+                observeViewport(mEmulator);
+                final float flingX = e2.getX();
+                final float flingY = e2.getY();
+                mFlingRunnable = mScrollDispatcher.new Fling(flingX, flingY, velocityY);
+                postOnAnimation(mFlingRunnable);
                 return true;
             }
 
             @Override
             public boolean onDown(float x, float y) {
+                cancelFling();
                 // Reset the accumulated pinch factor for each new gesture, otherwise small drifts
                 // across gestures add up and trigger an unwanted zoom.
                 mScaleFactor = 1.f;
                 mGestureWasScale = false;
-                scrolledWithFinger = false;
-                mConsumedTapInOnUp = false;
+                mScrollingWithFinger = false;
                 // Why is true not returned here?
                 // https://developer.android.com/training/gestures/detector.html#detect-a-subset-of-supported-gestures
                 // Although setting this to true still does not solve the following errors when long pressing in terminal view text area
                 // ViewDragHelper: Ignoring pointerId=0 because ACTION_DOWN was not received for this pointer before ACTION_MOVE
                 // Commenting out the call to mGestureDetector.onTouchEvent(event) in GestureAndScaleRecognizer#onTouchEvent() removes
                 // the error logging, so issue is related to GestureDetector
-                return false;
-            }
-
-            @Override
-            public boolean onDoubleTap(MotionEvent event) {
-                // Do not treat is as a single confirmed tap - it may be followed by zoom.
                 return false;
             }
         });
@@ -463,6 +390,8 @@ public final class TerminalView extends View {
      * @param session The {@link TerminalSession} this view will be displaying.
      */
     public boolean attachSession(TerminalSession session) {
+        cancelFling();
+        mScrollingWithFinger = false;
         if (session == mTermSession) return false;
 
         final TerminalSession previousSession = mTermSession;
@@ -473,11 +402,15 @@ public final class TerminalView extends View {
             clearComposingStateForInitialAttach();
         }
 
-        cancelFling();
+        observeViewport(null);
+        mMultiFingerTapDetector.onCancel();
+        mMultiFingerSwipeDetector.onCancel();
+        mGestureWasSwipe = false;
+        mGestureWasScale = false;
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
         cancelMouseNonPrimaryGesture();
-        stopTextSelectionMode();
+        discardSelection();
         if (mEmulator != null) {
             // updateSize() may be deferred while the new terminal has no layout yet.
             setTerminalCursorBlinkerState(false, false);
@@ -666,18 +599,13 @@ public final class TerminalView extends View {
                     return false;
                 }
                 super.finishComposingText();
-                if (mEmulator == null) {
-                    getEditable().clear();
-                    return true;
-                }
 
                 mIsFinishingComposingText = true;
                 try {
-                    sendTextToTerminal(getEditable());
+                    flushEditable();
                 } finally {
                     mIsFinishingComposingText = false;
                 }
-                getEditable().clear();
                 return true;
             }
 
@@ -695,16 +623,17 @@ public final class TerminalView extends View {
                     return false;
                 }
                 super.commitText(text, newCursorPosition);
-
-                if (mEmulator == null) {
-                    getEditable().clear();
-                    return true;
-                }
-
-                Editable content = getEditable();
-                sendTextToTerminal(content);
-                content.clear();
+                flushEditable();
                 return true;
+            }
+
+            private void flushEditable() {
+                // A shortcut can synchronously attach another session and clear this Editable.
+                // Also leave any new composition started during dispatch untouched.
+                final Editable content = getEditable();
+                final String textSnapshot = content.toString();
+                content.clear();
+                if (mEmulator != null && isCurrentConnection()) sendTextToTerminal(textSnapshot);
             }
 
             @Override
@@ -713,19 +642,62 @@ public final class TerminalView extends View {
                     mClient.logInfo(LOG_TAG, "IME: deleteSurroundingText(" + leftLength + ", " + rightLength + ")");
                 }
                 if (!isCurrentConnection()) return false;
-                // The stock Samsung keyboard with 'Auto check spelling' enabled sends leftLength > 1.
-                KeyEvent deleteKey = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL);
-                for (int i = 0; i < leftLength; i++) sendKeyEvent(deleteKey);
+                sendSurroundingDeleteKeys(leftLength, rightLength);
                 return super.deleteSurroundingText(leftLength, rightLength);
             }
 
             @Override
-            public boolean sendKeyEvent(KeyEvent event) {
+            public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+                if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
+                    mClient.logInfo(LOG_TAG, "IME: deleteSurroundingTextInCodePoints(" + beforeLength + ", " + afterLength + ")");
+                }
                 if (!isCurrentConnection()) return false;
-                return super.sendKeyEvent(event);
+                sendSurroundingDeleteKeys(beforeLength, afterLength);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
+                }
+                return true;
             }
 
-            void sendTextToTerminal(CharSequence text) {
+            private void sendSurroundingDeleteKeys(int beforeLength, int afterLength) {
+                // The stock Samsung keyboard with 'Auto check spelling' enabled sends beforeLength > 1.
+                if (beforeLength > 0) {
+                    KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL);
+                    KeyEvent up = new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL);
+                    for (int i = 0; i < beforeLength && isCurrentConnection(); i++) {
+                        sendKeyEvent(down);
+                        if (isCurrentConnection()) sendKeyEvent(up);
+                    }
+                }
+                if (afterLength > 0) {
+                    KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL);
+                    KeyEvent up = new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_FORWARD_DEL);
+                    for (int i = 0; i < afterLength && isCurrentConnection(); i++) {
+                        sendKeyEvent(down);
+                        if (isCurrentConnection()) sendKeyEvent(up);
+                    }
+                }
+            }
+
+            @Override
+            public boolean sendKeyEvent(KeyEvent event) {
+                if (event == null || !isCurrentConnection()) return false;
+                final int action = event.getAction();
+                if (event.isSystem() || action == KeyEvent.ACTION_MULTIPLE) return super.sendKeyEvent(event);
+
+                // BaseInputConnection queues events for the focused view. By delivery time this
+                // same view might already be showing a different shell.
+                final int keyCode = event.getKeyCode();
+                if (TerminalView.this.onKeyPreIme(keyCode, event)) return true;
+                if (!isCurrentConnection()) return false;
+                if (action == KeyEvent.ACTION_DOWN) return TerminalView.this.onKeyDown(keyCode, event);
+                if (action == KeyEvent.ACTION_UP) return TerminalView.this.onKeyUp(keyCode, event);
+                return false;
+            }
+
+            private void sendTextToTerminal(String text) {
+                final TerminalSession targetSession = mTermSession;
+                final long targetEpoch = mInputSessionEpoch;
                 final int textLengthInChars = text.length();
                 if (textLengthInChars == 0) return;
 
@@ -746,15 +718,19 @@ public final class TerminalView extends View {
                 }
                 stopTextSelectionMode();
                 for (int i = 0; i < textLengthInChars; i++) {
+                    // Include the epoch: a shortcut can even switch away and back (ABA).
+                    if (mTermSession != targetSession || mInputSessionEpoch != targetEpoch || mClosed) return;
                     char firstChar = text.charAt(i);
                     int codePoint;
                     if (Character.isHighSurrogate(firstChar)) {
-                        if (++i < textLengthInChars) {
-                            codePoint = Character.toCodePoint(firstChar, text.charAt(i));
+                        if (i + 1 < textLengthInChars && Character.isLowSurrogate(text.charAt(i + 1))) {
+                            codePoint = Character.toCodePoint(firstChar, text.charAt(++i));
                         } else {
-                            // At end of string, with no low surrogate following the high:
+                            // Unpaired high surrogate: emit replacement char without swallowing the next char.
                             codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
                         }
+                    } else if (Character.isLowSurrogate(firstChar)) {
+                        codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
                     } else {
                         codePoint = firstChar;
                     }
@@ -817,6 +793,11 @@ public final class TerminalView extends View {
      * composing" signal and the guard against recursing back here from the
      * {@link #inputCodePoint(int, int, boolean, boolean)} calls that committing makes.
      */
+    /** Flush any in-progress IME composing text into the current session before pasting or bypassing IME. */
+    public void flushComposingText() {
+        finalizeComposingIfActive();
+    }
+
     private void finalizeComposingIfActive() {
         if (mInputConnection == null) return;
         final Editable editable = mInputConnection.getEditable();
@@ -915,61 +896,91 @@ public final class TerminalView extends View {
 
     @Override
     protected int computeVerticalScrollOffset() {
-        return mEmulator == null ? 1 : mEmulator.getScreen().getActiveRows() + mTopRow - mEmulator.mRows;
+        return mEmulator == null ? 0 : mEmulator.getScreen().getActiveTranscriptRows() + mTopRow;
+    }
+
+    /** The renderer scrolls in terminal rows. Never also translate its canvas in native pixels. */
+    @Override
+    public void scrollTo(int x, int y) {
+        super.scrollTo(0, 0);
+    }
+
+    private void updateScrollbarColor() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || mEmulator == null) return;
+        int foreground = mEmulator.mColors.mCurrentColors[mEmulator.isReverseVideo()
+            ? TextStyle.COLOR_INDEX_BACKGROUND : TextStyle.COLOR_INDEX_FOREGROUND];
+        int color = 0x66000000 | (foreground & 0xffffff);
+        if (color == mScrollbarColor) return;
+        mScrollbarColor = color;
+        GradientDrawable thumb = new GradientDrawable();
+        thumb.setSize(Math.round(4 * getResources().getDisplayMetrics().density), -1);
+        thumb.setColor(color);
+        setVerticalScrollbarThumbDrawable(thumb);
+    }
+
+    private TerminalEmulator mObservedEmulator;
+    private final TerminalEmulator.ViewportListener mViewportListener = new TerminalEmulator.ViewportListener() {
+        @Override
+        public boolean isViewportHeld() {
+            return mObservedEmulator == mEmulator && (hasSelection()
+                || ((mScrollingWithFinger || mFlingRunnable != null) && !mEmulator.isMouseTrackingActive()));
+        }
+
+        @Override
+        public void onScroll(int topMargin, int bottomMargin) {
+            if (mObservedEmulator == mEmulator && hasSelection()
+                && !mTextSelectionCursorController.onScroll(topMargin, bottomMargin)) {
+                discardSelection();
+            }
+        }
+
+        @Override
+        public void onScreenChanged() {
+            if (mObservedEmulator != mEmulator) return;
+            discardSelection();
+            onScreenResized(0);
+        }
+
+        @Override
+        public void onScreenResized(int rowShift) {
+            if (mObservedEmulator != mEmulator) return;
+            cancelFling();
+            mScrollingWithFinger = false;
+            if (hasSelection() && !mTextSelectionCursorController.onResize(rowShift)) discardSelection();
+            setTopRow(mEmulator.getTopRow(), false);
+        }
+
+        @Override
+        public void onUserInput() {
+            if (mObservedEmulator != mEmulator) return;
+            cancelFling();
+            mScrollingWithFinger = false;
+            setTopRow(mEmulator.getTopRow(), false);
+        }
+    };
+
+    /** Also bind lazily for hosts that supply an emulator without a TerminalSession. */
+    private void observeViewport(TerminalEmulator emulator) {
+        if (mObservedEmulator == emulator) return;
+        if (mObservedEmulator != null) mObservedEmulator.removeViewportListener(mViewportListener);
+        mObservedEmulator = emulator;
+        if (emulator != null) emulator.setViewportListener(mViewportListener);
     }
 
     public void onScreenUpdated() {
-        onScreenUpdated(false);
-    }
-
-    public void onScreenUpdated(boolean skipScrolling) {
         if (mEmulator == null) return;
-
+        int previous = mTopRow;
+        setTopRow(mEmulator.getTopRow(), false);
         if ((mCursorUpdateMode & InputConnection.CURSOR_UPDATE_MONITOR) != 0)
             scheduleCursorAnchorInfoUpdate();
-
-        int rowsInHistory = mEmulator.getScreen().getActiveTranscriptRows();
-        if (mTopRow < -rowsInHistory) setTopRow(-rowsInHistory);
-
-        if (isSelectingText() || mHoldDetector.isDraggingTextSelection() || mMousePrimaryDetector.isDraggingTextSelection() || mEmulator.isAutoScrollDisabled()) {
-            // Do not scroll when selecting text.
-            int rowShift = mEmulator.getScrollCounter();
-            if (-mTopRow + rowShift > rowsInHistory) {
-                // .. unless we're hitting the end of history transcript, in which
-                // case we abort text selection and scroll to end.
-                if (isSelectingText())
-                    stopTextSelectionMode();
-                if (mHoldDetector.isDraggingTextSelection())
-                    cancelSingleFingerHold(false);
-                if (mMousePrimaryDetector.isDraggingTextSelection())
-                    cancelMousePrimaryGesture();
-
-                if (mEmulator.isAutoScrollDisabled()) {
-                    setTopRow(-rowsInHistory);
-                    skipScrolling = true;
-                }
-            } else {
-                skipScrolling = true;
-                setTopRow(mTopRow - rowShift);
-                decrementYTextSelectionCursors(rowShift);
-            }
-        }
-
-        if (!skipScrolling && mTopRow != 0) {
-            // Scroll down if not already there.
-            if (mTopRow < -3) {
-                // Awaken scroll bars only if scrolling a noticeable amount
-                // - we do not want visible scroll bars during normal typing
-                // of one row at a time.
-                awakenScrollBars();
-            }
-            setTopRow(0);
-        }
-
-        mEmulator.clearScrollCounter();
-
+        if (mAccessibilityEnabled && previous == mTopRow) setContentDescription(getText());
+        updateScrollbarColor();
         invalidate();
-        if (mAccessibilityEnabled) setContentDescription(getText());
+    }
+
+    /** Output never overrides a reading position, regardless of the old skip-scrolling hint. */
+    public void onScreenUpdated(boolean skipScrolling) {
+        onScreenUpdated();
     }
 
     /** This must be called by the hosting activity in {@link Activity#onContextMenuClosed(Menu)}
@@ -1023,19 +1034,7 @@ public final class TerminalView extends View {
 
     /** Send a single mouse event code to the terminal. */
     void sendMouseEventCode(MotionEvent e, int button, boolean pressed) {
-        int x = pixelToCol(e.getX()) + 1;
-        int y = pixelToRow(e.getY(), false) + 1;
-        if (pressed && (button == TerminalEmulator.MOUSE_WHEELDOWN_BUTTON || button == TerminalEmulator.MOUSE_WHEELUP_BUTTON)) {
-            if (mMouseStartDownTime == e.getDownTime()) {
-                x = mMouseScrollStartX;
-                y = mMouseScrollStartY;
-            } else {
-                mMouseStartDownTime = e.getDownTime();
-                mMouseScrollStartX = x;
-                mMouseScrollStartY = y;
-            }
-        }
-        dispatchMouseEventAtCell(button, x, y, pressed);
+        sendMouseEventCodeAt(button, e.getX(), e.getY(), pressed);
     }
 
     /** Send a single mouse event at a view-relative pixel position. */
@@ -1123,25 +1122,20 @@ public final class TerminalView extends View {
                 }
                 if (event.getPointerCount() == 1 && mMultiFingerTapDetector.getMaxPointerCount() == 1) {
                     handleHoldAction(mHoldDetector.onMove(event.getX(), event.getY()));
-                } else {
-                    int swipe = mMultiFingerSwipeDetector.onMove(event.getPointerCount(), centroidX(event), centroidY(event), fingerSpan(event));
-                    if (mMultiFingerSwipeDetector.isScaleLocked()) {
-                        mMultiFingerTapDetector.onCancel();
-                    }
-                    if (swipe != MultiFingerSwipeDetector.SWIPE_NONE) {
-                        mGestureWasSwipe = true;
-                        mMultiFingerTapDetector.onCancel();
-                        if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
-                            mClient.logInfo(LOG_TAG, "two-finger swipe " + (swipe == MultiFingerSwipeDetector.SWIPE_RIGHT ? "right" : "left"));
-                        }
-                        mClient.onSessionSwipe(swipe == MultiFingerSwipeDetector.SWIPE_LEFT);
-                    }
+                } else if (event.getPointerCount() == 2) {
+                    handleTwoFingerMotion(event);
                 }
                 break;
             case MotionEvent.ACTION_POINTER_UP: {
                 int upIdx = event.getActionIndex();
                 int upPointerId = event.getPointerId(upIdx);
-                mMultiFingerTapDetector.onPointerMove(upPointerId, event.getX(upIdx), event.getY(upIdx));
+                // The final two-pointer sample may be the first to cross swipe or span slop.
+                if (event.getPointerCount() == 2) {
+                    handleTwoFingerMotion(event);
+                }
+                for (int i = 0; i < event.getPointerCount(); i++) {
+                    mMultiFingerTapDetector.onPointerMove(event.getPointerId(i), event.getX(i), event.getY(i));
+                }
                 mMultiFingerTapDetector.onPointerUp(upPointerId);
                 if (mForwardedMouseButton != NO_FORWARDED_MOUSE_BUTTON) {
                     releaseForwardedButton();
@@ -1168,12 +1162,31 @@ public final class TerminalView extends View {
                 break;
             case MotionEvent.ACTION_CANCEL:
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "touch cancelled");
+                mScrollingWithFinger = false;
+                cancelFling();
                 mMultiFingerTapDetector.onCancel();
                 mMultiFingerSwipeDetector.onCancel();
                 cancelSingleFingerHold(true);
                 if (mForwardedMouseButton != NO_FORWARDED_MOUSE_BUTTON) releaseForwardedButton();
                 requestParentDisallowIntercept(false);
                 break;
+        }
+    }
+
+    private void handleTwoFingerMotion(MotionEvent event) {
+        float span = fingerSpan(event);
+        int swipe = mMultiFingerSwipeDetector.onMove(2, centroidX(event), centroidY(event), span);
+        mGestureWasScale = mMultiFingerSwipeDetector.isScaleLocked();
+        if (mGestureWasScale || mMultiFingerSwipeDetector.exceedsSpanSlop(span)) {
+            mMultiFingerTapDetector.onCancel();
+        }
+        if (swipe != MultiFingerSwipeDetector.SWIPE_NONE) {
+            mGestureWasSwipe = true;
+            mMultiFingerTapDetector.onCancel();
+            if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
+                mClient.logInfo(LOG_TAG, "two-finger swipe " + (swipe == MultiFingerSwipeDetector.SWIPE_RIGHT ? "right" : "left"));
+            }
+            mClient.onSessionSwipe(swipe == MultiFingerSwipeDetector.SWIPE_LEFT);
         }
     }
 
@@ -1196,12 +1209,14 @@ public final class TerminalView extends View {
                 stopHoldTimersAndAutoScroll();
                 break;
             case ARM_MOUSE_HOLD:
+                cancelFling();
                 mMultiFingerTapDetector.onCancel();
                 performLightHoldHaptic();
                 postDelayed(mHoldStage2Runnable, HOLD_STAGE_2_TIMEOUT_MS - HOLD_STAGE_1_TIMEOUT_MS);
                 break;
             case START_TEXT_SELECTION:
             case ESCALATE_TO_TEXT_SELECTION:
+                cancelFling();
                 mMultiFingerTapDetector.onCancel();
                 stopHoldTimersAndAutoScroll();
                 if (dispatchClientLongPress(mHoldDetector.getAnchorX(), mHoldDetector.getAnchorY())) {
@@ -1247,8 +1262,8 @@ public final class TerminalView extends View {
                 }
                 break;
             case UPDATE_TEXT_SELECTION:
-                updateHoldDragSelection(mHoldDetector.getLastX(), mHoldDetector.getLastY());
-                updateDragAutoScroll(mHoldDetector.getLastY());
+                mUpdateTouchDrag.run();
+                updateDragAutoScroll(mHoldDetector.getLastY(), mUpdateTouchDrag);
                 break;
             case FINISH_TEXT_SELECTION:
                 stopHoldTimersAndAutoScroll();
@@ -1268,12 +1283,14 @@ public final class TerminalView extends View {
         handleHoldAction(mHoldDetector.onCancel(clearConsumedFlag));
     }
 
-    private void stopDragAutoScroll() {
-        mDragAutoScrollScheduled = false;
+    /** A disappearing handle must not stop the other handle's drag. */
+    public void stopDragAutoScroll(Runnable owner) {
+        if (mDragAutoScrollTarget != owner) return;
+        mDragAutoScrollTarget = null;
         removeCallbacks(mDragAutoScrollRunnable);
     }
 
-    private void cancelFling() {
+    void cancelFling() {
         if (mFlingRunnable != null) {
             removeCallbacks(mFlingRunnable);
             mFlingRunnable = null;
@@ -1281,14 +1298,13 @@ public final class TerminalView extends View {
         if (mScroller != null && !mScroller.isFinished()) {
             mScroller.abortAnimation();
         }
+        mScrollDispatcher.reset();
     }
 
     private void stopHoldTimersAndAutoScroll() {
         removeCallbacks(mHoldStage1Runnable);
         removeCallbacks(mHoldStage2Runnable);
-        if (!mMousePrimaryDetector.hasDraggedSelectionBeyondSlop()) {
-            stopDragAutoScroll();
-        }
+        stopDragAutoScroll(mUpdateTouchDrag);
     }
 
     private void onMouseStage1Timeout() {
@@ -1304,9 +1320,7 @@ public final class TerminalView extends View {
     private void stopMouseHoldTimersAndAutoScroll() {
         removeCallbacks(mMouseStage1Runnable);
         removeCallbacks(mMouseStage2Runnable);
-        if (!mHoldDetector.hasDraggedSelectionBeyondSlop()) {
-            stopDragAutoScroll();
-        }
+        stopDragAutoScroll(mUpdateMouseDrag);
     }
 
     private void cancelMousePrimaryGesture() {
@@ -1382,13 +1396,14 @@ public final class TerminalView extends View {
                 if (mMousePrimaryDetector.usedShiftBypass()) mClient.readShiftKey();
                 requestParentDisallowIntercept(true);
                 beginMouseCharDragSelection(mMousePrimaryDetector.getAnchorX(), mMousePrimaryDetector.getAnchorY());
-                updateHoldDragSelection(mMousePrimaryDetector.getLastX(), mMousePrimaryDetector.getLastY());
-                updateDragAutoScroll(mMousePrimaryDetector.getLastY());
+                mUpdateMouseDrag.run();
+                updateDragAutoScroll(mMousePrimaryDetector.getLastY(), mUpdateMouseDrag);
                 break;
             case ESCALATE_TUI_TO_WORD_SELECTION:
                 releaseForwardedButton();
                 // fall through
             case START_WORD_SELECTION:
+                cancelFling();
                 stopMouseHoldTimersAndAutoScroll();
                 if (dispatchClientLongPress(mMousePrimaryDetector.getAnchorX(), mMousePrimaryDetector.getAnchorY())) {
                     mMousePrimaryDetector.onCancel();
@@ -1401,8 +1416,8 @@ public final class TerminalView extends View {
                 beginHoldDragSelection(mMousePrimaryDetector.getAnchorX(), mMousePrimaryDetector.getAnchorY());
                 break;
             case UPDATE_TEXT_SELECTION:
-                updateHoldDragSelection(mMousePrimaryDetector.getLastX(), mMousePrimaryDetector.getLastY());
-                updateDragAutoScroll(mMousePrimaryDetector.getLastY());
+                mUpdateMouseDrag.run();
+                updateDragAutoScroll(mMousePrimaryDetector.getLastY(), mUpdateMouseDrag);
                 break;
             case FINISH_TEXT_SELECTION:
                 stopMouseHoldTimersAndAutoScroll();
@@ -1474,18 +1489,18 @@ public final class TerminalView extends View {
         return 0;
     }
 
-    private void updateDragAutoScroll(float y) {
-        if (mEmulator == null || mEmulator.isAlternateBufferActive()) {
-            stopDragAutoScroll();
+    /** Shared timed edge scroll for touch, mouse and handles. Reproject the pointer after each row. */
+    public void updateDragAutoScroll(float y, Runnable updateSelection) {
+        int dir = computeDragAutoScrollDirection(y);
+        if (dir == 0 || mEmulator == null || mEmulator.isAlternateBufferActive()) {
+            stopDragAutoScroll(updateSelection);
             return;
         }
-        int dir = computeDragAutoScrollDirection(y);
-        if (dir == 0) {
-            stopDragAutoScroll();
-        } else if (!mDragAutoScrollScheduled) {
-            mDragAutoScrollScheduled = true;
+        if (mDragAutoScrollTarget == null) {
             postDelayed(mDragAutoScrollRunnable, DRAG_AUTO_SCROLL_INTERVAL_MS);
         }
+        mDragAutoScrollDirection = dir;
+        mDragAutoScrollTarget = updateSelection;
     }
 
     private void requestParentDisallowIntercept(boolean disallow) {
@@ -1541,6 +1556,10 @@ public final class TerminalView extends View {
     }
 
     private void pasteFromClipboard() {
+        cancelFling();
+        final long inputEpoch = mInputSessionEpoch;
+        finalizeComposingIfActive();
+        if (inputEpoch != mInputSessionEpoch || mEmulator == null) return;
         ClipboardManager clipboardManager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
         ClipData clipData = clipboardManager != null ? clipboardManager.getPrimaryClip() : null;
         if (clipData != null && clipData.getItemCount() > 0) {
@@ -1562,20 +1581,14 @@ public final class TerminalView extends View {
 
     /** Perform a scroll, either from dragging the screen or by scrolling a mouse wheel. */
     void doScroll(MotionEvent event, int rowsDown) {
-        boolean up = rowsDown < 0;
-        int amount = Math.abs(rowsDown);
-        for (int i = 0; i < amount; i++) {
-            if (mEmulator.isMouseTrackingActive()) {
-                sendMouseEventCode(event, up ? TerminalEmulator.MOUSE_WHEELUP_BUTTON : TerminalEmulator.MOUSE_WHEELDOWN_BUTTON, true);
-            } else if (mEmulator.isAlternateBufferActive()) {
-                // Send up and down key events for scrolling, which is what some terminals do to make scroll work in
-                // e.g. less, which shifts to the alt screen without mouse handling.
-                handleKeyCode(up ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN, 0);
-            } else {
-                setTopRow(Math.min(0, Math.max(-(mEmulator.getScreen().getActiveTranscriptRows()), mTopRow + (up ? -1 : 1))));
-                if (!awakenScrollBars()) invalidate();
-            }
-        }
+        mScrollDispatcher.scroll(event.getX(), event.getY(), rowsDown);
+    }
+
+    /** Explicit local scrolling, including Shift+Page even when a program tracks the mouse. */
+    void scrollHistoryBy(int rows) {
+        int previous = mTopRow;
+        setTopRow(mTopRow + rows);
+        if (mTopRow != previous) awakenScrollBars();
     }
 
     @RequiresApi(api = Build.VERSION_CODES.N)
@@ -1592,14 +1605,18 @@ public final class TerminalView extends View {
     /** Overriding {@link View#onGenericMotionEvent(MotionEvent)}. */
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
+        if (mEmulator != null && event.getActionMasked() == MotionEvent.ACTION_SCROLL
+            && (event.isFromSource(InputDevice.SOURCE_CLASS_POINTER) || event.isFromSource(InputDevice.SOURCE_TOUCHPAD))) {
+            float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (vScroll == 0f || !Float.isFinite(vScroll)) return false;
+            if (mFlingRunnable != null) cancelFling();
+            observeViewport(mEmulator);
+            mScrollDispatcher.wheel(event.getX(), event.getY(), vScroll, event.getEventTime());
+            return true;
+        }
         if (mEmulator != null && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
             int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_SCROLL) {
-                // Handle mouse wheel scrolling.
-                boolean up = event.getAxisValue(MotionEvent.AXIS_VSCROLL) > 0.0f;
-                doScroll(event, up ? -3 : 3);
-                return true;
-            } else if (action == MotionEvent.ACTION_HOVER_MOVE && mEmulator.isMouseTrackingAnyEvent()) {
+            if (action == MotionEvent.ACTION_HOVER_MOVE && mEmulator.isMouseTrackingAnyEvent()) {
                 // DECSET 1003: report hover motion, once per cell change.
                 int col = Math.max(1, Math.min(mEmulator.mColumns, pixelToCol(event.getX()) + 1));
                 int row = Math.max(1, Math.min(mEmulator.mRows, pixelToRow(event.getY(), false) + 1));
@@ -1618,8 +1635,15 @@ public final class TerminalView extends View {
 
     @RequiresApi(api = Build.VERSION_CODES.M)
     private boolean handleMouseButtonReleaseEvent(MotionEvent event) {
-        if (mActiveNonPrimaryMouseButton == NO_FORWARDED_MOUSE_BUTTON) return false;
         int actionButton = event.getActionButton();
+        if (actionButton == MotionEvent.BUTTON_PRIMARY) {
+            if (mActiveNonPrimaryMouseButton == NO_FORWARDED_MOUSE_BUTTON && mMousePrimaryDetector.isActive()) {
+                handleMousePrimaryAction(mMousePrimaryDetector.onUp(event.getX(), event.getY()), event);
+                return true;
+            }
+            return false;
+        }
+        if (mActiveNonPrimaryMouseButton == NO_FORWARDED_MOUSE_BUTTON) return false;
         boolean matches =
             (actionButton == MotionEvent.BUTTON_SECONDARY && mActiveNonPrimaryMouseButton == TerminalEmulator.MOUSE_RIGHT_BUTTON) ||
             (actionButton == MotionEvent.BUTTON_TERTIARY && mActiveNonPrimaryMouseButton == TerminalEmulator.MOUSE_MIDDLE_BUTTON);
@@ -1653,6 +1677,7 @@ public final class TerminalView extends View {
     private boolean handleMouseTouchEvent(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                cancelFling();
                 cancelSingleFingerHold(true);
                 requestFocus();
                 if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) {
@@ -1713,8 +1738,14 @@ public final class TerminalView extends View {
                             : TerminalEmulator.MOUSE_MIDDLE_BUTTON_MOVED;
                         sendMouseEventCodeAt(movedButton, mForwardedX, mForwardedY, true);
                     }
-                } else {
-                    handleMousePrimaryAction(mMousePrimaryDetector.onMove(event.getX(), event.getY()), event);
+                } else if (mMousePrimaryDetector.isActive()) {
+                    int buttonState = event.getButtonState();
+                    if (buttonState != 0 && (buttonState & MotionEvent.BUTTON_PRIMARY) == 0) {
+                        // Primary button released while another mouse button remained held.
+                        handleMousePrimaryAction(mMousePrimaryDetector.onUp(event.getX(), event.getY()), event);
+                    } else {
+                        handleMousePrimaryAction(mMousePrimaryDetector.onMove(event.getX(), event.getY()), event);
+                    }
                 }
                 break;
             case MotionEvent.ACTION_UP:
@@ -1757,7 +1788,12 @@ public final class TerminalView extends View {
                    keyCode == KeyEvent.KEYCODE_SPACE && event.isCtrlPressed()) {
             /* ctrl+space does not work on some ROMs without this workaround.
                However, this breaks it on devices where it works out of the box. */
-            return onKeyDown(keyCode, event);
+            switch (event.getAction()) {
+                case KeyEvent.ACTION_DOWN:
+                    return onKeyDown(keyCode, event);
+                case KeyEvent.ACTION_UP:
+                    return onKeyUp(keyCode, event);
+            }
         }
         return super.onKeyPreIme(keyCode, event);
     }
@@ -1863,13 +1899,10 @@ public final class TerminalView extends View {
         if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
             mClient.logInfo(LOG_TAG, "onKeyDown(keyCode=" + keyCode + ", isSystem()=" + event.isSystem() + ", event=" + event + ")");
         if (mEmulator == null) return true;
-        // Input from a hardware keyboard or the extra keys bar bypasses the IME, so commit an
-        // in-progress composition first. Modifier keys must not, or pressing shift to compose a CJK
-        // double consonant would commit the syllable in progress.
-        if (!KeyEvent.isModifierKey(keyCode)) finalizeComposingIfActive();
+        final long inputEpoch = mInputSessionEpoch;
         if (isSelectingText()) {
-            // The client gets the key before the selection is cleared below, so that it can act on
-            // the selected text, like copying it on Ctrl+C.
+            // The client gets the key before any composing flush or selection clear, so Ctrl+C
+            // copies the selection instead of committing pending IME text and sending SIGINT.
             if (mClient.onKeyDownWhileSelectingText(keyCode, event)) {
                 invalidate();
                 return true;
@@ -1880,18 +1913,29 @@ public final class TerminalView extends View {
             if (SelectionKeyPolicy.shouldClearSelection(keyCode, KeyEvent.isModifierKey(keyCode), event.getUnicodeChar(0)))
                 stopTextSelectionMode();
         }
+        // Input from a hardware keyboard or the extra keys bar bypasses the IME, so commit an
+        // in-progress composition first. Modifier keys must not, or pressing shift to compose a CJK
+        // double consonant would commit the syllable in progress.
+        if (!KeyEvent.isModifierKey(keyCode)) finalizeComposingIfActive();
+        if (inputEpoch != mInputSessionEpoch) return true;
 
-        if (mClient.onKeyDown(keyCode, event, mTermSession)) {
+        if (mClient.onKeyDown(keyCode, event, mTermSession) || inputEpoch != mInputSessionEpoch) {
             invalidate();
             return true;
         } else if (event.isSystem() && (!mClient.shouldBackButtonBeMappedToEscape() || keyCode != KeyEvent.KEYCODE_BACK)) {
             return super.onKeyDown(keyCode, event);
         } else if (event.getAction() == KeyEvent.ACTION_MULTIPLE && keyCode == KeyEvent.KEYCODE_UNKNOWN) {
-            mTermSession.write(event.getCharacters());
+            cancelFling();
+            mEmulator.sendUserInput(event.getCharacters());
             return true;
         } else if (keyCode == KeyEvent.KEYCODE_LANGUAGE_SWITCH) {
             return super.onKeyDown(keyCode, event);
+        } else if (KeyEvent.isModifierKey(keyCode)) {
+            // Bare modifier presses must not prematurely consume latched ExtraKeys modifiers.
+            return false;
         }
+
+        cancelFling();
 
         final int metaState = event.getMetaState();
         final boolean controlDown = event.isCtrlPressed() || mClient.readControlKey();
@@ -1932,11 +1976,12 @@ public final class TerminalView extends View {
 
         int unshiftedCodePoint = event.getUnicodeChar(0) & KeyCharacterMap.COMBINING_ACCENT_MASK;
 
+        final boolean hardwareCtrlFromEvent = event.isCtrlPressed();
         int oldCombiningAccent = mCombiningAccent;
         if ((result & KeyCharacterMap.COMBINING_ACCENT) != 0) {
             // If entered combining accent previously, write it out:
             if (mCombiningAccent != 0)
-                inputCodePointInternal(event.getDeviceId(), mCombiningAccent, mCombiningAccent, controlDown, leftAltDown, shiftDown, false);
+                inputCodePointInternal(event.getDeviceId(), mCombiningAccent, mCombiningAccent, controlDown, leftAltDown, shiftDown, false, hardwareCtrlFromEvent);
             mCombiningAccent = result & KeyCharacterMap.COMBINING_ACCENT_MASK;
         } else {
             if (mCombiningAccent != 0) {
@@ -1947,7 +1992,7 @@ public final class TerminalView extends View {
                 }
                 mCombiningAccent = 0;
             }
-            inputCodePointInternal(event.getDeviceId(), result, unshiftedCodePoint, controlDown, leftAltDown, shiftDown, false);
+            inputCodePointInternal(event.getDeviceId(), result, unshiftedCodePoint, controlDown, leftAltDown, shiftDown, false, hardwareCtrlFromEvent);
         }
 
         if (mCombiningAccent != oldCombiningAccent) invalidate();
@@ -1968,15 +2013,26 @@ public final class TerminalView extends View {
     private void inputCodePointInternal(int eventSource, int codePoint, int unshiftedCodePoint,
                                         boolean controlDownFromEvent, boolean leftAltDownFromEvent,
                                         boolean shiftDownFromEvent, boolean readClientModifiers) {
+        inputCodePointInternal(eventSource, codePoint, unshiftedCodePoint,
+            controlDownFromEvent, leftAltDownFromEvent, shiftDownFromEvent, readClientModifiers, false);
+    }
+
+    private void inputCodePointInternal(int eventSource, int codePoint, int unshiftedCodePoint,
+                                        boolean controlDownFromEvent, boolean leftAltDownFromEvent,
+                                        boolean shiftDownFromEvent, boolean readClientModifiers,
+                                        boolean hardwareCtrlFromEvent) {
         if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
             mClient.logInfo(LOG_TAG, "inputCodePoint(eventSource=" + eventSource + ", codePoint=" + codePoint + ", controlDownFromEvent=" + controlDownFromEvent + ", leftAltDownFromEvent="
                 + leftAltDownFromEvent + ")");
         }
 
         if (mTermSession == null) return;
+        cancelFling();
 
         // Same as onKeyDown(), for input that does not go through a key event, like the extra keys bar.
+        final long inputEpoch = mInputSessionEpoch;
         finalizeComposingIfActive();
+        if (inputEpoch != mInputSessionEpoch) return;
 
         // Ensure cursor is shown when a key is pressed down like long hold on (arrow) keys
         if (mEmulator != null)
@@ -1986,7 +2042,8 @@ public final class TerminalView extends View {
         final boolean altDown = leftAltDownFromEvent || (readClientModifiers && mClient.readAltKey());
         final boolean shiftDown = shiftDownFromEvent || (readClientModifiers && mClient.readShiftKey());
 
-        if (mClient.onCodePoint(codePoint, controlDown, altDown, shiftDown, mTermSession)) return;
+        if (mClient.onCodePoint(codePoint, controlDown, altDown, shiftDown, hardwareCtrlFromEvent, mTermSession)
+            || inputEpoch != mInputSessionEpoch) return;
 
         if (!shiftDownFromEvent && shiftDown && codePoint >= 32) {
             codePoint = Character.toUpperCase(codePoint);
@@ -2012,7 +2069,7 @@ public final class TerminalView extends View {
                 codePoint, unshiftedCodePoint, controlDown, altDown, shiftDown,
                 mEmulator.getKittyKeyboardFlags(), mEmulator.getModifyOtherKeysMode());
             if (protocolEncoded != null) {
-                mTermSession.write(protocolEncoded);
+                mEmulator.sendUserInput(protocolEncoded);
                 return;
             }
         }
@@ -2049,39 +2106,27 @@ public final class TerminalView extends View {
 
     /** Input the specified keyCode if applicable and return if the input was consumed. */
     public boolean handleKeyCode(int keyCode, int keyMod) {
+        if (mEmulator == null) return false;
         // Ensure cursor is shown when a key is pressed down like long hold on (arrow) keys
-        if (mEmulator != null)
-            mEmulator.setCursorBlinkState(true);
+        mEmulator.setCursorBlinkState(true);
 
         if (handleKeyCodeAction(keyCode, keyMod))
             return true;
 
-        TerminalEmulator term = mTermSession.getEmulator();
+        TerminalEmulator term = mEmulator;
         String code = KeyHandler.getCode(keyCode, keyMod, term.isCursorKeysApplicationMode(), term.isKeypadApplicationMode(),
             term.getKittyKeyboardFlags(), term.getModifyOtherKeysMode());
         if (code == null) return false;
-        mTermSession.write(code);
+        term.sendUserInput(code);
         return true;
     }
 
     public boolean handleKeyCodeAction(int keyCode, int keyMod) {
-        boolean shiftDown = (keyMod & KeyHandler.KEYMOD_SHIFT) != 0;
-
-        switch (keyCode) {
-            case KeyEvent.KEYCODE_PAGE_UP:
-            case KeyEvent.KEYCODE_PAGE_DOWN:
-                // shift+page_up and shift+page_down should scroll scrollback history instead of
-                // scrolling command history or changing pages
-                if (shiftDown) {
-                    long time = SystemClock.uptimeMillis();
-                    MotionEvent motionEvent = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, 0, 0, 0);
-                    doScroll(motionEvent, keyCode == KeyEvent.KEYCODE_PAGE_UP ? -mEmulator.mRows : mEmulator.mRows);
-                    motionEvent.recycle();
-                    return true;
-                }
-        }
-
-       return false;
+        if (mEmulator == null || mEmulator.isAlternateBufferActive() || (keyMod & KeyHandler.KEYMOD_SHIFT) == 0
+            || (keyCode != KeyEvent.KEYCODE_PAGE_UP && keyCode != KeyEvent.KEYCODE_PAGE_DOWN)) return false;
+        cancelFling();
+        scrollHistoryBy(keyCode == KeyEvent.KEYCODE_PAGE_UP ? -mEmulator.mRows : mEmulator.mRows);
+        return true;
     }
 
     /**
@@ -2093,6 +2138,7 @@ public final class TerminalView extends View {
         if (mEmulator == null || mEmulator.isAlternateBufferActive()) return false;
         int rowsInHistory = mEmulator.getScreen().getActiveTranscriptRows();
         if (rowsInHistory <= 0) return false;
+        cancelFling();
 
         if (previous) {
             Integer promptRow = mEmulator.getScreen().findPromptRow(mTopRow, true);
@@ -2143,6 +2189,10 @@ public final class TerminalView extends View {
     @Override
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
+        if (!hasWindowFocus) {
+            cancelFling();
+            mScrollingWithFinger = false;
+        }
         if (mEmulator != null) {
             mEmulator.reportFocusChange(hasWindowFocus);
         }
@@ -2159,40 +2209,37 @@ public final class TerminalView extends View {
 
     /** Check if the terminal size in rows and columns should be updated. */
     public void updateSize() {
+        cancelFling();
         int viewWidth = getWidth();
         int viewHeight = getHeight();
-        if (viewWidth == 0 || viewHeight == 0 || mTermSession == null) return;
+        if (viewWidth == 0 || viewHeight == 0 || mTermSession == null || mRenderer == null) {
+            if (mEmulator != null) setTopRow(mEmulator.getTopRow(), false);
+            return;
+        }
 
         // Set to 80 and 24 if you want to enable vttest.
         int newColumns = Math.max(4, (int) (viewWidth / mRenderer.mFontWidth));
-        int newRows = Math.max(4, (viewHeight - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
         int cellWidthPixels = Math.max(1, Math.round(mRenderer.getFontWidth()));
         int cellHeightPixels = Math.max(1, mRenderer.getFontLineSpacing());
+        int newRows = Math.max(4, (viewHeight - mRenderer.mFontLineSpacingAndAscent) / cellHeightPixels);
 
-        if (mEmulator == null || (newColumns != mEmulator.mColumns || newRows != mEmulator.mRows
-            || cellWidthPixels != mEmulator.getCellWidthPixels()
-            || cellHeightPixels != mEmulator.getCellHeightPixels())) {
+        TerminalEmulator target = mTermSession.getEmulator();
+        boolean resize = target == null || newColumns != target.mColumns || newRows != target.mRows
+            || cellWidthPixels != target.getCellWidthPixels() || cellHeightPixels != target.getCellHeightPixels();
+        if (resize) {
+            // Reflow synchronously clips any selection in onScreenResized() before the next draw.
+            if (hasSelection()) observeViewport(target);
             mTermSession.updateSize(newColumns, newRows, cellWidthPixels, cellHeightPixels);
-            mEmulator = mTermSession.getEmulator();
-            mClient.onEmulatorSet();
-
-            // Restore cached top row value if session/emulator was switched back from a
-            // different session or after activity restart. The top row value also needs to be
-            // maintained after opening/closing soft keyboard.
-            int topRow = 0;
-            if (mEmulator != null) {
-                mEmulator.reportFocusChange(hasWindowFocus());
-                int rowsInHistory = mEmulator.getScreen().getActiveTranscriptRows();
-                int cachedTopRow = mEmulator.getTopRow();
-                if (cachedTopRow >= -rowsInHistory) {
-                    topRow = cachedTopRow;
-                }
-            }
-            setTopRow(topRow);
-
-            scrollTo(0, 0);
-            invalidate();
+            target = mTermSession.getEmulator();
         }
+        if (resize || target != mEmulator) {
+            mEmulator = target;
+            observeViewport(target);
+            mClient.onEmulatorSet();
+            if (target != null) target.reportFocusChange(hasWindowFocus());
+        }
+        // Resize/reflow already remapped the reading position along with the cursor.
+        onScreenUpdated();
     }
 
     @Override
@@ -2200,6 +2247,7 @@ public final class TerminalView extends View {
         if (mEmulator == null) {
             canvas.drawColor(0XFF000000);
         } else {
+            updateScrollbarColor();
             // render the terminal view and highlight any selected text
             int[] sel = mDefaultSelectors;
             if (mTextSelectionCursorController != null) {
@@ -2217,16 +2265,17 @@ public final class TerminalView extends View {
         return mTermSession;
     }
 
-    private CharSequence getText() {
-        return mEmulator.getScreen().getSelectedText(0, mTopRow, mEmulator.mColumns, mTopRow + mEmulator.mRows);
+    CharSequence getText() {
+        if (mEmulator == null) return "";
+        return mEmulator.getScreen().getSelectedText(0, mTopRow, mEmulator.mColumns - 1, mTopRow + mEmulator.mRows - 1);
     }
 
     public int getCursorX(float x) {
-        return (int) (x / mRenderer.mFontWidth);
+        return pixelToCol(x);
     }
 
     public int getCursorY(float y) {
-        return (int) (((y - 40) / mRenderer.mFontLineSpacing) + mTopRow);
+        return pixelToRow(y);
     }
 
     public int getPointX(int cx) {
@@ -2237,7 +2286,7 @@ public final class TerminalView extends View {
     }
 
     public int getPointY(int cy) {
-        return Math.round((cy - mTopRow) * mRenderer.mFontLineSpacing);
+        return (cy - mTopRow) * mRenderer.mFontLineSpacing + mRenderer.mFontLineSpacingAndAscent;
     }
 
     public int getTopRow() {
@@ -2249,10 +2298,17 @@ public final class TerminalView extends View {
     }
 
     public void setTopRow(int topRow, boolean updateEmulator) {
-        mTopRow = topRow;
-        if (updateEmulator && mEmulator != null) {
-            mEmulator.setTopRow(mTopRow);
+        if (mEmulator != null) {
+            observeViewport(mEmulator);
+            topRow = mEmulator.isAlternateBufferActive() ? 0 : mEmulator.getScreen().clampTopRow(topRow);
+            if (updateEmulator) mEmulator.setTopRow(topRow);
         }
+        if (mTopRow == topRow) return;
+        mTopRow = topRow;
+        if ((mCursorUpdateMode & InputConnection.CURSOR_UPDATE_MONITOR) != 0)
+            scheduleCursorAnchorInfoUpdate();
+        if (mAccessibilityEnabled) setContentDescription(getText());
+        invalidate();
     }
 
 
@@ -2263,8 +2319,8 @@ public final class TerminalView extends View {
     @RequiresApi(api = Build.VERSION_CODES.O)
     @Override
     public void autofill(AutofillValue value) {
-        if (value.isText()) {
-            mTermSession.write(value.getTextValue().toString());
+        if (value.isText() && mEmulator != null) {
+            mEmulator.sendUserInput(value.getTextValue().toString());
         }
 
         resetAutoFill();
@@ -2613,15 +2669,32 @@ public final class TerminalView extends View {
         }
     }
 
-    private void decrementYTextSelectionCursors(int decrement) {
-        if (mTextSelectionCursorController != null) {
-            mTextSelectionCursorController.decrementYTextSelectionCursors(decrement);
+    /** Called for both handle selections and the initial, handle-less part of a drag. */
+    public void onTextSelectionStarted() {
+        cancelFling();
+        observeViewport(mEmulator);
+    }
+
+    private boolean hasSelection() {
+        return mTextSelectionCursorController != null && mTextSelectionCursorController.hasSelection();
+    }
+
+    private void discardSelection() {
+        if (mHoldDetector.isDraggingTextSelection()) cancelSingleFingerHold(false);
+        if (mMousePrimaryDetector.isDraggingTextSelection()) cancelMousePrimaryGesture();
+        if (!hasSelection()) return;
+        if (mTextSelectionCursorController.hide()) {
+            mClient.copyModeChanged(false);
+            invalidate();
+        } else {
+            mTextSelectionCursorController.cancelDragSelection();
         }
     }
 
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        if (mEmulator != null) onScreenUpdated();
 
         if (mTextSelectionCursorController != null) {
             getViewTreeObserver().addOnTouchModeChangeListener(mTextSelectionCursorController);
@@ -2634,6 +2707,8 @@ public final class TerminalView extends View {
 
         stopTerminalCursorBlinker();
         cancelFling();
+        mScrollingWithFinger = false;
+        observeViewport(null);
         discardComposingAndInvalidateInputConnection();
         removeCallbacks(mCursorAnchorInfoUpdateRunnable);
         mCursorAnchorInfoUpdatePending = false;
@@ -2641,7 +2716,7 @@ public final class TerminalView extends View {
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
         cancelMouseNonPrimaryGesture();
-        stopDragAutoScroll();
+        stopDragAutoScroll(mDragAutoScrollTarget);
         resetMouseMotionState();
         releaseForwardedButton();
         mMultiFingerTapDetector.onCancel();
@@ -2651,7 +2726,7 @@ public final class TerminalView extends View {
         if (mTextSelectionCursorController != null) {
             // Might solve the following exception
             // android.view.WindowLeaked: Activity com.termux.app.TermuxActivity has leaked window android.widget.PopupWindow
-            stopTextSelectionMode();
+            discardSelection();
 
             getViewTreeObserver().removeOnTouchModeChangeListener(mTextSelectionCursorController);
             mTextSelectionCursorController.onDetached();

@@ -102,4 +102,27 @@ public class TerminalRendererTest {
         idx = TerminalRenderer.advanceOneCellInText(text, idx, text.length);
         assertEquals(5, idx); // 'Z'
     }
+
+    @Test
+    public void decset5ReverseVideoInversionAndCanvasBackgroundPreserveContrast() {
+        int[] palette = new int[TextStyle.NUM_INDEXED_COLORS];
+        palette[TextStyle.COLOR_INDEX_FOREGROUND] = 0xFFEEEEEE;
+        palette[TextStyle.COLOR_INDEX_BACKGROUND] = 0xFF111111;
+
+        assertEquals(0xFF111111, TerminalRenderer.canvasBackgroundColor(palette, false));
+        assertEquals(0xFFEEEEEE, TerminalRenderer.canvasBackgroundColor(palette, true));
+
+        // Non-block-cursor cells XOR globalReverseVideo ^ insideSelection ^ sgrInverse.
+        for (boolean global : new boolean[]{false, true}) {
+            for (boolean sel : new boolean[]{false, true}) {
+                for (boolean sgr7 : new boolean[]{false, true}) {
+                    assertEquals(global ^ sel ^ sgr7,
+                        TerminalRenderer.shouldSwapForegroundAndBackground(global, sel, sgr7, false));
+                    // Block cursor paints COLOR_INDEX_CURSOR over the entire cell and always swaps
+                    // so the glyph stays contrasting even under DECSET 5 + SGR 7.
+                    assertTrue(TerminalRenderer.shouldSwapForegroundAndBackground(global, sel, sgr7, true));
+                }
+            }
+        }
+    }
 }

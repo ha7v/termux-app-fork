@@ -8,9 +8,8 @@ package com.termux.view;
  * span are captured as soon as the second finger goes down. Whichever threshold is crossed first
  * locks the gesture intent for the remainder of the touch:
  * <ul>
- *   <li>If the relative span change {@code |span - baseSpan| / baseSpan} reaches
- *       {@code scaleSpanRatioThreshold} (e.g. {@code 0.23f}, ±23%), the gesture locks to
- *       <b>scale</b> and suppresses horizontal session swipes.</li>
+ *   <li>A span change past touch slop dominated by separation rather than translation, or a
+ *       relative span change reaching {@code scaleSpanRatioThreshold}, locks to <b>scale</b>.</li>
  *   <li>If the centroid translates horizontally past {@code minHorizontal} while staying within
  *       {@code maxVertical} and keeping span drift within {@code scaleSpanRatioThreshold}, the
  *       gesture locks to <b>swipe</b>, emits {@link #SWIPE_LEFT} or {@link #SWIPE_RIGHT} once, and
@@ -27,7 +26,7 @@ public final class MultiFingerSwipeDetector {
     /** Swipe towards the right edge (centroid moves right, {@code dx > 0}). */
     public static final int SWIPE_RIGHT = 1;
 
-    /** Default relative span change (±23%) required before locking a two-finger gesture to zoom. */
+    /** Default relative span change (±23%) that wins even during substantial translation. */
     public static final float DEFAULT_SCALE_SPAN_RATIO_THRESHOLD = 0.23f;
 
     private static final int INTENT_UNDECIDED = 0;
@@ -39,6 +38,7 @@ public final class MultiFingerSwipeDetector {
     private final float mMinHorizontal;
     private final float mMaxVertical;
     private final float mScaleSpanRatioThreshold;
+    private final float mTouchSlop;
 
     private boolean mHasBaseline;
     private int mIntent = INTENT_UNDECIDED;
@@ -50,10 +50,16 @@ public final class MultiFingerSwipeDetector {
 
     public MultiFingerSwipeDetector(int pointerCount, float minHorizontal, float maxVertical,
                                     float scaleSpanRatioThreshold) {
+        this(pointerCount, minHorizontal, maxVertical, scaleSpanRatioThreshold, minHorizontal / 3f);
+    }
+
+    public MultiFingerSwipeDetector(int pointerCount, float minHorizontal, float maxVertical,
+                                    float scaleSpanRatioThreshold, float touchSlop) {
         mPointerCount = pointerCount;
         mMinHorizontal = minHorizontal;
         mMaxVertical = maxVertical;
         mScaleSpanRatioThreshold = scaleSpanRatioThreshold;
+        mTouchSlop = touchSlop;
     }
 
     /** Start a new gesture, from {@code ACTION_DOWN}. */
@@ -90,16 +96,21 @@ public final class MultiFingerSwipeDetector {
             return SWIPE_NONE;
         }
 
-        if (mBaseSpan > 1f && mScaleSpanRatioThreshold > 0f) {
-            float spanRatioDelta = Math.abs(span - mBaseSpan) / mBaseSpan;
-            if (spanRatioDelta >= mScaleSpanRatioThreshold) {
+        float dx = centroidX - mBaseX, dy = centroidY - mBaseY;
+        if (mScaleSpanRatioThreshold > 0f) {
+            float delta = Math.abs(span - mBaseSpan);
+            // Opposing fingers change the span with little centroid motion. With one finger
+            // anchored the theoretical ceiling is delta = 2 * |centroid|, so 1.75 allows normal
+            // angular wobble (~29 deg) on anchored pinches while parallel swipes with ~20% drift
+            // stay well below (~1.33) and still swipe cleanly.
+            if ((delta > mTouchSlop && delta >= 1.75f * Math.hypot(dx, dy))
+                || (mBaseSpan > 1f && delta / mBaseSpan >= mScaleSpanRatioThreshold)) {
                 mIntent = INTENT_SCALE;
                 return SWIPE_NONE;
             }
         }
 
-        int swipe = classify(pointerCount, mPointerCount, centroidX - mBaseX, centroidY - mBaseY,
-            mMinHorizontal, mMaxVertical);
+        int swipe = classify(pointerCount, mPointerCount, dx, dy, mMinHorizontal, mMaxVertical);
         if (swipe != SWIPE_NONE) {
             mIntent = INTENT_SWIPE;
         }
@@ -109,6 +120,11 @@ public final class MultiFingerSwipeDetector {
     public void onCancel() {
         mHasBaseline = false;
         mIntent = INTENT_CANCELLED;
+    }
+
+    /** Reject a tap even when neither scale nor swipe has won yet. */
+    public boolean exceedsSpanSlop(float span) {
+        return mHasBaseline && Math.abs(span - mBaseSpan) > mTouchSlop;
     }
 
     /** True once the two-finger gesture crossed the span threshold and locked to pinch-zoom. */

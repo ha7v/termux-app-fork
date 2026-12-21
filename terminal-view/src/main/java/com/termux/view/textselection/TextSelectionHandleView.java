@@ -34,13 +34,12 @@ public class TextSelectionHandleView extends View {
 
     private int mPointX;
     private int mPointY;
-    private float mTouchToWindowOffsetX;
-    private float mTouchToWindowOffsetY;
+    private int mAnchorX;
+    private int mColumn, mRow;
+    private float mTouchToCellOffsetX, mTouchToCellOffsetY;
+    private float mDragX, mDragY;
+    private final Runnable mUpdateDrag = this::updateDragPosition;
     private float mHotspotX;
-    private float mHotspotY;
-    private float mTouchOffsetY;
-    private int mLastParentX;
-    private int mLastParentY;
 
     private int mHandleHeight;
     private int mHandleWidth;
@@ -107,8 +106,6 @@ public class TextSelectionHandleView extends View {
         mHandleHeight = mHandleDrawable.getIntrinsicHeight();
 
         mHandleWidth = handleWidth;
-        mTouchOffsetY = -mHandleHeight * 0.3f;
-        mHotspotY = 0;
         invalidate();
     }
 
@@ -135,7 +132,7 @@ public class TextSelectionHandleView extends View {
     }
 
     public void hide() {
-        mIsDragging = false;
+        finishDrag();
 
         if (mHandle != null) {
             mHandle.dismiss();
@@ -154,22 +151,23 @@ public class TextSelectionHandleView extends View {
     }
 
     public void positionAtCursor(final int cx, final int cy, boolean forceOrientationCheck) {
-        int x = terminalView.getPointX(cx);
+        mColumn = cx;
+        mRow = cy;
+        // The end handle is drawn after its inclusive cell, irrespective of drawable orientation.
+        int x = terminalView.getPointX(mInitialOrientation == RIGHT ? cx + 1 : cx);
         int y = terminalView.getPointY(cy + 1);
         moveTo(x, y, forceOrientationCheck);
     }
 
     private void moveTo(int x, int y, boolean forceOrientationCheck) {
-        float oldHotspotX = mHotspotX;
         checkChangedOrientation(x, forceOrientationCheck);
-        mPointX = (int) (x - (isShowing() ? oldHotspotX : mHotspotX));
+        mAnchorX = x;
+        mPointX = Math.round(x - mHotspotX);
         mPointY = y;
 
         if (isPositionVisible()) {
-            int[] coords = null;
-
             if (isShowing()) {
-                coords = mTempCoords;
+                int[] coords = mTempCoords;
                 terminalView.getLocationInWindow(coords);
                 int x1 = coords[0] + mPointX;
                 int y1 = coords[1] + mPointY;
@@ -179,18 +177,6 @@ public class TextSelectionHandleView extends View {
                 show();
             }
 
-            if (mIsDragging) {
-                if (coords == null) {
-                    coords = mTempCoords;
-                    terminalView.getLocationInWindow(coords);
-                }
-                if (coords[0] != mLastParentX || coords[1] != mLastParentY) {
-                    mTouchToWindowOffsetX += coords[0] - mLastParentX;
-                    mTouchToWindowOffsetY += coords[1] - mLastParentY;
-                    mLastParentX = coords[0];
-                    mLastParentY = coords[1];
-                }
-            }
         } else {
             hide();
         }
@@ -206,7 +192,7 @@ public class TextSelectionHandleView extends View {
         if (!mIsDragging && !force) {
             return;
         }
-        long millis = SystemClock.currentThreadTimeMillis();
+        long millis = SystemClock.uptimeMillis();
         if (millis - mLastTime < 50 && !force) {
             return;
         }
@@ -247,6 +233,9 @@ public class TextSelectionHandleView extends View {
             return true;
         }
 
+        int topRow = terminalView.getTopRow();
+        if (mRow < topRow || mRow >= topRow + terminalView.mEmulator.mRows) return false;
+
         final TerminalView hostView = terminalView;
         final int left = 0;
         final int right = hostView.getWidth();
@@ -269,8 +258,8 @@ public class TextSelectionHandleView extends View {
 
         final int[] coords = mTempCoords;
         hostView.getLocationInWindow(coords);
-        final int posX = coords[0] + mPointX + (int) mHotspotX;
-        final int posY = coords[1] + mPointY + (int) mHotspotY;
+        final int posX = coords[0] + mAnchorX;
+        final int posY = coords[1] + mPointY;
 
         return posX >= clip.left && posX <= clip.right &&
             posY >= clip.top && posY <= clip.bottom;
@@ -287,37 +276,54 @@ public class TextSelectionHandleView extends View {
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (!mCursorController.isActive() || terminalView.mEmulator == null) return false;
         terminalView.updateFloatingToolbarVisibility(event);
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
-                final float rawX = event.getRawX();
-                final float rawY = event.getRawY();
-                mTouchToWindowOffsetX = rawX - mPointX;
-                mTouchToWindowOffsetY = rawY - mPointY;
-                final int[] coords = mTempCoords;
-                terminalView.getLocationInWindow(coords);
-                mLastParentX = coords[0];
-                mLastParentY = coords[1];
+                // Anchor to the center of the selected cell, not the popup hotspot (on the
+                // following boundary for the end handle). Raw coordinates survive popup moves.
+                terminalView.getLocationOnScreen(mTempCoords);
+                mDragX = (mColumn + 0.5f) * terminalView.mRenderer.getFontWidth();
+                mDragY = terminalView.getPointY(mRow) + 0.5f * terminalView.mRenderer.getFontLineSpacing();
+                mTouchToCellOffsetX = event.getRawX() - mTempCoords[0] - mDragX;
+                mTouchToCellOffsetY = event.getRawY() - mTempCoords[1] - mDragY;
                 mIsDragging = true;
                 break;
             }
 
-            case MotionEvent.ACTION_MOVE: {
-                final float rawX = event.getRawX();
-                final float rawY = event.getRawY();
-
-                final float newPosX = rawX - mTouchToWindowOffsetX + mHotspotX;
-                final float newPosY = rawY - mTouchToWindowOffsetY + mHotspotY + mTouchOffsetY;
-
-                mCursorController.updatePosition(this, Math.round(newPosX), Math.round(newPosY));
+            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_UP: {
+                if (!mIsDragging) break;
+                terminalView.getLocationOnScreen(mTempCoords);
+                float fingerY = event.getRawY() - mTempCoords[1];
+                float x = event.getRawX() - mTempCoords[0] - mTouchToCellOffsetX;
+                float y = fingerY - mTouchToCellOffsetY;
+                if (x != mDragX || y != mDragY) {
+                    mDragX = x;
+                    mDragY = y;
+                    updateDragPosition();
+                    if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                        terminalView.updateDragAutoScroll(fingerY, mUpdateDrag);
+                    }
+                }
+                if (event.getActionMasked() == MotionEvent.ACTION_UP) finishDrag();
                 break;
             }
 
-            case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                mIsDragging = false;
+                finishDrag();
         }
         return true;
+    }
+
+    private void updateDragPosition() {
+        // Keep viewport pixels fixed while the timer changes the logical row under the finger.
+        mCursorController.updatePosition(this, terminalView.getCursorX(mDragX), terminalView.getCursorY(mDragY));
+    }
+
+    private void finishDrag() {
+        terminalView.stopDragAutoScroll(mUpdateDrag);
+        mIsDragging = false;
     }
 
     @Override

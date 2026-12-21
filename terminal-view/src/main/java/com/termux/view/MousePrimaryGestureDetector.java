@@ -245,6 +245,10 @@ public final class MousePrimaryGestureDetector {
         }
     }
 
+    public boolean isActive() {
+        return mState != State.IDLE;
+    }
+
     public boolean isDraggingTextSelection() {
         return mState == State.SELECTING_CHAR_DRAG || mState == State.SELECTING_WORD_HOLD;
     }

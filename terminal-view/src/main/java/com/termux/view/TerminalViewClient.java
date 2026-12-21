@@ -168,6 +168,16 @@ public interface TerminalViewClient {
         return onCodePoint(codePoint, ctrlDown, session);
     }
 
+    /**
+     * Full-modifier overload that also identifies whether {@code Ctrl} originated directly from a
+     * {@link KeyEvent} (as opposed to virtual ExtraKeys/IME modifiers), so hardware-shortcut
+     * disablement is respected consistently when {@code onKeyDown} falls through to code-point input.
+     */
+    default boolean onCodePoint(int codePoint, boolean ctrlDown, boolean altDown, boolean shiftDown,
+                                boolean hardwareCtrlFromEvent, TerminalSession session) {
+        return onCodePoint(codePoint, ctrlDown, altDown, shiftDown, session);
+    }
+
 
     void onEmulatorSet();
 

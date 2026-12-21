@@ -11,8 +11,6 @@ final class GestureAndScaleRecognizer {
     public interface Listener {
         boolean onSingleTapUp(MotionEvent e);
 
-        boolean onDoubleTap(MotionEvent e);
-
         boolean onScroll(MotionEvent e2, float dx, float dy);
 
         boolean onFling(MotionEvent e, float velocityX, float velocityY);
@@ -21,7 +19,7 @@ final class GestureAndScaleRecognizer {
 
         boolean onDown(float x, float y);
 
-        boolean onUp(MotionEvent e);
+        void onUp();
     }
 
     private final GestureDetector mGestureDetector;
@@ -32,6 +30,11 @@ final class GestureAndScaleRecognizer {
         mListener = listener;
 
         mGestureDetector = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onSingleTapUp(MotionEvent e) {
+                return mListener.onSingleTapUp(e);
+            }
+
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
                 return mListener.onScroll(e2, dx, dy);
@@ -51,22 +54,9 @@ final class GestureAndScaleRecognizer {
         // SingleFingerHoldDetector so movement events keep flowing after the hold triggers.
         mGestureDetector.setIsLongpressEnabled(false);
 
-        mGestureDetector.setOnDoubleTapListener(new GestureDetector.OnDoubleTapListener() {
-            @Override
-            public boolean onSingleTapConfirmed(MotionEvent e) {
-                return mListener.onSingleTapUp(e);
-            }
-
-            @Override
-            public boolean onDoubleTap(MotionEvent e) {
-                return mListener.onDoubleTap(e);
-            }
-
-            @Override
-            public boolean onDoubleTapEvent(MotionEvent e) {
-                return true;
-            }
-        });
+        // GestureDetector auto-registers SimpleOnGestureListener for double taps. With quick scale
+        // off, every tap (including the second of two fast taps) should commit on its own UP.
+        mGestureDetector.setOnDoubleTapListener(null);
 
         mScaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
@@ -86,7 +76,8 @@ final class GestureAndScaleRecognizer {
         mScaleDetector.onTouchEvent(event);
         mGestureDetector.onTouchEvent(event);
         if (event.getAction() == MotionEvent.ACTION_UP) {
-            mListener.onUp(event);
+            // onSingleTapUp has already run synchronously, with the gesture flags still intact.
+            mListener.onUp();
         }
     }
 

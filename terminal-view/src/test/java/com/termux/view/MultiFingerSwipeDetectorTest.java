@@ -61,6 +61,54 @@ public class MultiFingerSwipeDetectorTest {
     }
 
     @Test
+    public void symmetricPinchLocksBeforeRelativeThresholdAndStaysScaleDuringTranslation() {
+        for (int sign : new int[]{-1, 1}) {
+            MultiFingerSwipeDetector d = ready(100f, 100f);
+            assertEquals(MultiFingerSwipeDetector.SWIPE_NONE, d.onMove(2, 102f, 99f, BASE_SPAN + sign * 20f));
+            assertTrue(d.isScaleLocked());
+            assertEquals(MultiFingerSwipeDetector.SWIPE_NONE, d.onMove(2, 170f, 100f, BASE_SPAN));
+            assertFalse(d.isSwipeLocked());
+        }
+    }
+
+    @Test
+    public void anchoredSpreadFromWideBaselineIsNotASwipeAndOffAxisDriftStillRejectsTap() {
+        MultiFingerSwipeDetector d = detector();
+        d.onDown();
+        d.onPointerCount(2, 300, 100, 500);
+        assertFalse(d.exceedsSpanSlop(510));
+        assertTrue(d.exceedsSpanSlop(511));
+        assertEquals(MultiFingerSwipeDetector.SWIPE_NONE, d.onMove(2, 310, 112, 511));
+        assertFalse(d.isScaleLocked());
+        assertEquals(MultiFingerSwipeDetector.SWIPE_NONE, d.onMove(2, 340, 100, 580));
+        assertTrue(d.isScaleLocked());
+        d.onDown();
+        assertFalse(d.exceedsSpanSlop(580));
+    }
+
+    @Test
+    public void anchoredHorizontalAndVerticalPinchesWithWobbleLockToScale() {
+        // One finger stationary, the other moves +(60, 2) from a 500px horizontal baseline:
+        // slight perpendicular wobble means delta < 2 * hypot(dx, dy) yet it is unmistakably a pinch.
+        MultiFingerSwipeDetector horizontal = detector();
+        horizontal.onDown();
+        horizontal.onPointerCount(2, 350f, 100f, 500f);
+        assertEquals(MultiFingerSwipeDetector.SWIPE_NONE,
+            horizontal.onMove(2, 380f, 101f, (float) Math.hypot(560f, 2f)));
+        assertTrue(horizontal.isScaleLocked());
+        assertFalse(horizontal.isSwipeLocked());
+
+        // Gradual anchored vertical pinch with small horizontal drift locks early as soon as span
+        // passes touch slop, without waiting for the 23% relative threshold.
+        MultiFingerSwipeDetector vertical = detector();
+        vertical.onDown();
+        vertical.onPointerCount(2, 100f, 300f, 400f);
+        assertEquals(MultiFingerSwipeDetector.SWIPE_NONE,
+            vertical.onMove(2, 101f, 310f, (float) Math.hypot(420f, 2f)));
+        assertTrue(vertical.isScaleLocked());
+    }
+
+    @Test
     public void pinchBeyondSpanThresholdLocksToScaleAndBlocksSwipe() {
         MultiFingerSwipeDetector d = ready(100f, 100f);
         // +25% span change exceeds ±23% threshold -> locks to pinch zoom.

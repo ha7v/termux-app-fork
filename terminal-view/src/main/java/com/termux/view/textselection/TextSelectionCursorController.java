@@ -4,7 +4,6 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Rect;
 import android.os.Build;
-import android.text.TextUtils;
 import android.view.ActionMode;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -14,7 +13,6 @@ import android.view.View;
 import androidx.annotation.Nullable;
 
 import com.termux.terminal.TerminalBuffer;
-import com.termux.terminal.WcWidth;
 import com.termux.view.R;
 import com.termux.view.TerminalView;
 
@@ -24,11 +22,12 @@ public class TextSelectionCursorController implements CursorController {
     private final TextSelectionHandleView mStartHandle, mEndHandle;
     private String mStoredSelectedText;
     private boolean mIsSelectingText = false;
-    private long mShowStartTime = System.currentTimeMillis();
 
     private final int mHandleHeight;
     private int mSelX1 = -1, mSelX2 = -1, mSelY1 = -1, mSelY2 = -1;
-    private int mDragAnchorX1 = -1, mDragAnchorX2 = -1, mDragAnchorY = -1;
+    private int mDragAnchorX1 = -1, mDragAnchorY1, mDragAnchorX2, mDragAnchorY2;
+    /** Only word lookup infers a join from a full row; manual ranges preserve hard newlines. */
+    private boolean mJoinFullLines;
 
     private ActionMode mActionMode;
     public final int ACTION_COPY = 1;
@@ -46,35 +45,22 @@ public class TextSelectionCursorController implements CursorController {
     @Override
     public void show(MotionEvent event) {
         setInitialTextSelectionPosition(event);
-        mStartHandle.positionAtCursor(mSelX1, mSelY1, true);
-        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
-
-        setActionModeCallBacks();
-        mShowStartTime = System.currentTimeMillis();
-        mIsSelectingText = true;
+        finishDragSelection();
     }
 
     @Override
     public boolean hide() {
         if (!isActive()) return false;
-
-        // prevent hide calls right after a show call, like long pressing the down key
-        // 300ms seems long enough that it wouldn't cause hide problems if action button
-        // is quickly clicked after the show, otherwise decrease it
-        if (System.currentTimeMillis() - mShowStartTime < 300) {
-            return false;
-        }
-
         mStartHandle.hide();
         mEndHandle.hide();
 
         if (mActionMode != null) {
-            // This will hide the TextSelectionCursorController
             mActionMode.finish();
+            mActionMode = null;
         }
 
         mSelX1 = mSelY1 = mSelX2 = mSelY2 = -1;
-        mDragAnchorX1 = mDragAnchorX2 = mDragAnchorY = -1;
+        mDragAnchorX1 = -1;
         mIsSelectingText = false;
 
         return true;
@@ -85,7 +71,7 @@ public class TextSelectionCursorController implements CursorController {
         if (!isActive()) return;
 
         mStartHandle.positionAtCursor(mSelX1, mSelY1, false);
-        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, false);
+        mEndHandle.positionAtCursor(mSelX2, mSelY2, false);
 
         if (mActionMode != null) {
             mActionMode.invalidate();
@@ -93,79 +79,50 @@ public class TextSelectionCursorController implements CursorController {
     }
 
     public void setInitialTextSelectionPosition(MotionEvent event) {
-        int[] columnAndRow = terminalView.getColumnAndRow(event, true);
-        int[] bounds = expandWordSelectionAt(columnAndRow[0], columnAndRow[1]);
-        mSelX1 = bounds[0];
-        mSelX2 = bounds[1];
-        mSelY1 = mSelY2 = bounds[2];
+        int[] cell = terminalView.getColumnAndRow(event, true);
+        beginDragSelection(cell[0], cell[1]);
     }
 
-    /**
-     * Find the word bounds {@code [x1, x2, y]} around {@code (col, row)} after clamping to the
-     * active transcript + screen range. Whitespace selects only the single cell.
-     */
-    private int[] expandWordSelectionAt(int col, int row) {
-        TerminalBuffer screen = terminalView.mEmulator.getScreen();
-        final int minY = -screen.getActiveTranscriptRows();
-        final int maxY = terminalView.mEmulator.mRows - 1;
-        final int maxX = terminalView.mEmulator.mColumns - 1;
-
-        int y = Math.max(minY, Math.min(row, maxY));
-        int x1 = Math.max(0, Math.min(col, maxX));
-        int x2 = x1;
-
-        if (!"".equals(screen.getSelectedText(x1, y, x1, y))) {
-            // Selecting something other than whitespace. Expand to word.
-            while (x1 > 0 && !"".equals(screen.getSelectedText(x1 - 1, y, x1 - 1, y))) {
-                x1--;
-            }
-            while (x2 < maxX && !"".equals(screen.getSelectedText(x2 + 1, y, x2 + 1, y))) {
-                x2++;
-            }
-        }
-        return new int[]{x1, x2, y};
-    }
-
-    /**
-     * Start a single-finger hold selection anchored on the word (or cell) at {@code (col, row)},
-     * highlighting it immediately while keeping handles hidden until the finger lifts.
-     */
+    /** Start a hold at a joined word, or a single cell on whitespace. */
     public void beginDragSelection(int col, int row) {
         if (terminalView.mEmulator == null) return;
-        int[] bounds = expandWordSelectionAt(col, row);
-        mDragAnchorX1 = bounds[0];
-        mDragAnchorX2 = bounds[1];
-        mDragAnchorY = bounds[2];
-        setDragSelection(mDragAnchorX1, mDragAnchorY, mDragAnchorX2, mDragAnchorY);
+        TerminalBuffer screen = terminalView.mEmulator.getScreen();
+        col = Math.max(0, Math.min(col, terminalView.mEmulator.mColumns - 1));
+        row = Math.max(-screen.getActiveTranscriptRows(), Math.min(row, terminalView.mEmulator.mRows - 1));
+        int[] bounds = screen.getWordBoundsAtLocation(col, row);
+        if (bounds == null) {
+            beginCharDragSelection(col, row);
+        } else {
+            setDragSelection(bounds[0], bounds[1], bounds[2], bounds[3]);
+            rememberDragAnchor();
+        }
     }
 
-    /**
-     * Start a character-granular drag selection anchored at {@code (col, row)} (used for external
-     * mouse click-and-drag), keeping handles hidden until the button is released.
-     */
+    /** Character-granular anchor for external mouse drags. */
     public void beginCharDragSelection(int col, int row) {
         if (terminalView.mEmulator == null) return;
-        TerminalBuffer screen = terminalView.mEmulator.getScreen();
-        final int minY = -screen.getActiveTranscriptRows();
-        final int maxY = terminalView.mEmulator.mRows - 1;
-        final int maxX = terminalView.mEmulator.mColumns - 1;
-        mDragAnchorY = Math.max(minY, Math.min(row, maxY));
-        mDragAnchorX1 = mDragAnchorX2 = Math.max(0, Math.min(col, maxX));
-        setDragSelection(mDragAnchorX1, mDragAnchorY, mDragAnchorX2, mDragAnchorY);
+        setDragSelection(col, row, col, row);
+        rememberDragAnchor();
     }
 
-    /**
-     * Extend the active hold-drag selection from the initial word anchor to {@code (col, row)}.
-     * Dragging forward keeps the start of the anchor word; dragging backward keeps its end.
-     */
+    private void rememberDragAnchor() {
+        mDragAnchorX1 = mSelX1;
+        mDragAnchorY1 = mSelY1;
+        mDragAnchorX2 = mSelX2;
+        mDragAnchorY2 = mSelY2;
+        mJoinFullLines = mSelY1 != mSelY2;
+    }
+
+    /** Keep the entire anchor, including both ends of a wrapped word, when reversing direction. */
     public void updateAnchoredDragSelection(int col, int row) {
         if (terminalView.mEmulator == null || mDragAnchorX1 < 0) return;
-        if (row < mDragAnchorY || (row == mDragAnchorY && col < mDragAnchorX1)) {
-            setDragSelection(col, row, mDragAnchorX2, mDragAnchorY);
-        } else if (row > mDragAnchorY || (row == mDragAnchorY && col > mDragAnchorX2)) {
-            setDragSelection(mDragAnchorX1, mDragAnchorY, col, row);
+        if (row < mDragAnchorY1 || (row == mDragAnchorY1 && col < mDragAnchorX1)) {
+            setDragSelection(col, row, mDragAnchorX2, mDragAnchorY2);
+        } else if (row > mDragAnchorY2 || (row == mDragAnchorY2 && col > mDragAnchorX2)) {
+            setDragSelection(mDragAnchorX1, mDragAnchorY1, col, row);
         } else {
-            setDragSelection(mDragAnchorX1, mDragAnchorY, mDragAnchorX2, mDragAnchorY);
+            setDragSelection(mDragAnchorX1, mDragAnchorY1, mDragAnchorX2, mDragAnchorY2);
+            mJoinFullLines = mDragAnchorY1 != mDragAnchorY2;
         }
     }
 
@@ -175,6 +132,7 @@ public class TextSelectionCursorController implements CursorController {
      */
     public void setDragSelection(int x1, int y1, int x2, int y2) {
         if (terminalView.mEmulator == null) return;
+        if (!hasSelection()) terminalView.onTextSelectionStarted();
         TerminalBuffer screen = terminalView.mEmulator.getScreen();
         final int minY = -screen.getActiveTranscriptRows();
         final int maxY = terminalView.mEmulator.mRows - 1;
@@ -191,9 +149,10 @@ public class TextSelectionCursorController implements CursorController {
             t = y1; y1 = y2; y2 = t;
         }
 
-        mSelX1 = getValidCurX(screen, y1, x1);
+        mJoinFullLines = false;
+        mSelX1 = screen.getRow(y1).snapToGlyphStart(x1);
         mSelY1 = y1;
-        mSelX2 = getValidCurX(screen, y2, x2);
+        mSelX2 = screen.getRow(y2).snapToGlyphEnd(x2);
         mSelY2 = y2;
         terminalView.invalidate();
     }
@@ -203,13 +162,10 @@ public class TextSelectionCursorController implements CursorController {
         // mSelY1 is negative for a selection that starts in the transcript, so only mSelX1 (always
         // non-negative after setDragSelection) is a reliable "not set" sentinel.
         if (mSelX1 < 0) return;
-        mDragAnchorX1 = mDragAnchorX2 = mDragAnchorY = -1;
+        mDragAnchorX1 = -1;
         mStartHandle.positionAtCursor(mSelX1, mSelY1, true);
-        mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
+        mEndHandle.positionAtCursor(mSelX2, mSelY2, true);
         setActionModeCallBacks();
-        // Pointer is already lifted on finishDragSelection(), so do not arm the 300ms down-key
-        // guard that would block quick Ctrl+C / Copy / tap dismissal.
-        mShowStartTime = 0;
         mIsSelectingText = true;
         terminalView.invalidate();
     }
@@ -218,7 +174,7 @@ public class TextSelectionCursorController implements CursorController {
     public void cancelDragSelection() {
         if (mIsSelectingText) return;
         mSelX1 = mSelY1 = mSelX2 = mSelY2 = -1;
-        mDragAnchorX1 = mDragAnchorX2 = mDragAnchorY = -1;
+        mDragAnchorX1 = -1;
         terminalView.invalidate();
     }
     
@@ -328,140 +284,129 @@ public class TextSelectionCursorController implements CursorController {
     }
 
     @Override
-    public void updatePosition(TextSelectionHandleView handle, int x, int y) {
+    public void updatePosition(TextSelectionHandleView handle, int column, int row) {
+        if (!isActive() || terminalView.mEmulator == null) return;
+        final int topRow = terminalView.getTopRow();
+        final int bottomRow = topRow + terminalView.mEmulator.mRows - 1;
+        row = Math.max(topRow, Math.min(row, bottomRow));
+        column = Math.max(0, Math.min(column, terminalView.mEmulator.mColumns - 1));
         TerminalBuffer screen = terminalView.mEmulator.getScreen();
-        final int scrollRows = screen.getActiveTranscriptRows();
+
+        // The dragged endpoint cannot cross the stationary one. Keep inclusive bounds even
+        // when both handles meet on opposite halves of the same glyph.
         if (handle == mStartHandle) {
-            mSelX1 = terminalView.getCursorX(x);
-            mSelY1 = terminalView.getCursorY(y);
-            if (mSelX1 < 0) {
-                mSelX1 = 0;
-            }
-
-            if (mSelY1 < -scrollRows) {
-                mSelY1 = -scrollRows;
-
-            } else if (mSelY1 > terminalView.mEmulator.mRows - 1) {
-                mSelY1 = terminalView.mEmulator.mRows - 1;
-
-            }
-
-            if (mSelY1 > mSelY2) {
-                mSelY1 = mSelY2;
-            }
-            if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
-                mSelX1 = mSelX2;
-            }
-
-            if (!terminalView.mEmulator.isAlternateBufferActive()) {
-                int topRow = terminalView.getTopRow();
-
-                if (mSelY1 <= topRow) {
-                    topRow--;
-                    if (topRow < -scrollRows) {
-                        topRow = -scrollRows;
-                    }
-                } else if (mSelY1 >= topRow + terminalView.mEmulator.mRows) {
-                    topRow++;
-                    if (topRow > 0) {
-                        topRow = 0;
-                    }
-                }
-
-                terminalView.setTopRow(topRow);
-            }
-
-            mSelX1 = getValidCurX(screen, mSelY1, mSelX1);
-
+            row = Math.min(row, mSelY2);
+            if (row == mSelY2) column = Math.min(column, mSelX2);
+            column = screen.getRow(row).snapToGlyphStart(column);
+            if (mSelX1 == column && mSelY1 == row) return;
+            mSelX1 = column;
+            mSelY1 = row;
         } else {
-            mSelX2 = terminalView.getCursorX(x);
-            mSelY2 = terminalView.getCursorY(y);
-            if (mSelX2 < 0) {
-                mSelX2 = 0;
-            }
-
-            if (mSelY2 < -scrollRows) {
-                mSelY2 = -scrollRows;
-            } else if (mSelY2 > terminalView.mEmulator.mRows - 1) {
-                mSelY2 = terminalView.mEmulator.mRows - 1;
-            }
-
-            if (mSelY1 > mSelY2) {
-                mSelY2 = mSelY1;
-            }
-            if (mSelY1 == mSelY2 && mSelX1 > mSelX2) {
-                mSelX2 = mSelX1;
-            }
-
-            if (!terminalView.mEmulator.isAlternateBufferActive()) {
-                int topRow = terminalView.getTopRow();
-
-                if (mSelY2 <= topRow) {
-                    topRow--;
-                    if (topRow < -scrollRows) {
-                        topRow = -scrollRows;
-                    }
-                } else if (mSelY2 >= topRow + terminalView.mEmulator.mRows) {
-                    topRow++;
-                    if (topRow > 0) {
-                        topRow = 0;
-                    }
-                }
-
-                terminalView.setTopRow(topRow);
-            }
-
-            mSelX2 = getValidCurX(screen, mSelY2, mSelX2);
+            row = Math.max(row, mSelY1);
+            if (row == mSelY1) column = Math.max(column, mSelX1);
+            column = screen.getRow(row).snapToGlyphEnd(column);
+            if (mSelX2 == column && mSelY2 == row) return;
+            mSelX2 = column;
+            mSelY2 = row;
         }
-
+        mJoinFullLines = false;
         terminalView.invalidate();
     }
 
-    private int getValidCurX(TerminalBuffer screen, int cy, int cx) {
-        String line = screen.getSelectedText(0, cy, cx, cy);
-        if (!TextUtils.isEmpty(line)) {
-            int col = 0;
-            for (int i = 0, len = line.length(); i < len; i++) {
-                char ch1 = line.charAt(i);
-                if (ch1 == 0) {
-                    break;
-                }
-
-                int wc;
-                if (Character.isHighSurrogate(ch1) && i + 1 < len) {
-                    char ch2 = line.charAt(++i);
-                    wc = WcWidth.width(Character.toCodePoint(ch1, ch2));
-                } else {
-                    wc = WcWidth.width(ch1);
-                }
-
-                final int cend = col + wc;
-                if (cx > col && cx < cend) {
-                    return cend;
-                }
-                if (cend == col) {
-                    return col;
-                }
-                col = cend;
-            }
-        }
-        return cx;
+    /** Includes a drag whose handles have not been shown yet. Negative Y is valid history. */
+    public boolean hasSelection() {
+        return mSelX1 >= 0;
     }
 
-    public void decrementYTextSelectionCursors(int decrement) {
-        mSelY1 -= decrement;
-        mSelY2 -= decrement;
-        if (mDragAnchorX1 >= 0) mDragAnchorY -= decrement;
+    /** Intersect the selection with the resized screen and history, including an unfinished drag. */
+    public boolean onResize(int rowShift) {
+        if (rowShift != 0) {
+            mSelY1 -= rowShift;
+            mSelY2 -= rowShift;
+            if (mDragAnchorX1 >= 0) {
+                mDragAnchorY1 -= rowShift;
+                mDragAnchorY2 -= rowShift;
+            }
+        }
+        TerminalBuffer screen = terminalView.mEmulator.getScreen();
+        final int minY = -screen.getActiveTranscriptRows();
+        final int maxY = terminalView.mEmulator.mRows - 1;
+        final int maxX = terminalView.mEmulator.mColumns - 1;
+        if (mSelY2 < minY || mSelY1 > maxY) return false;
+
+        if (mSelY1 < minY) {
+            mSelY1 = minY;
+            mSelX1 = 0;
+        } else if (mSelX1 > maxX) {
+            // No part of the first row survived. Do not select its new last cell.
+            if (mSelY1 == mSelY2 || mSelY1 == maxY) return false;
+            mSelY1++;
+            mSelX1 = 0;
+        }
+        if (mSelY2 > maxY) {
+            mSelY2 = maxY;
+            mSelX2 = maxX;
+        } else {
+            mSelX2 = Math.min(mSelX2, maxX);
+        }
+        mSelX1 = screen.getRow(mSelY1).snapToGlyphStart(mSelX1);
+        mSelX2 = screen.getRow(mSelY2).snapToGlyphEnd(mSelX2);
+        if (mDragAnchorX1 >= 0) {
+            // Clip the two anchor endpoints independently. A whole anchor that falls off
+            // either edge collapses to the surviving selection endpoint.
+            if (mDragAnchorY1 < mSelY1) {
+                mDragAnchorY1 = mSelY1;
+                mDragAnchorX1 = mSelX1;
+            } else if (mDragAnchorY1 > mSelY2) {
+                mDragAnchorY1 = mSelY2;
+                mDragAnchorX1 = mSelX2;
+            }
+            if (mDragAnchorY2 < mSelY1) {
+                mDragAnchorY2 = mSelY1;
+                mDragAnchorX2 = mSelX1;
+            } else if (mDragAnchorY2 > mSelY2) {
+                mDragAnchorY2 = mSelY2;
+                mDragAnchorX2 = mSelX2;
+            }
+            mDragAnchorX1 = screen.getRow(mDragAnchorY1).snapToGlyphStart(Math.min(mDragAnchorX1, maxX));
+            mDragAnchorX2 = screen.getRow(mDragAnchorY2).snapToGlyphEnd(Math.min(mDragAnchorX2, maxX));
+        }
+        return true;
+    }
+
+    /** Follow one full-width ring rotation. Return false if the selection split or was evicted. */
+    public boolean onScroll(int top, int bottom) {
+        int shift = 1;
+        if (mSelY2 >= 0) {
+            // A fixed header or footer keeps its external coordinates.
+            if ((mSelY1 >= 0 && mSelY2 < top) || mSelY1 >= bottom) return true;
+            if (mSelY2 >= bottom || (top > 0 && mSelY1 < top)) return false;
+            if (top > 0 && mSelY1 == top) {
+                // The first scrolling row jumps over the header to -1. It cannot stay
+                // contiguous with any other selected screen row.
+                if (mSelY2 != top) return false;
+                shift = top + 1;
+            }
+        }
+        // On the alternate screen the first scrolling row is overwritten (no history).
+        if (mSelY1 - shift < -terminalView.mEmulator.getScreen().getActiveTranscriptRows()) return false;
+        mSelY1 -= shift;
+        mSelY2 -= shift;
+        if (mDragAnchorX1 >= 0) {
+            mDragAnchorY1 -= shift;
+            mDragAnchorY2 -= shift;
+        }
+        return true;
     }
 
     public boolean onTouchEvent(MotionEvent event) {
         return false;
     }
 
+    @Override
     public void onTouchModeChanged(boolean isInTouchMode) {
-        if (!isInTouchMode) {
-            terminalView.stopTextSelectionMode();
-        }
+        // Android leaves touch mode before delivering hardware keys. TerminalView.onKeyDown
+        // must get the selection first so Ctrl+C copies instead of interrupting the process.
     }
 
     @Override
@@ -486,7 +431,7 @@ public class TextSelectionCursorController implements CursorController {
 
     /** Get the currently selected text. */
     public String getSelectedText() {
-        return terminalView.mEmulator.getSelectedText(mSelX1, mSelY1, mSelX2, mSelY2);
+        return terminalView.mEmulator.getScreen().getSelectedText(mSelX1, mSelY1, mSelX2, mSelY2, true, mJoinFullLines);
     }
 
     /** Snapshot the currently selected text before stopping selection to open the context menu. */
