@@ -310,6 +310,29 @@ public final class TerminalRow {
         return wideDisplayCharacterStartingAt(endColumn - 1) ? endColumn + 1 : endColumn;
     }
 
+    /** First cell of the glyph covering this column (including a wide glyph's second cell). */
+    public int snapToGlyphStart(int column) {
+        return glyphStartAt(column);
+    }
+
+    /** Last cell of the glyph covering this column, for an inclusive selection endpoint. */
+    public int snapToGlyphEnd(int column) {
+        return glyphEndBefore(column + 1) - 1;
+    }
+
+    /** Convert a UTF-16 boundary in this row to a cell boundary. Combining marks add no cells. */
+    int columnAtIndex(int index) {
+        if (!mHasNonOneWidthOrSurrogateChars) return index;
+        if (index == mSpaceUsed) return mColumns;
+        int column = 0;
+        for (int i = 0; i < index; ) {
+            int codePoint = Character.codePointAt(mText, i, mSpaceUsed);
+            column += Math.max(0, WcWidth.width(codePoint));
+            i += Character.charCount(codePoint);
+        }
+        return column;
+    }
+
     /** Retain the untouched prefix/suffix and any written cells supplied by the replacement. */
     private void replaceWrittenColumns(int startColumn, int endColumn, int replacementWrittenEnd) {
         if (mWrittenColumns <= endColumn) mWrittenColumns = Math.min(mWrittenColumns, startColumn);
@@ -323,8 +346,8 @@ public final class TerminalRow {
 
     /** Note that the column may end of second half of wide character. */
     public int findStartOfColumn(int column) {
-        if (column == 0) return 0;
-        if (column == mColumns) return getSpaceUsed();
+        if (column <= 0) return 0;
+        if (column >= mColumns) return getSpaceUsed();
         if (!mHasNonOneWidthOrSurrogateChars) return column;
         if (column == mCachedColumn) return mCachedCharIndex;
 
@@ -337,11 +360,9 @@ public final class TerminalRow {
 
         final char[] text = mText;
         final int spaceUsed = mSpaceUsed;
-        while (true) {
-            int newCharIndex = currentCharIndex;
-            char c = text[newCharIndex++];
-            boolean isHigh = Character.isHighSurrogate(c);
-            int codePoint = isHigh ? Character.toCodePoint(c, text[newCharIndex++]) : c;
+        while (currentCharIndex < spaceUsed) {
+            int codePoint = Character.codePointAt(text, currentCharIndex, spaceUsed);
+            int newCharIndex = currentCharIndex + Character.charCount(codePoint);
             int wcwidth = WcWidth.width(codePoint);
             if (wcwidth > 0) {
                 currentColumn += wcwidth;
@@ -359,22 +380,14 @@ public final class TerminalRow {
             }
             currentCharIndex = newCharIndex;
         }
+        return spaceUsed;
     }
 
     private static int skipTrailingCombiningChars(char[] text, int charIndex, int spaceUsed) {
         while (charIndex < spaceUsed) {
-            char c = text[charIndex];
-            if (Character.isHighSurrogate(c)) {
-                if (WcWidth.width(Character.toCodePoint(c, text[charIndex + 1])) <= 0) {
-                    charIndex += 2;
-                } else {
-                    break;
-                }
-            } else if (WcWidth.width(c) <= 0) {
-                charIndex++;
-            } else {
-                break;
-            }
+            int codePoint = Character.codePointAt(text, charIndex, spaceUsed);
+            if (WcWidth.width(codePoint) > 0) break;
+            charIndex += Character.charCount(codePoint);
         }
         return charIndex;
     }

@@ -53,7 +53,7 @@ final class Osc99NotificationParser {
         }
         String payload = text.substring(separator + 1);
         if ("?".equals(type)) {
-            if (payload.isEmpty()) mOutput.write("\033]99;i=" + (id == null ? "0" : id)
+            if (payload.isEmpty()) mOutput.writeRaw("\033]99;i=" + (id == null ? "0" : id)
                 + ":p=?;p=title,body,close:a=focus,report:o=always,unfocused,invisible:s=system,silent\033\\");
             return;
         }

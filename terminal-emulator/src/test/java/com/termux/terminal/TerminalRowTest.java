@@ -51,6 +51,23 @@ public class TerminalRowTest extends TestCase {
 		}
 	}
 
+	public void testInclusiveGlyphBoundsSkipCombiningCharsAndSurrogatePairs() {
+		row.setChar(0, 'e', 0);
+		row.setChar(0, DIARESIS_CODEPOINT, 0);
+		row.setChar(1, '中', 0);
+		row.setChar(2, 0x1D167, 0);
+		row.setChar(3, TWO_JAVA_CHARS_DISPLAY_WIDTH_TWO_1, 0);
+		row.setChar(5, 'x', 0);
+		int[] starts = {0, 1, 1, 3, 3, 5, 6};
+		int[] ends = {0, 2, 2, 4, 4, 5, 6};
+		for (int col = 0; col < starts.length; col++) {
+			assertEquals(starts[col], row.snapToGlyphStart(col));
+			assertEquals(ends[col], row.snapToGlyphEnd(col));
+			assertEquals(starts[col], row.columnAtIndex(row.findStartOfColumn(col)));
+			assertEquals(ends[col] + 1, row.columnAtIndex(row.findStartOfColumn(ends[col] + 1)));
+		}
+	}
+
 	public void testSimpleDiaresis() {
 		row.setChar(0, DIARESIS_CODEPOINT, 0);
 		assertEquals(81, row.getSpaceUsed());
@@ -83,6 +100,22 @@ public class TerminalRowTest extends TestCase {
 		assertEquals(0, row.findStartOfColumn(0));
 		row.setChar(0, 'a', 0);
 		assertEquals(0, row.findStartOfColumn(0));
+	}
+
+	public void testColumnLookupStopsAtTextBounds() {
+		assertEquals(0, row.findStartOfColumn(-1));
+		assertEquals(COLUMNS, row.findStartOfColumn(Integer.MAX_VALUE));
+		row.setChar(0, ONE_JAVA_CHAR_DISPLAY_WIDTH_TWO_1, 0);
+		row.setChar(2, TWO_JAVA_CHARS_DISPLAY_WIDTH_TWO_1, 0);
+		assertEquals(0, row.findStartOfColumn(Integer.MIN_VALUE));
+		assertEquals(row.getSpaceUsed(), row.findStartOfColumn(COLUMNS + 1));
+		assertEquals(1, row.findStartOfColumn(3));
+
+		// Even a malformed row with no more display cells must not scan past its used text.
+		row.mText = new char[row.getSpaceUsed()];
+		Arrays.fill(row.mText, (char) DIARESIS_CODEPOINT);
+		row.mText[row.mText.length - 1] = Character.MIN_HIGH_SURROGATE;
+		assertEquals(row.getSpaceUsed(), row.findStartOfColumn(COLUMNS - 1));
 	}
 
 	public void testAscii() {

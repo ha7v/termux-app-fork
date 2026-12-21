@@ -178,4 +178,11 @@ public class Osc99NotificationTest extends TerminalTestCase {
         assertNull(last().getId());
         assertEquals("\033]99;i=0;\033\\", last().getActivationReport());
     }
+
+    public void testSingleChunkBase64UpToDecodedLimitIsNotTruncatedByOscBuffer() {
+        String large = new String(new char[15 * 1024]).replace('\0', 'a');
+        osc("e=1;" + base64(large));
+        assertEquals(1, notifications.size());
+        assertEquals(large, last().getTitle());
+    }
 }

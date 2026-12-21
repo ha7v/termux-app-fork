@@ -264,6 +264,8 @@ public final class TerminalEmulator {
 
     /** The terminal cursor styles. */
     private int mCursorStyle = DEFAULT_TERMINAL_CURSOR_STYLE;
+    /** A program's DECSCUSR override outlives activity/service client changes. */
+    private boolean mCursorStyleSetByApp = false;
 
 
     /** The normal screen buffer. Stores the characters that appear on the screen of the emulated terminal. */
@@ -459,17 +461,24 @@ public final class TerminalEmulator {
     /** Current {@link TextStyle} effect. */
     int mEffect;
 
-    /**
-     * The number of scrolled lines since last calling {@link #clearScrollCounter()}. Used for moving selection up along
-     * with the scrolling text.
-     */
-    private int mScrollCounter = 0;
+    /** Diagnostic only: main-buffer scrolls in the most recent append, never a pending view delta. */
+    private int mScrollCounter;
 
-    /** The cached value for this emulator for `TerminalView.mTopRow` as sessions/emulators may be switched.*/
+    /** The main screen's reading position, maintained even without a view. The alternate screen has no history. */
     private int mTopRow;
 
-    /** If automatic scrolling of terminal is disabled */
     private boolean mAutoScrollDisabled;
+
+    /** Synchronous events for transient UI state. The session outlives any particular view. */
+    public interface ViewportListener {
+        boolean isViewportHeld();
+        void onScroll(int topMargin, int bottomMargin);
+        void onScreenChanged();
+        default void onScreenResized(int rowShift) { onScreenChanged(); }
+        void onUserInput();
+    }
+
+    private ViewportListener mViewportListener;
 
     private byte mUtf8ToFollow, mUtf8Index;
     private final byte[] mUtf8InputBuffer = new byte[4];
@@ -547,7 +556,7 @@ public final class TerminalEmulator {
         mCellWidthPixels = cellWidthPixels;
         mCellHeightPixels = cellHeightPixels;
         mTabStop = new boolean[mColumns];
-        resetState();
+        resetState(false);
     }
 
     public void updateTerminalSessionClient(TerminalSessionClient client) {
@@ -556,7 +565,7 @@ public final class TerminalEmulator {
         mMainBuffer.updateTerminalSessionClient(client);
         mAltBuffer.updateTerminalSessionClient(client);
         if (mITermImage != null) mITermImage.updateTerminalSessionClient(client);
-        setCursorStyle();
+        if (!mCursorStyleSetByApp) setCursorStyle();
         setCursorBlinkState(true);
     }
 
@@ -616,14 +625,14 @@ public final class TerminalEmulator {
         } else if (mouseButton == MOUSE_MOTION_NO_BUTTON && !isDecsetInternalBitSet(DECSET_BIT_MOUSE_TRACKING_ANY_EVENT)) {
             // Do not send hover motion unless DECSET 1003 is active.
         } else if (isDecsetInternalBitSet(DECSET_BIT_MOUSE_PROTOCOL_SGR)) {
-            mSession.write(String.format(Locale.US, "\033[<%d;%d;%d" + (pressed ? 'M' : 'm'), mouseButton, column, row));
+            mSession.writeRaw(String.format(Locale.US, "\033[<%d;%d;%d" + (pressed ? 'M' : 'm'), mouseButton, column, row));
         } else {
             mouseButton = pressed ? mouseButton : 3; // 3 for release of all buttons.
             // Clip to screen, and clip to the limits of 8-bit data.
             boolean out_of_bounds = column > 255 - 32 || row > 255 - 32;
             if (!out_of_bounds) {
                 byte[] data = {'\033', '[', 'M', (byte) (32 + mouseButton), (byte) (32 + column), (byte) (32 + row)};
-                mSession.write(data, 0, data.length);
+                mSession.writeRaw(data, 0, data.length);
             }
         }
     }
@@ -656,13 +665,17 @@ public final class TerminalEmulator {
         }
 
         resizeScreen();
+        if (mViewportListener != null) mViewportListener.onScreenResized(mScreen.getLastResizeRowShift());
     }
 
     private void resizeScreen() {
         final int[] cursor = {mCursorCol, mCursorRow};
+        TerminalBuffer.ResizeAnchor anchor = !isAlternateBufferActive() && (mTopRow < 0 || mAutoScrollDisabled)
+            ? new TerminalBuffer.ResizeAnchor(mTopRow) : null;
         int newTotalRows = (mScreen == mAltBuffer) ? mRows : mMainBuffer.mTotalRows;
         mAboutToAutoWrap = mScreen.resize(mColumns, mRows, newTotalRows, cursor, getStyle(),
-            isAlternateBufferActive(), isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP), mAboutToAutoWrap);
+            isAlternateBufferActive(), isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP), mAboutToAutoWrap, anchor);
+        if (anchor != null) mTopRow = anchor.row;
         mCursorCol = cursor[0];
         mCursorRow = cursor[1];
     }
@@ -773,7 +786,7 @@ public final class TerminalEmulator {
         if (mFocused == focused) return;
         mFocused = focused;
         if (isDecsetInternalBitSet(DECSET_BIT_SEND_FOCUS_EVENTS)) {
-            mSession.write(focused ? "\033[I" : "\033[O");
+            mSession.writeRaw(focused ? "\033[I" : "\033[O");
         }
     }
 
@@ -789,6 +802,7 @@ public final class TerminalEmulator {
      * @param length the number of bytes in the array to process
      */
     public void append(byte[] buffer, int length) {
+        mScrollCounter = 0;
         for (int i = 0; i < length; i++)
             processByte(buffer[i]);
         if (length > 0)
@@ -1012,7 +1026,8 @@ public final class TerminalEmulator {
                         break;
                     case ESC_CSI_EXCLAMATION:
                         if (b == 'p') { // Soft terminal reset (DECSTR, http://vt100.net/docs/vt510-rm/DECSTR).
-                            reset();
+                            // DECSTR resets modes within the active screen buffer without leaving alt-screen.
+                            reset(false);
                         } else {
                             unknownSequence(b);
                         }
@@ -1215,7 +1230,7 @@ public final class TerminalEmulator {
                                     value = 0; // 0=not recognized, 3=permanently set, 4=permanently reset
                                 }
                             }
-                            mSession.write(String.format(Locale.US, "\033[?%d;%d$y", mode, value));
+                            mSession.writeRaw(String.format(Locale.US, "\033[?%d;%d$y", mode, value));
                         } else {
                             unknownSequence(b);
                         }
@@ -1225,18 +1240,24 @@ public final class TerminalEmulator {
                         switch (b) {
                             case 'q': // "${CSI}${STYLE} q" - set cursor style (http://www.vt100.net/docs/vt510-rm/DECSCUSR).
                                 switch (arg) {
-                                    case 0: // Blinking block.
+                                    case 0: // Restore the user's configured style.
+                                        mCursorStyleSetByApp = false;
+                                        setCursorStyle();
+                                        break;
                                     case 1: // Blinking block.
                                     case 2: // Steady block.
                                         mCursorStyle = TERMINAL_CURSOR_STYLE_BLOCK;
+                                        mCursorStyleSetByApp = true;
                                         break;
                                     case 3: // Blinking underline.
                                     case 4: // Steady underline.
                                         mCursorStyle = TERMINAL_CURSOR_STYLE_UNDERLINE;
+                                        mCursorStyleSetByApp = true;
                                         break;
                                     case 5: // Blinking bar (xterm addition).
                                     case 6: // Steady bar (xterm addition).
                                         mCursorStyle = TERMINAL_CURSOR_STYLE_BAR;
+                                        mCursorStyleSetByApp = true;
                                         break;
                                 }
                                 break;
@@ -1304,7 +1325,7 @@ public final class TerminalEmulator {
                     if (dcs.equals("$q\"p")) {
                         // DECSCL, conformance level, http://www.vt100.net/docs/vt510-rm/DECSCL:
                         String csiString = "64;1\"p";
-                        mSession.write("\033P1$r" + csiString + "\033\\");
+                        mSession.writeRaw("\033P1$r" + csiString + "\033\\");
                     } else {
                         finishSequenceAndLogError("Unrecognized DECRQSS string: '" + dcs + "'");
                     }
@@ -1385,13 +1406,13 @@ public final class TerminalEmulator {
                                         Logger.logWarn(mClient, LOG_TAG, "Unhandled termcap/terminfo name: '" + trans + "'");
                                 }
                                 // Respond with invalid request:
-                                mSession.write("\033P0+r" + part + "\033\\");
+                                mSession.writeRaw("\033P0+r" + part + "\033\\");
                             } else {
                                 StringBuilder hexEncoded = new StringBuilder();
                                 for (int j = 0; j < responseValue.length(); j++) {
                                     hexEncoded.append(String.format("%02X", (int) responseValue.charAt(j)));
                                 }
-                                mSession.write("\033P1+r" + part + "=" + hexEncoded + "\033\\");
+                                mSession.writeRaw("\033P1+r" + part + "=" + hexEncoded + "\033\\");
                             }
                         } else {
                             Logger.logError(mClient, LOG_TAG, "Invalid device termcap/terminfo name of odd length: " + part);
@@ -1907,7 +1928,7 @@ public final class TerminalEmulator {
                 switch (getArg0(-1)) {
                     case 6:
                         // Extended Cursor Position (DECXCPR - http://www.vt100.net/docs/vt510-rm/DECXCPR). Page=1.
-                        mSession.write(String.format(Locale.US, "\033[?%d;%d;1R", mCursorRow + 1, mCursorCol + 1));
+                        mSession.writeRaw(String.format(Locale.US, "\033[?%d;%d;1R", mCursorRow + 1, mCursorCol + 1));
                         break;
                     default:
                         finishSequence();
@@ -1936,14 +1957,14 @@ public final class TerminalEmulator {
                 return;
             case 'u': // Kitty Keyboard Protocol query: CSI ? u -> CSI ? flags u
                 if (mArgIndex == 0 && mArgs[0] == -1) {
-                    mSession.write(String.format(Locale.US, "\033[?%du", getKittyKeyboardFlags()));
+                    mSession.writeRaw(String.format(Locale.US, "\033[?%du", getKittyKeyboardFlags()));
                 } else {
                     unknownSequence(b);
                 }
                 break;
             case 'm': // xterm modifyResource query: CSI ? Pp m -> CSI > Pp ; Pv m
                 if (mArgIndex == 0 && mArgs[0] == 4) {
-                    mSession.write(String.format(Locale.US, "\033[>4;%dm", mKeyboardProtocol.getModifyOtherKeysMode()));
+                    mSession.writeRaw(String.format(Locale.US, "\033[>4;%dm", mKeyboardProtocol.getModifyOtherKeysMode()));
                 } else {
                     unknownSequence(b);
                 }
@@ -2051,6 +2072,7 @@ public final class TerminalEmulator {
                     mKeyboardProtocol.clearAltScreenState();
                     mMainBuffer.setActiveHyperlinkId(0);
                     mAltBuffer.clearHyperlinks();
+                    if (mViewportListener != null) mViewportListener.onScreenChanged();
                 }
                 break;
             }
@@ -2079,7 +2101,7 @@ public final class TerminalEmulator {
                 // * vim checks xterm version number >140 for "Request termcap/terminfo string" functionality >276 for SGR
                 // mouse report.
                 // The third number is a keyboard identifier not used nowadays.
-                mSession.write("\033[>41;320;0c");
+                mSession.writeRaw("\033[>41;320;0c");
                 break;
             case 'm':
                 // https://bugs.launchpad.net/gnome-terminal/+bug/96676/comments/25
@@ -2149,7 +2171,7 @@ public final class TerminalEmulator {
                 break;
             case 'q': // XTVERSION: CSI > q or CSI > 0 q -> DCS > | Termux ST
                 if (getArg(0, 0, false) == 0) {
-                    mSession.write("\033P>|Termux\033\\");
+                    mSession.writeRaw("\033P>|Termux\033\\");
                 } else {
                     unknownSequence(b);
                 }
@@ -2269,7 +2291,7 @@ public final class TerminalEmulator {
                 break;
             case 'c': // RIS - Reset to Initial State (http://vt100.net/docs/vt510-rm/RIS).
                 reset();
-                mMainBuffer.clearTranscript();
+                clearTranscript();
                 mMainBuffer.clearTerminalBitmaps();
                 mMainBuffer.sixelClear();
                 mAltBuffer.clearTerminalBitmaps();
@@ -2436,7 +2458,7 @@ public final class TerminalEmulator {
                         blockClear(0, 0, mColumns, mRows);
                         break;
                     case 3: // Delete all lines saved in the scrollback buffer (xterm etc)
-                        mMainBuffer.clearTranscript();
+                        clearTranscript();
                         break;
                     default:
                         unknownSequence(b);
@@ -2568,7 +2590,7 @@ public final class TerminalEmulator {
                 // The important part that may still be used by some (tmux stores this value but does not currently use it)
                 // is the first response parameter identifying the terminal service class, where we send 64 for "vt420".
                 // This is followed by a list of attributes which is probably unused by applications. Send like xterm.
-                if (getArg0(0) == 0) mSession.write("\033[?64;1;2;4;6;9;15;18;21;22c");
+                if (getArg0(0) == 0) mSession.writeRaw("\033[?64;1;2;4;6;9;15;18;21;22c");
                 break;
             case 'd': // ESC [ Pn d - Vert Position Absolute
                 setCursorRowRespectingOriginMode(getArg0(1) - 1);
@@ -2607,12 +2629,12 @@ public final class TerminalEmulator {
                     case 5: // Device status report (DSR):
                         // Answer is ESC [ 0 n (Terminal OK).
                         byte[] dsr = {(byte) 27, (byte) '[', (byte) '0', (byte) 'n'};
-                        mSession.write(dsr, 0, dsr.length);
+                        mSession.writeRaw(dsr, 0, dsr.length);
                         break;
                     case 6: // Cursor position report (CPR):
                         // Answer is ESC [ y ; x R, where x,y is
                         // the cursor location.
-                        mSession.write(String.format(Locale.US, "\033[%d;%dR", mCursorRow + 1, mCursorCol + 1));
+                        mSession.writeRaw(String.format(Locale.US, "\033[%d;%dR", mCursorRow + 1, mCursorCol + 1));
                         break;
                     default:
                         break;
@@ -2649,29 +2671,29 @@ public final class TerminalEmulator {
             case 't': // Window manipulation (from dtterm, as well as extensions)
                 switch (getArg0(0)) {
                     case 11: // Report xterm window state. If the xterm window is open (non-iconified), it returns CSI 1 t .
-                        mSession.write("\033[1t");
+                        mSession.writeRaw("\033[1t");
                         break;
                     case 13: // Report xterm window position. Result is CSI 3 ; x ; y t
-                        mSession.write("\033[3;0;0t");
+                        mSession.writeRaw("\033[3;0;0t");
                         break;
                     case 14: // Report xterm window in pixels. Result is CSI 4 ; height ; width t
-                        mSession.write(String.format(Locale.US, "\033[4;%d;%dt", mRows * mCellHeightPixels, mColumns * mCellWidthPixels));
+                        mSession.writeRaw(String.format(Locale.US, "\033[4;%d;%dt", mRows * mCellHeightPixels, mColumns * mCellWidthPixels));
                         break;
                     case 16: // Report xterm character cell size in pixels. Result is CSI 6 ; height ; width t
-                        mSession.write(String.format(Locale.US, "\033[6;%d;%dt", mCellHeightPixels, mCellWidthPixels));
+                        mSession.writeRaw(String.format(Locale.US, "\033[6;%d;%dt", mCellHeightPixels, mCellWidthPixels));
                         break;
                     case 18: // Report the size of the text area in characters. Result is CSI 8 ; height ; width t
-                        mSession.write(String.format(Locale.US, "\033[8;%d;%dt", mRows, mColumns));
+                        mSession.writeRaw(String.format(Locale.US, "\033[8;%d;%dt", mRows, mColumns));
                         break;
                     case 19: // Report the size of the screen in characters. Result is CSI 9 ; height ; width t
                         // We report the same size as the view, since it's the view really isn't resizable from the shell.
-                        mSession.write(String.format(Locale.US, "\033[9;%d;%dt", mRows, mColumns));
+                        mSession.writeRaw(String.format(Locale.US, "\033[9;%d;%dt", mRows, mColumns));
                         break;
                     case 20: // Report xterm windows icon label. Result is OSC L label ST. Disabled due to security concerns:
-                        mSession.write("\033]LIconLabel\033\\");
+                        mSession.writeRaw("\033]LIconLabel\033\\");
                         break;
                     case 21: // Report xterm windows title. Result is OSC l label ST. Disabled due to security concerns:
-                        mSession.write("\033]l\033\\");
+                        mSession.writeRaw("\033]l\033\\");
                         break;
                     case 22:
                         // 22;0 -> Save xterm icon and window title on stack.
@@ -2961,6 +2983,11 @@ public final class TerminalEmulator {
                     terminalControlArgsMaxLength = (100 * 1024)  +
                         /* `52;Pc;` */ 10;
                     break;
+                case 99:
+                    // Osc99NotificationParser enforces a 16 KiB decoded budget per message, which
+                    // takes ~22 KiB in a single Base64 (e=1) chunk plus metadata.
+                    terminalControlArgsMaxLength = 24 * 1024;
+                    break;
                 case 1337: // iTerm image command sends the base64 encoded image, do not run complex logic for each byte.
                     mIsFastPathOsc = true;
                     mIgnoreCrLfForOsc = true;
@@ -3098,7 +3125,7 @@ public final class TerminalEmulator {
                                 int r = (65535 * ((rgb & 0x00FF0000) >> 16)) / 255;
                                 int g = (65535 * ((rgb & 0x0000FF00) >> 8)) / 255;
                                 int b = (65535 * ((rgb & 0x000000FF))) / 255;
-                                mSession.write("\033]" + value + ";rgb:" + String.format(Locale.US, "%04x", r) + "/" + String.format(Locale.US, "%04x", g) + "/"
+                                mSession.writeRaw("\033]" + value + ";rgb:" + String.format(Locale.US, "%04x", r) + "/" + String.format(Locale.US, "%04x", g) + "/"
                                     + String.format(Locale.US, "%04x", b) + bellOrStringTerminator);
                             } else {
                                 mColors.tryParseColor(specialIndex, colorSpec);
@@ -3284,7 +3311,7 @@ public final class TerminalEmulator {
                     }
                     break;
                 } else if (controlCommandPrefix.startsWith("ReportCellSize")) {
-                    mSession.write(String.format(Locale.US, "\033]1337;ReportCellSize=%d;%d\007", mCellHeightPixels, mCellWidthPixels));
+                    mSession.writeRaw(String.format(Locale.US, "\033]1337;ReportCellSize=%d;%d\007", mCellHeightPixels, mCellWidthPixels));
                 }
 
                 // Free image from memory for any non `MultipartFile=` related commands.
@@ -3376,13 +3403,18 @@ public final class TerminalEmulator {
         long currentStyle = getStyle();
         if (mLeftMargin != 0 || mRightMargin != mColumns) {
             // Horizontal margin: Do not put anything into scroll history, just non-margin part of screen up.
-            // The rows of the screen and the transcript do not move, so the scroll counter is left alone.
             mScreen.blockCopy(mLeftMargin, mTopMargin + 1, mRightMargin - mLeftMargin, mBottomMargin - mTopMargin - 1, mLeftMargin, mTopMargin);
             // .. and blank bottom row between margins:
             mScreen.blockSet(mLeftMargin, mBottomMargin - 1, mRightMargin - mLeftMargin, 1, ' ', currentStyle);
         } else {
-            mScrollCounter++;
             mScreen.scrollDownOneLine(mTopMargin, mBottomMargin, currentStyle);
+            // Even a partial vertical region rotates the entire ring, including all of history.
+            if (mScreen == mMainBuffer) {
+                mScrollCounter++;
+                if (mTopRow < 0 || mAutoScrollDisabled || (mViewportListener != null && mViewportListener.isViewportHeld()))
+                    mTopRow = mMainBuffer.clampTopRow(mTopRow - 1);
+            }
+            if (mViewportListener != null) mViewportListener.onScroll(mTopMargin, mBottomMargin);
         }
     }
 
@@ -3809,25 +3841,57 @@ public final class TerminalEmulator {
         mAutoScrollDisabled = !mAutoScrollDisabled;
     }
 
+    public void setViewportListener(ViewportListener listener) {
+        mViewportListener = listener;
+    }
 
+    public void removeViewportListener(ViewportListener listener) {
+        if (mViewportListener == listener) mViewportListener = null;
+    }
 
     public int getTopRow() {
-        return mTopRow;
+        return isAlternateBufferActive() ? 0 : mMainBuffer.clampTopRow(mTopRow);
     }
 
     public void setTopRow(int topRow) {
-        mTopRow = topRow;
+        if (!isAlternateBufferActive()) mTopRow = mMainBuffer.clampTopRow(topRow);
     }
 
+    /** Encoded keys and pasted text, as opposed to replies generated by terminal output. */
+    public void sendUserInput(String text) {
+        if (mSession.writeRaw(text)) onUserInput();
+    }
+
+    void onUserInput() {
+        if (isAlternateBufferActive() || mAutoScrollDisabled) return;
+        mTopRow = 0;
+        if (mViewportListener != null) mViewportListener.onUserInput();
+    }
+
+    private void clearTranscript() {
+        mMainBuffer.clearTranscript();
+        mTopRow = 0;
+        if (!isAlternateBufferActive() && mViewportListener != null) mViewportListener.onScreenChanged();
+    }
 
     /** Reset terminal state so user can interact with it regardless of present state. */
     public void reset() {
+        reset(true);
+    }
+
+    private void reset(boolean exitAlternateBuffer) {
         boolean wasHidden = !isCursorEnabled();
-        resetState();
+        resetState(exitAlternateBuffer);
+        if (!isAlternateBufferActive()) {
+            mTopRow = mMainBuffer.clampTopRow(mTopRow);
+        }
+        mScrollCounter = 0;
+        if (exitAlternateBuffer && mViewportListener != null) mViewportListener.onScreenChanged();
         if (wasHidden && mClient != null) mClient.onTerminalCursorStateChange(this, true);
     }
 
-    private void resetState() {
+    private void resetState(boolean exitAlternateBuffer) {
+        mCursorStyleSetByApp = false;
         setCursorStyle();
         mArgIndex = 0;
         mContinueSequence = false;
@@ -3853,6 +3917,21 @@ public final class TerminalEmulator {
         mSavedDecSetFlags = mCurrentDecSetFlags;
         mSavedStateMain.reset(mCurrentDecSetFlags);
         mSavedStateAlt.reset(mCurrentDecSetFlags);
+
+        if (exitAlternateBuffer && mMainBuffer != null && mAltBuffer != null && mScreen == mAltBuffer) {
+            mScreen = mMainBuffer;
+            mAltBuffer.clearTerminalBitmaps();
+            mAltBuffer.sixelClear();
+            mAltBuffer.clearHyperlinks();
+            // A resize while a TUI was active only resized the alternate screen. Map a valid
+            // position in the old main screen, then clamp it and clear any pending wrap.
+            if (mMainBuffer.mColumns != mColumns || mMainBuffer.mScreenRows != mRows) {
+                setCursorRowCol(Math.min(mCursorRow, mMainBuffer.mScreenRows - 1),
+                    Math.min(mCursorCol, mMainBuffer.mColumns - 1));
+                resizeScreen();
+            }
+            setCursorRowCol(mCursorRow, mCursorCol);
+        }
 
         // XXX: Should we set terminal driver back to IUTF8 with termios?
         mUtf8Index = mUtf8ToFollow = 0;
@@ -4045,7 +4124,7 @@ public final class TerminalEmulator {
         // as one atomic write so the bounded input queue can never accept the opening bracket but
         // reject the closing one, which would leave the shell stuck in bracketed paste.
         if (isBracketedPasteEnabled()) text = "\033[200~" + text + "\033[201~";
-        mSession.write(text);
+        sendUserInput(text);
     }
 
     /** http://www.vt100.net/docs/vt510-rm/DECSC */

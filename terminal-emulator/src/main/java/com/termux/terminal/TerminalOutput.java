@@ -15,6 +15,18 @@ public abstract class TerminalOutput {
     /** Write bytes to the terminal client. */
     public abstract void write(byte[] data, int offset, int count);
 
+    /** Protocol replies and mouse reports go to the same PTY, but are not keyboard input. */
+    final boolean writeRaw(String data) {
+        if (data == null || data.isEmpty()) return false;
+        byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
+        return writeRaw(bytes, 0, bytes.length);
+    }
+
+    boolean writeRaw(byte[] data, int offset, int count) {
+        write(data, offset, count);
+        return true;
+    }
+
     /** Notify the terminal client that the terminal title has changed. */
     public abstract void titleChanged(String oldTitle, String newTitle);
 

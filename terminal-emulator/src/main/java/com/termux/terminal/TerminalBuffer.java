@@ -34,6 +34,8 @@ public final class TerminalBuffer {
     private int mActiveTranscriptRows = 0;
     /** The index in the circular buffer where the visible screen starts. */
     private int mScreenFirstRow = 0;
+    /** Vertical row shift from the most recent height-only resize (0 on width reflow). */
+    private int mLastResizeRowShift = 0;
 
 
     /**
@@ -158,34 +160,37 @@ public final class TerminalBuffer {
     }
 
     public String getSelectedText(int selX1, int selY1, int selX2, int selY2, boolean joinBackLines, boolean joinFullLines) {
-        final StringBuilder builder = new StringBuilder();
         final int columns = mColumns;
+        if (columns <= 0 || mScreenRows <= 0) return "";
 
-        if (selY1 < -getActiveTranscriptRows()) selY1 = -getActiveTranscriptRows();
-        if (selY2 >= mScreenRows) selY2 = mScreenRows - 1;
+        selY1 = Math.max(selY1, -getActiveTranscriptRows());
+        selY2 = Math.min(selY2, mScreenRows - 1);
+        if (selY1 > selY2) return "";
 
+        final StringBuilder builder = new StringBuilder();
+        // Convert the inclusive end without overflowing a stale Integer.MAX_VALUE coordinate.
+        final int endColumn = selX2 >= columns ? columns : selX2 + 1;
         for (int row = selY1; row <= selY2; row++) {
-            int x1 = (row == selY1) ? selX1 : 0;
-            int x2;
-            if (row == selY2) {
-                x2 = selX2 + 1;
-                if (x2 > columns) x2 = columns;
-            } else {
-                x2 = columns;
-            }
+            // After narrowing, the first row may contribute only its line break, not its last cell.
+            int x1 = row == selY1 ? Math.max(0, Math.min(columns, selX1)) : 0;
+            int x2 = row == selY2 ? Math.max(x1, endColumn) : columns;
             TerminalRow lineObject = mLines[externalToInternalRow(row)];
-            int x1Index = lineObject.findStartOfColumn(x1);
-            int x2Index = (x2 < mColumns) ? lineObject.findStartOfColumn(x2) : lineObject.getSpaceUsed();
-            if (x2Index == x1Index && x2 < columns) {
-                // Selected the start of a wide character.
-                x2Index = lineObject.findStartOfColumn(x2 + 1);
+            boolean lineFillsWidth = false;
+            if (x1 < x2) {
+                // findStartOfColumn already rounds the left edge down. Round the right edge
+                // out too, including when a partial wide glyph follows other selected cells.
+                int x1Index = lineObject.findStartOfColumn(x1);
+                int x2Index = lineObject.findStartOfColumn(lineObject.snapToGlyphEnd(x2 - 1) + 1);
+                int textEnd = lineObject.textEndIndex(x1Index, x2Index);
+                if (textEnd > x1Index) builder.append(lineObject.mText, x1Index, textEnd - x1Index);
+                lineFillsWidth = textEnd == x2Index;
+            } else if (joinFullLines && row < selY2) {
+                int end = lineObject.getSpaceUsed();
+                lineFillsWidth = lineObject.textEndIndex(0, end) == end;
             }
-            int textEnd = lineObject.textEndIndex(x1Index, x2Index);
-            if (textEnd > x1Index) builder.append(lineObject.mText, x1Index, textEnd - x1Index);
 
-            boolean lineFillsWidth = textEnd == x2Index;
-            if ((!joinBackLines || !lineObject.isLineWrapped()) && (!joinFullLines || !lineFillsWidth)
-                && row < selY2 && row < mScreenRows - 1) builder.append('\n');
+            if (row < selY2 && (!joinBackLines || !lineObject.isLineWrapped()) && (!joinFullLines || !lineFillsWidth))
+                builder.append('\n');
         }
         return builder.toString();
     }
@@ -213,16 +218,69 @@ public final class TerminalBuffer {
      * while the token continues. The optional offset is a UTF-16 index within the returned token.
      */
     public String getWordAtLocation(int x, int y, int[] outOffsetInWord) {
+        WordRange word = findWordAtLocation(x, y);
         if (outOffsetInWord != null && outOffsetInWord.length > 0) {
-            outOffsetInWord[0] = -1;
+            outOffsetInWord[0] = word == null ? -1 : word.offset;
         }
+        if (word == null) return "";
+        if (word.startRow == word.endRow) {
+            return new String(getRow(y).mText, word.startIndex, word.length);
+        }
+
+        StringBuilder builder = new StringBuilder(word.length);
+        for (int row = word.startRow; row <= word.endRow; row++) {
+            TerminalRow line = getRow(row);
+            int start = row == word.startRow ? word.startIndex : 0;
+            int end = row == word.endRow ? word.endIndex : line.textEndIndex(0, line.getSpaceUsed());
+            builder.append(line.mText, start, end - start);
+        }
+        return builder.toString();
+    }
+
+    /**
+     * Inclusive cell bounds [x1, y1, x2, y2] of the same joined token as {@link #getWordAtLocation}.
+     * Returns null on whitespace, wide-character padding or out-of-range coordinates.
+     */
+    public int[] getWordBoundsAtLocation(int x, int y) {
+        WordRange word = findWordAtLocation(x, y);
+        if (word == null) return null;
+        int start = getRow(word.startRow).columnAtIndex(word.startIndex);
+        int end = getRow(word.endRow).columnAtIndex(word.endIndex);
+        return new int[]{start, word.startRow, end - 1, word.endRow};
+    }
+
+    /** UTF-16 offsets for a token; only a selection needs to convert its endpoints to columns. */
+    private static final class WordRange {
+        final int startRow, startIndex, endRow, endIndex, offset, length;
+
+        WordRange(int startRow, int startIndex, int endRow, int endIndex, int offset, int length) {
+            this.startRow = startRow;
+            this.startIndex = startIndex;
+            this.endRow = endRow;
+            this.endIndex = endIndex;
+            this.offset = offset;
+            this.length = length;
+        }
+    }
+
+    private static boolean endsWithSpaceCell(TerminalRow row, int endIndex) {
+        int i = endIndex;
+        while (i > 0) {
+            int cp = Character.codePointBefore(row.mText, i);
+            i -= Character.charCount(cp);
+            if (WcWidth.width(cp) > 0) return cp == ' ';
+        }
+        return false;
+    }
+
+    private WordRange findWordAtLocation(int x, int y) {
         if (x < 0 || x >= mColumns || y < -mActiveTranscriptRows || y >= mScreenRows) {
-            return "";
+            return null;
         }
         TerminalRow tappedRow = getRow(y);
         int tappedIndex = tappedRow.findStartOfColumn(x);
         int tappedEnd = tappedRow.textEndIndex(0, tappedRow.getSpaceUsed());
-        if (tappedIndex >= tappedEnd || tappedRow.mText[tappedIndex] == ' ') return "";
+        if (tappedIndex >= tappedEnd || tappedRow.mText[tappedIndex] == ' ') return null;
 
         int startRow = y;
         int startIndex = tappedIndex;
@@ -231,11 +289,17 @@ public final class TerminalBuffer {
         while (true) {
             int segmentEnd = startIndex;
             while (startIndex > 0 && line.mText[startIndex - 1] != ' ') startIndex--;
+            // Any combining marks immediately after a space belong to that space cell, not the word.
+            if (startIndex > 0) {
+                while (startIndex < segmentEnd && WcWidth.width(line.mText, startIndex) <= 0) {
+                    startIndex += Character.isHighSurrogate(line.mText[startIndex]) ? 2 : 1;
+                }
+            }
             offset += segmentEnd - startIndex;
             if (startIndex > 0 || startRow == -mActiveTranscriptRows || !rowJoinsNext(startRow - 1)) break;
             TerminalRow previous = getRow(startRow - 1);
             int previousEnd = previous.textEndIndex(0, previous.getSpaceUsed());
-            if (previousEnd > 0 && previous.mText[previousEnd - 1] == ' ') break;
+            if (previousEnd == 0 || endsWithSpaceCell(previous, previousEnd)) break;
             startRow--;
             startIndex = previousEnd;
             line = previous;
@@ -253,27 +317,21 @@ public final class TerminalBuffer {
             if (endIndex < lineEnd || endRow == mScreenRows - 1 || !rowJoinsNext(endRow)) break;
             TerminalRow next = getRow(endRow + 1);
             lineEnd = next.textEndIndex(0, next.getSpaceUsed());
-            if (lineEnd > 0 && next.mText[0] == ' ') break;
+            if (lineEnd == 0 || next.mText[0] == ' ') break;
             endRow++;
             endIndex = 0;
             line = next;
         }
 
-        if (outOffsetInWord != null && outOffsetInWord.length > 0) outOffsetInWord[0] = offset;
-        if (startRow == endRow) return new String(tappedRow.mText, startIndex, endIndex - startIndex);
-
-        StringBuilder builder = new StringBuilder(wordLength);
-        for (int row = startRow; row <= endRow; row++) {
-            line = getRow(row);
-            int start = row == startRow ? startIndex : 0;
-            int end = row == endRow ? endIndex : line.textEndIndex(0, line.getSpaceUsed());
-            builder.append(line.mText, start, end - start);
-        }
-        return builder.toString();
+        return new WordRange(startRow, startIndex, endRow, endIndex, offset, wordLength);
     }
 
     public int getActiveTranscriptRows() {
         return mActiveTranscriptRows;
+    }
+
+    public int clampTopRow(int row) {
+        return Math.max(-mActiveTranscriptRows, Math.min(0, row));
     }
 
     public int getActiveRows() {
@@ -355,17 +413,46 @@ public final class TerminalBuffer {
      * @param cursor     An int[2] containing the (column, row) cursor location.
      */
     public void resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle, boolean altScreen) {
-        resize(newColumns, newRows, newTotalRows, cursor, currentStyle, altScreen, false, false);
+        resize(newColumns, newRows, newTotalRows, cursor, currentStyle, altScreen, false, false, null);
+    }
+
+    /** The first output row occupied by a given old row, including a soft-wrap continuation. */
+    static final class ResizeAnchor {
+        final int oldRow;
+        int row;
+        private boolean placed;
+
+        ResizeAnchor(int oldRow) {
+            this.oldRow = oldRow;
+        }
+
+        void place(int sourceRow, int outputRow) {
+            if (!placed && sourceRow >= oldRow) {
+                row = outputRow;
+                placed = true;
+            }
+        }
+
+        void scroll() {
+            if (placed) row--;
+        }
+    }
+
+    int getLastResizeRowShift() {
+        return mLastResizeRowShift;
     }
 
     /** Map the cursor, returning whether the new position is a delayed wrap at the right margin. */
     boolean resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle,
-                   boolean altScreen, boolean autoWrap, boolean cursorAfterCell) {
+                   boolean altScreen, boolean autoWrap, boolean cursorAfterCell, ResizeAnchor anchor) {
         boolean pendingWrap = cursorAfterCell;
         newTotalRows = Math.max(newTotalRows, newRows);
         if (newColumns == mColumns) {
-            resizeRows(newRows, newTotalRows, cursor, currentStyle, altScreen);
+            int shift = resizeRows(newRows, newTotalRows, cursor, currentStyle, altScreen);
+            mLastResizeRowShift = shift;
+            if (anchor != null) anchor.row = anchor.oldRow - shift;
         } else {
+            mLastResizeRowShift = 0;
             // Copy away old state and update new:
             TerminalRow[] oldLines = mLines;
             mLines = newScreen(newColumns, newTotalRows, newRows, currentStyle);
@@ -407,11 +494,14 @@ public final class TerminalBuffer {
                 } else if (skippedBlankLines > 0) {
                     // After skipping some blank lines we encounter a non-blank line. Insert the skipped blank lines.
                     for (int i = 0; i < skippedBlankLines; i++) {
-                        int blankSlot = (oldScreenFirstRow + externalOldRow - skippedBlankLines + i + oldTotalRows) % oldTotalRows;
+                        int blankSourceRow = externalOldRow - skippedBlankLines + i;
+                        if (anchor != null) anchor.place(blankSourceRow, currentOutputExternalRow);
+                        int blankSlot = (oldScreenFirstRow + blankSourceRow + oldTotalRows) % oldTotalRows;
                         TerminalRow blankRow = oldLines[blankSlot];
                         if (blankRow != null) getRow(currentOutputExternalRow).copyBlankStyleFrom(blankRow, currentOutputExternalColumn);
                         if (currentOutputExternalRow == mScreenRows - 1) {
                             if (newCursorPlaced) newCursorRow--;
+                            if (anchor != null) anchor.scroll();
                             scrollDownOneLine(0, mScreenRows, currentStyle);
                         } else {
                             currentOutputExternalRow++;
@@ -453,6 +543,7 @@ public final class TerminalBuffer {
                 int currentOldCol = 0;
                 long styleAtCol = 0;
                 int hyperlinkAtCol = 0;
+                if (anchor != null && textEnd == 0) anchor.place(externalOldRow, currentOutputExternalRow);
                 for (int i = 0; i < textEnd; i++) {
                     // Note that looping over java character, not cells.
                     char c = oldLine.mText[i];
@@ -469,6 +560,7 @@ public final class TerminalBuffer {
                         setLineWrap(currentOutputExternalRow, currentOutputExternalColumn == mColumns - 1 && displayWidth == 2);
                         if (currentOutputExternalRow == mScreenRows - 1) {
                             if (newCursorPlaced) newCursorRow--;
+                            if (anchor != null) anchor.scroll();
                             scrollDownOneLine(0, mScreenRows, currentStyle);
                         } else {
                             currentOutputExternalRow++;
@@ -476,6 +568,8 @@ public final class TerminalBuffer {
                         currentOutputExternalColumn = 0;
                     }
 
+                    // The first glyph may itself wrap (including a wide glyph at the last cell).
+                    if (anchor != null && currentOldCol == 0) anchor.place(externalOldRow, currentOutputExternalRow);
                     if (displayWidth > 0 && semanticMapped != null) {
                         remapSemanticMarkersUpToCol(oldSemanticMarkers, semanticMapped, currentOldCol, false,
                             currentOutputExternalRow, currentOutputExternalColumn);
@@ -515,6 +609,7 @@ public final class TerminalBuffer {
                 if (externalOldRow != (oldScreenRows - 1) && !oldLine.isLineWrapped()) {
                     if (currentOutputExternalRow == mScreenRows - 1) {
                         if (newCursorPlaced) newCursorRow--;
+                        if (anchor != null) anchor.scroll();
                         scrollDownOneLine(0, mScreenRows, currentStyle);
                     } else {
                         currentOutputExternalRow++;
@@ -537,6 +632,8 @@ public final class TerminalBuffer {
             cursor[1] = newCursorRow;
         }
 
+        if (anchor != null) anchor.row = clampTopRow(anchor.row);
+
         // Handle cursor scrolling off screen:
         if (cursor[0] < 0 || cursor[1] < 0) {
             cursor[0] = cursor[1] = 0;
@@ -545,7 +642,8 @@ public final class TerminalBuffer {
         return pendingWrap;
     }
 
-    private void resizeRows(int newRows, int newTotalRows, int[] cursor, long style, boolean altScreen) {
+    /** Return the actual ring shift, after accounting for disposable blank rows below the cursor. */
+    private int resizeRows(int newRows, int newTotalRows, int[] cursor, long style, boolean altScreen) {
         int shift = Math.max(mScreenRows - newRows, -mActiveTranscriptRows);
         // Only discard a blank suffix below the cursor, never a blank above a non-blank footer.
         for (int r = mScreenRows - 1; shift > 0 && r > cursor[1]; r--) {
@@ -577,6 +675,7 @@ public final class TerminalBuffer {
         mScreenRows = newRows;
         mActiveTranscriptRows = history;
         cursor[1] -= shift;
+        return shift;
     }
 
     /**

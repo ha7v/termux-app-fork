@@ -66,7 +66,7 @@ public final class TerminalSession extends TerminalOutput {
      * The file descriptor referencing the master half of a pseudo-terminal pair, resulting from calling
      * {@link JNI#createSubprocess(String, String, String[], String[], int[], int, int, int, int)}.
      */
-    private int mTerminalFileDescriptor;
+    private volatile int mTerminalFileDescriptor = -1;
 
     /** Set by the application for user identification of session, not by terminal. */
     public String mSessionName;
@@ -107,7 +107,13 @@ public final class TerminalSession extends TerminalOutput {
         if (mEmulator == null) {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels);
         } else {
-            JNI.setPtyWindowSize(mTerminalFileDescriptor, rows, columns, cellWidthPixels, cellHeightPixels);
+            // Keep the check and ioctl atomic with respect to closing (and reusing) the PTY fd.
+            synchronized (this) {
+                final int fd = mTerminalFileDescriptor;
+                if (mShellPid > 0 && fd >= 0)
+                    JNI.setPtyWindowSize(fd, rows, columns, cellWidthPixels, cellHeightPixels);
+            }
+            // An exited session is still readable and can be reflowed locally.
             mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
         }
     }
@@ -133,7 +139,7 @@ public final class TerminalSession extends TerminalOutput {
 
         final FileDescriptor terminalFileDescriptorWrapped = wrapFileDescriptor(mTerminalFileDescriptor, mClient);
 
-        new Thread("TermSessionInputReader[pid=" + mShellPid + "]") {
+        final Thread readerThread = new Thread("TermSessionInputReader[pid=" + mShellPid + "]") {
             @Override
             public void run() {
                 try (InputStream termIn = new FileInputStream(terminalFileDescriptorWrapped)) {
@@ -150,7 +156,8 @@ public final class TerminalSession extends TerminalOutput {
                     // Ignore, just shutting down.
                 }
             }
-        }.start();
+        };
+        readerThread.start();
 
         new Thread("TermSessionOutputWriter[pid=" + mShellPid + "]") {
             @Override
@@ -168,22 +175,48 @@ public final class TerminalSession extends TerminalOutput {
             }
         }.start();
 
-        new Thread("TermSessionWaiter[pid=" + mShellPid + "]") {
-            @Override
-            public void run() {
-                int processExitCode = JNI.waitFor(mShellPid);
-                mMainThreadHandler.sendMessage(mMainThreadHandler.obtainMessage(MSG_PROCESS_EXITED, processExitCode));
-            }
-        }.start();
-
+        new TermSessionWaiter(readerThread).start();
     }
 
-    /** Write data to the shell process. */
+    final class TermSessionWaiter extends Thread {
+        private final Thread mReaderThread;
+
+        TermSessionWaiter(Thread readerThread) {
+            super("TermSessionWaiter[pid=" + mShellPid + "]");
+            mReaderThread = readerThread;
+        }
+
+        @Override
+        public void run() {
+            int processExitCode = JNI.waitFor(mShellPid);
+            // Drain trailing output before the exit message, but a grandchild can keep the
+            // slave PTY open indefinitely. Never wait for EOF on the main thread.
+            try {
+                mReaderThread.join(120);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            mMainThreadHandler.sendMessage(mMainThreadHandler.obtainMessage(MSG_PROCESS_EXITED, processExitCode));
+        }
+    }
+
+    /** Input from the host (including direct writes from virtual keys). */
     @Override
     public void write(byte[] data, int offset, int count) {
-        if (hasChildProcess() && !mTerminalToProcessIOQueue.write(data, offset, count)) {
-            Logger.logWarn(mClient, LOG_TAG, "Dropped " + count + " bytes of input: the process is not reading its input fast enough");
-        }
+        if (writeRaw(data, offset, count) && mEmulator != null) mEmulator.onUserInput();
+    }
+
+    /** Write an asynchronous protocol reply (e.g. OSC 99 activation report) without snapping scrollback. */
+    public void writeProtocolReply(String data) {
+        writeRaw(data);
+    }
+
+    @Override
+    boolean writeRaw(byte[] data, int offset, int count) {
+        if (!hasChildProcess() || count == 0) return false;
+        if (mTerminalToProcessIOQueue.write(data, offset, count)) return true;
+        Logger.logWarn(mClient, LOG_TAG, "Dropped " + count + " bytes of input: the process is not reading its input fast enough");
+        return false;
     }
 
     /** Write the Unicode code point to the terminal encoded in UTF-8. */
@@ -326,7 +359,10 @@ public final class TerminalSession extends TerminalOutput {
 
     /** Cleanup resources when the process exits. */
     void cleanupResources(int exitStatus) {
+        final int fd;
         synchronized (this) {
+            fd = mTerminalFileDescriptor;
+            mTerminalFileDescriptor = -1;
             mShellExitStatus = exitStatus;
             mShellPid = -1;
         }
@@ -335,7 +371,7 @@ public final class TerminalSession extends TerminalOutput {
         // Stop the reader and writer threads, and close the I/O streams
         mTerminalToProcessIOQueue.close();
         mProcessToTerminalIOQueue.close();
-        JNI.close(mTerminalFileDescriptor);
+        if (fd >= 0) JNI.close(fd);
     }
 
     @Override

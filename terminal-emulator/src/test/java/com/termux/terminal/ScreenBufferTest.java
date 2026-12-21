@@ -41,12 +41,62 @@ public class ScreenBufferTest extends TerminalTestCase {
 		assertEquals("ABCDE\nFG", mTerminal.getSelectedText(0, 0, 1, 1));
 	}
 
+	public void testSelectedTextIncludesBothHalvesOfWideGlyphAndTrailingCombiningMarks() {
+		withTerminalSized(8, 3).enterString("A中B\r\ne\u0301 abc");
+		TerminalBuffer screen = mTerminal.getScreen();
+		for (int col = 1; col <= 2; col++) {
+			assertEquals("A中", screen.getSelectedText(0, 0, col, 0));
+			assertEquals("中", screen.getSelectedText(col, 0, col, 0));
+			assertEquals("中B", screen.getSelectedText(col, 0, 3, 0));
+		}
+		assertEquals("e\u0301", screen.getSelectedText(0, 1, 0, 1));
+		assertEquals("e\u0301 abc", screen.getSelectedText(0, 1, 4, 1));
+		assertEquals("abc", screen.getSelectedText(2, 1, 4, 1));
+	}
+
+	public void testWordBoundsUseCellsAcrossPaddedWrapsAndStopAtBlankRows() {
+		withTerminalSized(7, 3).enterString("中 e\u0301bc界😀 x");
+		TerminalBuffer screen = mTerminal.getScreen();
+		assertNull(screen.getWordBoundsAtLocation(2, 0));
+		assertNull(screen.getWordBoundsAtLocation(6, 0)); // Unwritten wrap padding
+		assertNull(screen.getWordBoundsAtLocation(-1, 1));
+		for (int[] hit : new int[][]{{3, 0}, {5, 0}, {1, 1}, {3, 1}}) {
+			int[] bounds = screen.getWordBoundsAtLocation(hit[0], hit[1]);
+			assertTrue(Arrays.toString(bounds), Arrays.equals(new int[]{3, 0, 3, 1}, bounds));
+			assertEquals("e\u0301bc界😀", screen.getSelectedText(bounds[0], bounds[1], bounds[2], bounds[3]));
+		}
+		withTerminalSized(5, 3).enterString("ABCDE\r\nFGHIJ");
+		int[] bounds = mTerminal.getScreen().getWordBoundsAtLocation(0, 1);
+		assertTrue(Arrays.toString(bounds), Arrays.equals(new int[]{0, 0, 4, 1}, bounds));
+	}
+
 	public void testGetSelectedTextJoinFullLines() {
 		withTerminalSized(5, 3).enterString("ABCDE\r\nFG");
 		assertEquals("ABCDEFG", mTerminal.getScreen().getSelectedText(0, 0, 1, 1, true, true));
+		assertEquals("FG", mTerminal.getScreen().getSelectedText(7, 0, 1, 1, true, true));
+		assertEquals("\nFG", mTerminal.getScreen().getSelectedText(7, 0, 1, 1, true, false));
 
 		withTerminalSized(5, 3).enterString("ABC\r\nFG");
 		assertEquals("ABC\nFG", mTerminal.getScreen().getSelectedText(0, 0, 1, 1, true, true));
+		assertEquals("\nFG", mTerminal.getScreen().getSelectedText(7, 0, 1, 1, true, true));
+	}
+
+	public void testNarrowResizeClipsStaleSelectionWithoutCopyingLastCell() {
+		withTerminalSized(80, 4).enterString("中😀\033[1;40HXab中😀");
+		TerminalBuffer screen = mTerminal.getScreen();
+		assertEquals("中😀", screen.getSelectedText(42, 0, 45, 0));
+		resize(40, 4);
+		assertEquals("X", screen.getSelectedText(39, 0, 39, 0));
+		assertEquals("", screen.getSelectedText(42, 0, 45, 0));
+		assertEquals("", screen.getSelectedText(40, 0, 79, 0));
+		assertEquals("ab", screen.getSelectedText(42, 0, 1, 1));
+		assertEquals("\nab", screen.getSelectedText(42, 0, 1, 1, false));
+		assertEquals("ab中😀", screen.getSelectedText(-1, 1, Integer.MAX_VALUE, 1));
+		assertEquals("", screen.getSelectedText(0, 1, 1, 0));
+		assertEquals("", screen.getSelectedText(0, 0, -1, 0));
+		assertEquals("", screen.getSelectedText(0, 4, 1, 8));
+		assertEquals("", new TerminalBuffer(0, 2, 2).getSelectedText(0, 0, 1, 1));
+		assertEquals("", new TerminalBuffer(2, 0, 0).getSelectedText(0, 0, 1, 1));
 	}
 
 	public void testGetSelectedTextKeepsTrailingSpaceOfWrappedLine() {
@@ -122,8 +172,17 @@ public class ScreenBufferTest extends TerminalTestCase {
 		int right = text.indexOf(' ', hit);
 		if (right < 0) right = text.length();
 		if (left == right) return "";
-		offset[0] = hit - left - 1;
-		return text.substring(left + 1, right);
+		int start = left + 1;
+		// Combining marks attached to the preceding space belong to that space cell, not the word.
+		if (left >= 0) {
+			while (start < hit) {
+				int cp = text.codePointAt(start);
+				if (WcWidth.width(cp) > 0) break;
+				start += Character.charCount(cp);
+			}
+		}
+		offset[0] = hit - start;
+		return text.substring(start, right);
 	}
 
 	private void assertAllWordsMatchWholeLineOracle(String context) {
@@ -137,6 +196,14 @@ public class ScreenBufferTest extends TerminalTestCase {
 				String cell = context + " x=" + x + " y=" + y;
 				assertEquals(cell, expected, actual);
 				assertEquals(cell + " UTF-16 offset", expectedOffset[0], actualOffset[0]);
+				int[] bounds = screen.getWordBoundsAtLocation(x, y);
+				if (bounds == null) {
+					assertEquals(cell, "", actual);
+					assertEquals(cell, -1, actualOffset[0]);
+				} else {
+					assertEquals(cell + " bounds vs word", actual,
+						screen.getSelectedText(bounds[0], bounds[1], bounds[2], bounds[3], true, true));
+				}
 			}
 		}
 	}
@@ -253,5 +320,33 @@ public class ScreenBufferTest extends TerminalTestCase {
 		assertEquals("", mTerminal.getScreen().getWordAtLocation(5, 2));
 		assertEquals("", mTerminal.getScreen().getWordAtLocation(-1, 0));
 		assertEquals("", mTerminal.getScreen().getWordAtLocation(12, 0));
+	}
+
+	public void testWordBoundsExcludeCombiningMarksOnPrecedingSpace() {
+		withTerminalSized(10, 4).enterString("a \u0301x\u0301z");
+		TerminalBuffer screen = mTerminal.getScreen();
+		int[] offset = new int[1];
+		int[] bounds = screen.getWordBoundsAtLocation(2, 0);
+		assertNotNull(bounds);
+		assertEquals(2, bounds[0]);
+		assertEquals(0, bounds[1]);
+		assertEquals(3, bounds[2]);
+		assertEquals(0, bounds[3]);
+		String word = screen.getWordAtLocation(2, 0, offset);
+		assertEquals("x\u0301z", word);
+		assertEquals(0, offset[0]);
+		assertEquals(word, screen.getSelectedText(bounds[0], bounds[1], bounds[2], bounds[3], true, true));
+		assertNull(screen.getWordBoundsAtLocation(1, 0));
+
+		// A wrapped previous row ending in space+combining must not join into the next row's word.
+		withTerminalSized(4, 3).enterString("abc \u0301def");
+		TerminalBuffer wrapped = mTerminal.getScreen();
+		int[] nextBounds = wrapped.getWordBoundsAtLocation(0, 1);
+		assertNotNull(nextBounds);
+		assertEquals(0, nextBounds[0]);
+		assertEquals(1, nextBounds[1]);
+		assertEquals(2, nextBounds[2]);
+		assertEquals(1, nextBounds[3]);
+		assertEquals("def", wrapped.getWordAtLocation(0, 1));
 	}
 }
