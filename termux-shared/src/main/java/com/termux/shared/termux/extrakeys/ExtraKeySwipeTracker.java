@@ -152,6 +152,12 @@ public final class ExtraKeySwipeTracker {
         return mState == State.LOCKED_DIRECTION;
     }
 
+    /** After a chord, repeat or modifier lock, lifting with thumb drift cannot pick a new key. */
+    void lockCurrentTarget() {
+        if (mState == State.CENTER) lockToCenter();
+        else if (mState == State.KEY_SWIPE) lockActiveDirection();
+    }
+
     /** Process a move event at button-local coordinates {@code (x, y)}. */
     @NonNull
     public MoveResult onMove(float x, float y, @NonNull ExtraKeyButton buttonInfo) {

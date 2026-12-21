@@ -83,6 +83,9 @@ public class NotificationUtils {
             builder.setChannelId(channelId);
 
         builder = setNotificationDefaults(builder, notificationMode);
+        if (builder != null && notificationMode == NOTIFICATION_MODE_SILENT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setGroup(channelId != null && !channelId.isEmpty() ? channelId + ":silent" : "termux_silent");
+        }
 
         return builder;
     }
@@ -101,10 +104,28 @@ public class NotificationUtils {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
 
         NotificationChannel channel = new NotificationChannel(channelId, channelName, importance);
+        if (importance <= NotificationManager.IMPORTANCE_LOW) {
+            channel.setSound(null, null);
+            channel.enableVibration(false);
+        }
 
         NotificationManager notificationManager = getNotificationManager(context);
         if (notificationManager != null)
             notificationManager.createNotificationChannel(channel);
+    }
+
+    /** Best-effort cleanup: Android may refuse to delete a channel still bound to a foreground service. */
+    public static void deleteNotificationChannels(Context context, String... channelIds) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager manager = getNotificationManager(context);
+        if (manager == null) return;
+        for (String channelId : channelIds) {
+            try {
+                manager.deleteNotificationChannel(channelId);
+            } catch (Exception ignored) {
+                // Continue with the remaining channels and retry this one on the next setup.
+            }
+        }
     }
 
     public static Notification.Builder setNotificationDefaults(Notification.Builder builder, final int notificationMode) {
@@ -115,6 +136,14 @@ public class NotificationUtils {
                 Logger.logWarn(LOG_TAG, "The NOTIFICATION_MODE_NONE passed to setNotificationDefaults(), force setting builder to null.");
                 return null; // return null since notification is not supposed to be shown
             case NOTIFICATION_MODE_SILENT:
+                builder.setOnlyAlertOnce(true);
+                builder.setDefaults(0);
+                builder.setSound(null);
+                builder.setVibrate(null);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    builder.setGroup("termux_silent");
+                    builder.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
+                }
                 break;
             case NOTIFICATION_MODE_SOUND:
                 builder.setDefaults(Notification.DEFAULT_SOUND);
