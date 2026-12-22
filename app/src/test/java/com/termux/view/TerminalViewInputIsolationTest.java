@@ -790,4 +790,38 @@ public class TerminalViewInputIsolationTest {
         c1.closeConnection();
         assertEquals("ab\r", drain(session));
     }
+
+    @Test
+    public void emptyComposingUpdateOnSecondConnectionDoesNotPrematurelyFlushFirstConnection() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+
+        InputConnection c1 = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(c1.setComposingText("ni", 1));
+
+        InputConnection c2 = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(c2.setComposingText("", 1));
+        assertTrue(c2.setComposingRegion(0, 0));
+        assertEquals("Empty updates on an idle connection must not flush c1's active pinyin", "", drain(session));
+
+        assertTrue(c1.commitText("你", 1));
+        assertEquals("你", drain(session));
+    }
+
+    @Test
+    public void zeroLengthComposingRegionFlushesPendingTextBeforeBypassEnter() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+
+        InputConnection c1 = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(c1.setComposingText("a", 1));
+        assertTrue(c1.setComposingRegion(1, 1));
+
+        f.view.onCreateInputConnection(new EditorInfo());
+        f.view.onKeyDown(KeyEvent.KEYCODE_ENTER, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
+        c1.closeConnection();
+        assertEquals("a\r", drain(session));
+    }
 }

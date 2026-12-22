@@ -353,6 +353,9 @@ public class TextSelectionCursorController implements CursorController {
         mSelY2 = anchors[1].getRow();
         mSelX2 = anchors[1].getColumn();
         if (mDragAnchorX1 >= 0) {
+            // An active drag anchored on an omitted wide-wrap padding cell has no surviving cell
+            // boundary to reverse across safely; cancel the unfinished drag instead of snapping.
+            if (anchors[2].isOmittedPadding() || anchors[3].isOmittedPadding()) return false;
             mDragAnchorY1 = anchors[2].getRow();
             mDragAnchorX1 = anchors[2].getColumn();
             mDragAnchorY2 = anchors[3].getRow();

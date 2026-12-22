@@ -259,13 +259,33 @@ final class TerminalImeBridge {
             @Override
             public boolean setComposingText(CharSequence text, int newCursorPosition) {
                 if (!isCurrentConnection()) return false;
+                boolean hasText = text != null && text.length() > 0;
+                if (!hasText && !hasPendingText(this)) {
+                    // An empty update on an idle connection must not flush another connection's
+                    // in-progress composition or steal composing ownership.
+                    return super.setComposingText(text, newCursorPosition);
+                }
                 if (!claimComposingOwnership(this)) return false;
-                return super.setComposingText(text, newCursorPosition);
+                boolean result = super.setComposingText(text, newCursorPosition);
+                if (!hasPendingText(this) && mComposingInputConnection == this) {
+                    mComposingInputConnection = null;
+                }
+                return result;
             }
 
             @Override
             public boolean setComposingRegion(int start, int end) {
                 if (!isCurrentConnection()) return false;
+                Editable editable = getEditable();
+                int len = editable != null ? editable.length() : 0;
+                int clampedStart = Math.max(0, Math.min(start, len));
+                int clampedEnd = Math.max(0, Math.min(end, len));
+                if (clampedStart == clampedEnd) {
+                    // A zero-length region removes composing spans without flushing non-empty text
+                    // in BaseInputConnection. Finish non-empty text immediately and ignore idle calls.
+                    if (hasPendingText(this)) return finishComposingText();
+                    return super.setComposingRegion(start, end);
+                }
                 if (!claimComposingOwnership(this)) return false;
                 return super.setComposingRegion(start, end);
             }
@@ -273,10 +293,14 @@ final class TerminalImeBridge {
             private boolean claimComposingOwnership(BaseInputConnection owner) {
                 BaseInputConnection previous = mComposingInputConnection;
                 if (previous != null && previous != owner) {
-                    // Flush any still-active composition on an earlier same-epoch connection before
-                    // handing ownership over so its later closeConnection() cannot emit stale text.
-                    previous.finishComposingText();
-                    if (!isCurrentConnection()) return false;
+                    if (hasPendingText(previous)) {
+                        // Flush any still-active composition on an earlier same-epoch connection
+                        // before handing ownership over so its later closeConnection() cannot emit stale text.
+                        previous.finishComposingText();
+                        if (!isCurrentConnection()) return false;
+                    } else {
+                        mComposingInputConnection = null;
+                    }
                 }
                 mComposingInputConnection = owner;
                 return true;
@@ -474,9 +498,9 @@ final class TerminalImeBridge {
      */
     void finalizeComposingIfActive() {
         BaseInputConnection connection = mComposingInputConnection;
-        if (!hasComposingSpan(connection)) {
+        if (!hasPendingText(connection)) {
             connection = mInputConnection;
-            if (!hasComposingSpan(connection)) return;
+            if (!hasPendingText(connection)) return;
         }
         connection.finishComposingText();
         // Some IMEs keep the committed text in their own composing buffer, so restart the input
@@ -484,8 +508,11 @@ final class TerminalImeBridge {
         mView.post(mView::restartInput);
     }
 
-    private static boolean hasComposingSpan(BaseInputConnection connection) {
-        return connection != null && BaseInputConnection.getComposingSpanStart(connection.getEditable()) >= 0;
+    private static boolean hasPendingText(BaseInputConnection connection) {
+        if (connection == null) return false;
+        Editable editable = connection.getEditable();
+        return editable != null
+            && (BaseInputConnection.getComposingSpanStart(editable) >= 0 || editable.length() > 0);
     }
 
     /**

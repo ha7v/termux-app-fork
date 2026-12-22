@@ -478,5 +478,18 @@ public class TerminalViewScrollTest {
         selection.setDragSelection(3, 0, 3, 0);
         view.layout(0, 0, 60, 124);
         assertFalse(selection.hasSelection());
+
+        // An active drag anchored on an omitted wide-wrap padding cell cancels cleanly on reflow
+        // instead of snapping its anchor onto the preceding character and expanding when reversed.
+        emit("\033[2J\033[H");
+        view.layout(0, 0, 40, 124);
+        emit("abcdefg界");
+        selection.beginCharDragSelection(3, 1);
+        selection.updateAnchoredDragSelection(0, 1);
+        assertEquals("efg", selection.getSelectedText());
+        view.layout(0, 0, 70, 124);
+        assertFalse(selection.hasSelection());
+        selection.updateAnchoredDragSelection(0, 1);
+        assertFalse(selection.hasSelection());
     }
 }

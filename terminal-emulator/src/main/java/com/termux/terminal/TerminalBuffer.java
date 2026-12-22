@@ -428,6 +428,7 @@ public final class TerminalBuffer {
         int row, col;
         boolean placed;
         private boolean clipped;
+        private boolean omittedPadding;
 
         ResizeAnchor(int oldRow) {
             this(oldRow, -1, false);
@@ -447,6 +448,8 @@ public final class TerminalBuffer {
         public int getColumn() { return col; }
         /** False for an omitted row or clipped blank suffix. Mapped rows can still scroll out of history. */
         public boolean hasCell() { return placed && !clipped; }
+        /** True when this anchor targeted a wide-wrap padding cell that disappeared on reflow. */
+        public boolean isOmittedPadding() { return omittedPadding; }
 
         boolean tracksRow(int sourceRow) {
             return !placed && (oldRow == sourceRow || (oldCol < 0 && oldRow < sourceRow));
@@ -486,6 +489,7 @@ public final class TerminalBuffer {
                 return;
             }
             if (oldCol < sourceCol) return;
+            omittedPadding = true;
             if (inclusiveEnd) {
                 if (outputCol > 0) {
                     row = outputRow;
