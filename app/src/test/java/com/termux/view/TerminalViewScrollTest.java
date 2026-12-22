@@ -239,16 +239,16 @@ public class TerminalViewScrollTest {
         InputConnection connection = view.onCreateInputConnection(new EditorInfo());
         assertTrue(connection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR
             | InputConnection.CURSOR_UPDATE_IMMEDIATE));
-        assertTrue((boolean) ReflectionHelpers.getField(view, "mLastCursorAnchorVisible"));
+        assertTrue(view.mImeBridge.mLastCursorAnchorVisible);
         view.setTopRow(-3);
-        assertTrue((boolean) ReflectionHelpers.getField(view, "mCursorAnchorInfoUpdatePending"));
+        assertTrue(view.mImeBridge.mCursorAnchorInfoUpdatePending);
         assertEquals("row7\nrow8\nrow9\nrow10\nrow11\nrow12", view.getText());
         frame();
-        assertFalse((boolean) ReflectionHelpers.getField(view, "mCursorAnchorInfoUpdatePending"));
-        assertFalse((boolean) ReflectionHelpers.getField(view, "mLastCursorAnchorVisible"));
+        assertFalse(view.mImeBridge.mCursorAnchorInfoUpdatePending);
+        assertFalse(view.mImeBridge.mLastCursorAnchorVisible);
         view.setTopRow(0);
         frame();
-        assertTrue((boolean) ReflectionHelpers.getField(view, "mLastCursorAnchorVisible"));
+        assertTrue(view.mImeBridge.mLastCursorAnchorVisible);
         assertEquals("row10\nrow11\nrow12\nrow13\nrow14\nrow15", view.getText());
     }
 

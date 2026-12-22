@@ -411,9 +411,7 @@ public class TerminalViewInputIsolationTest {
         assertFalse(conn1.commitText("stale", 1));
         assertFalse(conn1.setComposingText("stale", 1));
 
-        Field cursorModeField = TerminalView.class.getDeclaredField("mCursorUpdateMode");
-        cursorModeField.setAccessible(true);
-        assertEquals(InputConnection.CURSOR_UPDATE_MONITOR, cursorModeField.getInt(f.view));
+        assertEquals(InputConnection.CURSOR_UPDATE_MONITOR, f.view.mImeBridge.mCursorUpdateMode);
 
         // A key bypassing the IME must still flush conn2's active composing text before the key.
         f.view.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, '\r', false, false);
