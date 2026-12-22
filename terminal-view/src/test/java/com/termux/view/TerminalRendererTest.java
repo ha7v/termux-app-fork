@@ -131,4 +131,11 @@ public class TerminalRendererTest {
         assertEquals(white, TerminalRenderer.chooseBlockCursorTextColor(black, white, black, palette));
         assertEquals(0xFF111111, TerminalRenderer.chooseBlockCursorTextColor(white, white, white, palette));
     }
+
+    @Test
+    public void bitmapOverlayColorAppliesSemiTransparentAlphaAndPreservesRgb() {
+        assertEquals(0x66AABBCC, TerminalRenderer.bitmapOverlayColor(0xFFAABBCC));
+        assertEquals(0x66123456, TerminalRenderer.bitmapOverlayColor(0x00123456));
+        assertEquals(0x66FFFFFF, TerminalRenderer.bitmapOverlayColor(0xFFFFFFFF));
+    }
 }

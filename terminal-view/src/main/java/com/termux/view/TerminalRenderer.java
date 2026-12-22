@@ -23,10 +23,13 @@ import com.termux.terminal.WcWidth;
  */
 public final class TerminalRenderer {
 
+    private static final int BITMAP_OVERLAY_ALPHA = 0x66000000;
+
     final int mTextSize;
     final Typeface mTypeface;
     private final Paint mTextPaint = new Paint();
     private final Paint mBitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint mBitmapOverlayPaint = new Paint();
     private final Rect mBitmapSrcRect = new Rect();
     private final RectF mBitmapDstRect = new RectF();
 
@@ -103,7 +106,7 @@ public final class TerminalRenderer {
                 final long style = lineObject.getStyle(column);
                 if (TextStyle.isTerminalBitmap(style)) {
                     if (lastRunStartColumn >= 0 && column > lastRunStartColumn) {
-                        flushTextRun(mEmulator, canvas, line, palette, heightOffset, reverseVideo, cursorShape,
+                        flushTextRun(canvas, line, palette, heightOffset, reverseVideo, cursorShape,
                             lastRunStartColumn, column, lastRunStartIndex, currentCharIndex,
                             measuredWidthForRun, lastRunInsideCursor, lastRunInsideSelection, lastRunStyle);
                     }
@@ -166,7 +169,7 @@ public final class TerminalRenderer {
                     insideCursor, lastRunInsideCursor, insideSelection, lastRunInsideSelection,
                     fontWidthMismatch, lastRunFontWidthMismatch)) {
                     if (lastRunStartColumn >= 0 && column > lastRunStartColumn) {
-                        flushTextRun(mEmulator, canvas, line, palette, heightOffset, reverseVideo, cursorShape,
+                        flushTextRun(canvas, line, palette, heightOffset, reverseVideo, cursorShape,
                             lastRunStartColumn, column, lastRunStartIndex, currentCharIndex,
                             measuredWidthForRun, lastRunInsideCursor, lastRunInsideSelection, lastRunStyle);
                     }
@@ -189,20 +192,20 @@ public final class TerminalRenderer {
             }
 
             if (lastRunStartColumn >= 0 && lastRunStartColumn < columns) {
-                flushTextRun(mEmulator, canvas, line, palette, heightOffset, reverseVideo, cursorShape,
+                flushTextRun(canvas, line, palette, heightOffset, reverseVideo, cursorShape,
                     lastRunStartColumn, columns, lastRunStartIndex, currentCharIndex,
                     measuredWidthForRun, lastRunInsideCursor, lastRunInsideSelection, lastRunStyle);
             }
         }
     }
 
-    private void flushTextRun(TerminalEmulator mEmulator, Canvas canvas, char[] line, int[] palette,
+    private void flushTextRun(Canvas canvas, char[] line, int[] palette,
                               float heightOffset, boolean reverseVideo, int cursorShape,
                               int startColumn, int endColumn, int startIndex, int endIndex,
                               float measuredWidthForRun, boolean insideCursor, boolean insideSelection, long style) {
         final int columnWidthSinceLastRun = endColumn - startColumn;
         final int charsSinceLastRun = endIndex - startIndex;
-        int cursorColor = insideCursor ? mEmulator.mColors.mCurrentColors[TextStyle.COLOR_INDEX_CURSOR] : 0;
+        int cursorColor = insideCursor ? palette[TextStyle.COLOR_INDEX_CURSOR] : 0;
         boolean invertCursorTextColor = insideCursor && cursorShape == TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK;
         drawTextRun(canvas, line, palette, heightOffset, startColumn, columnWidthSinceLastRun,
             startIndex, charsSinceLastRun, measuredWidthForRun,
@@ -303,6 +306,10 @@ public final class TerminalRenderer {
         return currentCharIndex;
     }
 
+    static int bitmapOverlayColor(int argbColor) {
+        return (argbColor & 0x00ffffff) | BITMAP_OVERLAY_ALPHA;
+    }
+
     private void drawBitmapSpan(TerminalBuffer screen, Canvas canvas, int[] palette, long style,
                                 int startCol, int spanCols, int firstSliceX, int sliceY, float heightOffset,
                                 int cursorX, int cursorShape, int selx1, int selx2) {
@@ -311,7 +318,7 @@ public final class TerminalRenderer {
             Bitmap bitmap = terminalBitmap.getBitmap();
             int cellW = terminalBitmap.getCellWidth();
             int cellH = terminalBitmap.getCellHeight();
-            if (bitmap != null && cellW > 0 && cellH > 0) {
+            if (bitmap != null && !bitmap.isRecycled() && cellW > 0 && cellH > 0) {
                 int srcLeft = firstSliceX * cellW;
                 int srcTop = sliceY * cellH;
                 int srcRight = Math.min(terminalBitmap.getWidth(), (firstSliceX + spanCols) * cellW);
@@ -338,14 +345,14 @@ public final class TerminalRenderer {
             int selStart = Math.max(startCol, selx1);
             int selEnd = Math.min(startCol + spanCols - 1, selx2);
             if (selStart <= selEnd) {
-                mTextPaint.setColor((palette[TextStyle.COLOR_INDEX_FOREGROUND] & 0x00ffffff) | 0x66000000);
+                mBitmapOverlayPaint.setColor(bitmapOverlayColor(palette[TextStyle.COLOR_INDEX_FOREGROUND]));
                 canvas.drawRect(selStart * mFontWidth, heightOffset - mFontLineSpacing,
-                    (selEnd + 1) * mFontWidth, heightOffset, mTextPaint);
+                    (selEnd + 1) * mFontWidth, heightOffset, mBitmapOverlayPaint);
             }
         }
 
         if (cursorX >= startCol && cursorX < startCol + spanCols) {
-            mTextPaint.setColor(palette[TextStyle.COLOR_INDEX_CURSOR]);
+            mBitmapOverlayPaint.setColor(bitmapOverlayColor(palette[TextStyle.COLOR_INDEX_CURSOR]));
             float cursorLeft = cursorX * mFontWidth;
             float cursorRight = cursorLeft + mFontWidth;
             float cursorHeight = mFontLineSpacing;
@@ -354,7 +361,7 @@ public final class TerminalRenderer {
             } else if (cursorShape == TerminalEmulator.TERMINAL_CURSOR_STYLE_BAR) {
                 cursorRight -= ((cursorRight - cursorLeft) * 3.f) / 4.f;
             }
-            canvas.drawRect(cursorLeft, heightOffset - cursorHeight, cursorRight, heightOffset, mTextPaint);
+            canvas.drawRect(cursorLeft, heightOffset - cursorHeight, cursorRight, heightOffset, mBitmapOverlayPaint);
         }
     }
 
