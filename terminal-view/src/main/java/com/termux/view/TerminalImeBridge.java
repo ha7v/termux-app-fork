@@ -106,8 +106,11 @@ final class TerminalImeBridge {
         } else {
             clearComposingStateForInitialAttach();
         }
-        mHasLastCursorAnchorInfo = false;
         return hasPreviousSession && hadInputConnection;
+    }
+
+    void resetCursorAnchorCache() {
+        mHasLastCursorAnchorInfo = false;
     }
 
     void onDetached() {

@@ -159,8 +159,9 @@ public class TerminalToolbarViewPager extends ViewPager {
                 mPageZeroController.onSecondaryPointerDown();
                 recycleVelocityTracker();
                 if (wasCaptured) {
+                    mFeedback.onActionUpOrCancelCleanup();
                     requestParentDisallowIntercept(false);
-                    mFeedback.onSecondaryPointerCanceledCapture();
+                    mFeedback.animateScrollToZero();
                     return true;
                 }
                 return super.dispatchTouchEvent(ev);

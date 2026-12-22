@@ -49,12 +49,6 @@ final class ToolbarSwipeFeedbackController {
         mLastEndPull = 0f;
     }
 
-    void onSecondaryPointerCanceledCapture() {
-        cancelCatchUpAnimator();
-        releaseStretchEdges();
-        animateScrollToZero();
-    }
-
     void onActionUpOrCancelCleanup() {
         cancelCatchUpAnimator();
         releaseStretchEdges();

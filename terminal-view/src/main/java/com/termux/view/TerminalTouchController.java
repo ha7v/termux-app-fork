@@ -249,7 +249,6 @@ final class TerminalTouchController {
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
         cancelMouseNonPrimaryGesture();
-        resetMouseMotionState();
     }
 
     void cancelActiveSelectionDrags() {
@@ -258,7 +257,6 @@ final class TerminalTouchController {
     }
 
     void onDetached() {
-        stopScrollingAndFling();
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
         cancelMouseNonPrimaryGesture();
@@ -303,7 +301,7 @@ final class TerminalTouchController {
         emulator.sendMouseEvent(button, clampedCol, clampedRow, pressed);
     }
 
-    private void resetMouseMotionState() {
+    void resetMouseMotionState() {
         mLastHoverCol = -1;
         mLastHoverRow = -1;
         mLastDragCol = -1;

@@ -177,6 +177,8 @@ public final class TerminalView extends View {
             setTerminalCursorBlinkerState(false, false);
             mEmulator.reportFocusChange(false);
         }
+        mTouchController.resetMouseMotionState();
+        mImeBridge.resetCursorAnchorCache();
 
         mTermSession = session;
         mEmulator = null;
