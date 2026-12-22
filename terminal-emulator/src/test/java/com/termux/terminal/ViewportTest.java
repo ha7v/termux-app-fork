@@ -211,4 +211,29 @@ public class ViewportTest extends TerminalTestCase {
         assertFalse(mTerminal.isAlternateBufferActive());
         assertEquals("MAIN!", mTerminal.getScreen().getTranscriptText().trim());
     }
+
+    public void testClearTranscriptAndHardResetReleaseAutoScrollLockWhileDecstrPreservesIt() {
+        withTerminalSized(8, 3);
+        numberedRows(0, 6);
+        mTerminal.toggleAutoScrollDisabled();
+        assertTrue(mTerminal.isAutoScrollDisabled());
+
+        // Soft DECSTR (CSI ! p) must NOT clear user's scroll lock.
+        enterString("\033[!p");
+        assertTrue(mTerminal.isAutoScrollDisabled());
+
+        // Inline TUI SIGWINCH replay pattern: CSI 3 J (clear scrollback) + CSI 2 J + CSI H + full transcript replay.
+        // Releasing stale scroll-lock on CSI 3 J ensures the replayed conversation lands at the bottom (0)
+        // instead of pinning to line 1 at -activeTranscriptRows.
+        enterString("\033[3J\033[2J\033[H");
+        assertFalse(mTerminal.isAutoScrollDisabled());
+        numberedRows(0, 12);
+        assertTop(0, "row9");
+
+        // Hard reset() also clears stale scroll-lock.
+        mTerminal.toggleAutoScrollDisabled();
+        assertTrue(mTerminal.isAutoScrollDisabled());
+        mTerminal.reset();
+        assertFalse(mTerminal.isAutoScrollDisabled());
+    }
 }

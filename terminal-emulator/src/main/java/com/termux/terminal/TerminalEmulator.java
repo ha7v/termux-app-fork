@@ -3896,6 +3896,7 @@ public final class TerminalEmulator {
     private void clearTranscript() {
         mMainBuffer.clearTranscript();
         mTopRow = 0;
+        mAutoScrollDisabled = false;
         if (!isAlternateBufferActive() && mViewportListener != null) mViewportListener.onScreenChanged();
     }
 
@@ -3946,6 +3947,9 @@ public final class TerminalEmulator {
         }
         mSavedStateAlt.reset(mCurrentDecSetFlags);
 
+        if (exitAlternateBuffer) {
+            mAutoScrollDisabled = false;
+        }
         if (exitAlternateBuffer && mMainBuffer != null && mAltBuffer != null && mScreen == mAltBuffer) {
             mScreen = mMainBuffer;
             mAltBuffer.clearTerminalBitmaps();

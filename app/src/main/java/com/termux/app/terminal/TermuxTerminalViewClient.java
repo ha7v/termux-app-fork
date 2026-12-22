@@ -941,6 +941,14 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
                 if (view != null) view.showContextMenu();
                 return true;
             }
+            case TermuxPropertyConstants.ACTION_SHORTCUT_SCROLL_TOP: {
+                TerminalView view = mActivity.getTerminalView();
+                return view != null && view.scrollToHistoryEdge(true);
+            }
+            case TermuxPropertyConstants.ACTION_SHORTCUT_SCROLL_BOTTOM: {
+                TerminalView view = mActivity.getTerminalView();
+                return view != null && view.scrollToHistoryEdge(false);
+            }
             default:
                 return false;
         }

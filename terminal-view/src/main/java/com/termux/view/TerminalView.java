@@ -825,10 +825,37 @@ public final class TerminalView extends View {
     }
 
     public boolean handleKeyCodeAction(int keyCode, int keyMod) {
-        if (mEmulator == null || mEmulator.isAlternateBufferActive() || (keyMod & KeyHandler.KEYMOD_SHIFT) == 0
-            || (keyCode != KeyEvent.KEYCODE_PAGE_UP && keyCode != KeyEvent.KEYCODE_PAGE_DOWN)) return false;
+        if (mEmulator == null || mEmulator.isAlternateBufferActive()) return false;
+        int mods = keyMod & ~KeyHandler.KEYMOD_NUM_LOCK;
+        if (mods == KeyHandler.KEYMOD_SHIFT) {
+            if (keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_PAGE_DOWN) {
+                cancelFling();
+                scrollHistoryBy(keyCode == KeyEvent.KEYCODE_PAGE_UP ? -mEmulator.mRows : mEmulator.mRows);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_MOVE_HOME || keyCode == KeyEvent.KEYCODE_MOVE_END) {
+                return scrollToHistoryEdge(keyCode == KeyEvent.KEYCODE_MOVE_HOME);
+            }
+        } else if (mods == KeyHandler.KEYMOD_CTRL) {
+            if (keyCode == KeyEvent.KEYCODE_MOVE_HOME || keyCode == KeyEvent.KEYCODE_MOVE_END) {
+                return scrollToHistoryEdge(keyCode == KeyEvent.KEYCODE_MOVE_HOME);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Scroll the viewport to the oldest line ({@code top == true}) or bottom ({@code top == false})
+     * of the main buffer transcript. Returns {@code false} when the alternate screen is active so
+     * TUI applications keep receiving the key combination unchanged.
+     */
+    public boolean scrollToHistoryEdge(boolean top) {
+        if (mEmulator == null || mEmulator.isAlternateBufferActive()) return false;
         cancelFling();
-        scrollHistoryBy(keyCode == KeyEvent.KEYCODE_PAGE_UP ? -mEmulator.mRows : mEmulator.mRows);
+        int target = top ? -mEmulator.getScreen().getActiveTranscriptRows() : 0;
+        int previous = mTopRow;
+        setTopRow(target);
+        if (mTopRow != previous && !awakenScrollBars()) invalidate();
         return true;
     }
 

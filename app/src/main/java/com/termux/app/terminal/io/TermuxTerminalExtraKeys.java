@@ -114,8 +114,15 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
         }
         if ("SCROLL".equals(key)) {
             TerminalView terminalView = mTermuxTerminalViewClient != null ? mTermuxTerminalViewClient.getActivity().getTerminalView() : null;
-            if (terminalView != null && terminalView.mEmulator != null)
+            if (terminalView != null && terminalView.mEmulator != null) {
                 terminalView.mEmulator.toggleAutoScrollDisabled();
+                if (mActivity != null) {
+                    boolean locked = terminalView.mEmulator.isAutoScrollDisabled();
+                    mActivity.showToast(mActivity.getString(
+                        locked ? com.termux.R.string.msg_terminal_autoscroll_locked
+                            : com.termux.R.string.msg_terminal_autoscroll_resumed), false);
+                }
+            }
         } else if (KEY_KILL_SESSION.equals(key)) {
             handleKillSessionKey();
         } else {
@@ -140,6 +147,10 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
                 return TermuxPropertyConstants.ACTION_SHORTCUT_PREVIOUS_SESSION;
             case KEY_RENAME_SESSION:
                 return TermuxPropertyConstants.ACTION_SHORTCUT_RENAME_SESSION;
+            case "SCROLL_TOP":
+                return TermuxPropertyConstants.ACTION_SHORTCUT_SCROLL_TOP;
+            case "SCROLL_BOTTOM":
+                return TermuxPropertyConstants.ACTION_SHORTCUT_SCROLL_BOTTOM;
             default:
                 return 0;
         }

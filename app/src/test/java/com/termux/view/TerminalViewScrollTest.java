@@ -363,4 +363,46 @@ public class TerminalViewScrollTest {
         assertTrue(view.isSelectingText());
         assertEquals("efgh", view.getSelectedText());
     }
+
+    @Test public void shiftAndCtrlHomeEndJumpToHistoryEdgesOnMainEvenWhenScrollLockedAndReachAltTui() {
+        history(30); // 30 lines on 6-row screen -> activeTranscriptRows = 24
+        assertEquals(0, view.getTopRow());
+
+        // Enable Scrl lock and mouse tracking on main screen: both Shift+Home/End and Ctrl+Home/End
+        // must jump straight to -24 / 0 without leaking escape bytes into the PTY.
+        view.mEmulator.toggleAutoScrollDisabled();
+        emit("\033[?1000h");
+
+        assertTrue(view.onKeyDown(KeyEvent.KEYCODE_MOVE_HOME,
+            new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_HOME, 0, KeyEvent.META_CTRL_ON)));
+        assertEquals(-24, view.getTopRow());
+        assertEquals("", drain(session));
+
+        assertTrue(view.onKeyDown(KeyEvent.KEYCODE_MOVE_END,
+            new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_END, 0, KeyEvent.META_CTRL_ON)));
+        assertEquals(0, view.getTopRow());
+        assertEquals("", drain(session));
+
+        assertTrue(view.onKeyDown(KeyEvent.KEYCODE_MOVE_HOME,
+            new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_HOME, 0, KeyEvent.META_SHIFT_ON)));
+        assertEquals(-24, view.getTopRow());
+        assertEquals("", drain(session));
+
+        assertTrue(view.onKeyDown(KeyEvent.KEYCODE_MOVE_END,
+            new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_END, 0, KeyEvent.META_SHIFT_ON)));
+        assertEquals(0, view.getTopRow());
+        assertEquals("", drain(session));
+
+        // On alternate screen (?1049h), all four combinations pass straight through to the TUI.
+        emit("\033[?1049h");
+        assertTrue(view.onKeyDown(KeyEvent.KEYCODE_MOVE_HOME,
+            new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_HOME, 0, KeyEvent.META_SHIFT_ON)));
+        assertTrue(view.onKeyDown(KeyEvent.KEYCODE_MOVE_END,
+            new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_END, 0, KeyEvent.META_SHIFT_ON)));
+        assertTrue(view.onKeyDown(KeyEvent.KEYCODE_MOVE_HOME,
+            new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_HOME, 0, KeyEvent.META_CTRL_ON)));
+        assertTrue(view.onKeyDown(KeyEvent.KEYCODE_MOVE_END,
+            new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_END, 0, KeyEvent.META_CTRL_ON)));
+        assertEquals("\033[1;2H\033[1;2F\033[1;5H\033[1;5F", drain(session));
+    }
 }

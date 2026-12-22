@@ -477,13 +477,15 @@ public class UnifiedShortcutDispatchTest {
         assertEquals("paste", sessionClient.events.get(0));
         assertEquals("switch:7", sessionClient.events.get(1));
 
-        // Verify ExtraKeys display labels and unified toolbar dispatch for NEXT/PREV/RENAME_SESSION.
+        // Verify ExtraKeys display labels and unified toolbar dispatch for NEXT/PREV/RENAME_SESSION and SCROLL_TOP/SCROLL_BOTTOM.
         ExtraKeysInfo info = new ExtraKeysInfo(
-            "[[\"NEXT_SESSION\",\"PREV_SESSION\",\"RENAME_SESSION\"]]",
+            "[[\"NEXT_SESSION\",\"PREV_SESSION\",\"RENAME_SESSION\",\"SCROLL_TOP\",\"SCROLL_BOTTOM\"]]",
             "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
         assertEquals("S→", info.getMatrix()[0][0].getDisplay());
         assertEquals("S←", info.getMatrix()[0][1].getDisplay());
         assertEquals("REN", info.getMatrix()[0][2].getDisplay());
+        assertEquals("⤒", info.getMatrix()[0][3].getDisplay());
+        assertEquals("⤓", info.getMatrix()[0][4].getDisplay());
 
         sessionClient.events.clear();
         TermuxTerminalExtraKeys extraKeys = new TermuxTerminalExtraKeys(activity, terminalView, viewClient, sessionClient);
@@ -495,8 +497,8 @@ public class UnifiedShortcutDispatchTest {
         assertEquals("prev", sessionClient.events.get(1));
         assertEquals("rename", sessionClient.events.get(2));
 
-        // Sanity check: MAP_SESSION_SHORTCUTS covers all 22 configurable actions.
-        assertEquals(22, TermuxPropertyConstants.MAP_SESSION_SHORTCUTS.size());
+        // Sanity check: MAP_SESSION_SHORTCUTS covers all 24 configurable actions.
+        assertEquals(24, TermuxPropertyConstants.MAP_SESSION_SHORTCUTS.size());
     }
 
     @Test
@@ -507,5 +509,41 @@ public class UnifiedShortcutDispatchTest {
         assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_W, keyDown(KeyEvent.KEYCODE_W, KeyEvent.META_CTRL_ON), session));
         assertTrue(sessionClient.events.isEmpty());
         viewClient.mVirtualFnKeyDown = false;
+    }
+
+    @Test
+    public void scrollTopAndBottomShortcutsJumpOnMainScreenAndYieldOnAltScreen() throws Exception {
+        applyProperties(
+            "shortcut.scroll-top = alt+g\n" +
+            "shortcut.scroll-bottom = alt+shift+g\n"
+        );
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 40; i++) sb.append("line").append(i).append("\r\n");
+        byte[] out = sb.toString().getBytes();
+        session.getEmulator().append(out, out.length);
+        terminalView.onScreenUpdated();
+        int topEdge = -session.getEmulator().getScreen().getActiveTranscriptRows();
+        assertTrue(topEdge < 0);
+
+        assertTrue(terminalView.onKeyDown(KeyEvent.KEYCODE_G, keyDown(KeyEvent.KEYCODE_G, KeyEvent.META_ALT_ON)));
+        assertEquals(topEdge, terminalView.getTopRow());
+        assertEquals("", TerminalViewTestSession.drain(session));
+
+        assertTrue(terminalView.onKeyDown(KeyEvent.KEYCODE_G,
+            keyDown(KeyEvent.KEYCODE_G, KeyEvent.META_ALT_ON | KeyEvent.META_SHIFT_ON)));
+        assertEquals(0, terminalView.getTopRow());
+        assertEquals("", TerminalViewTestSession.drain(session));
+
+        // ExtraKey SCROLL_TOP / SCROLL_BOTTOM dispatch through the same unified actions.
+        TermuxTerminalExtraKeys extraKeys = new TermuxTerminalExtraKeys(activity, terminalView, viewClient, sessionClient);
+        extraKeys.onTerminalExtraKeyButtonClick(null, "SCROLL_TOP", false, false, false, false);
+        assertEquals(topEdge, terminalView.getTopRow());
+        extraKeys.onTerminalExtraKeyButtonClick(null, "SCROLL_BOTTOM", false, false, false, false);
+        assertEquals(0, terminalView.getTopRow());
+
+        // Alternate screen: performShortcutAction returns false so the key reaches the TUI unchanged.
+        byte[] alt = "\033[?1049h".getBytes();
+        session.getEmulator().append(alt, alt.length);
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_G, keyDown(KeyEvent.KEYCODE_G, KeyEvent.META_ALT_ON), session));
     }
 }

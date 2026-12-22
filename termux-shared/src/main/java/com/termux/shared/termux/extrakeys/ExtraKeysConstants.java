@@ -94,6 +94,8 @@ public class ExtraKeysConstants {
             put("KEYBOARD", "⌨"); // U+2328 ⌨ KEYBOARD not well known but easy to understand
             put("PASTE", "⎘"); // U+2398
             put("SCROLL", "⇳"); // U+21F3
+            put("SCROLL_TOP", "⤒"); // U+2912 UPWARDS ARROW TO BAR
+            put("SCROLL_BOTTOM", "⤓"); // U+2913 DOWNWARDS ARROW TO BAR
             put("NEXT_SESSION", "S→");
             put("PREV_SESSION", "S←");
             put("RENAME_SESSION", "REN");
