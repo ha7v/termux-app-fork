@@ -328,14 +328,14 @@ public class TextSelectionCursorController implements CursorController {
         int endColumn = singleRow ? Math.min(mSelX2, newColumns - 1) : mSelX2;
         int count = mDragAnchorX1 >= 0 ? 4 : 2;
         ResizeAnchor[] anchors = new ResizeAnchor[singleRow ? count : count + 1];
-        anchors[0] = new ResizeAnchor(mSelY1, mSelX1);
-        anchors[1] = new ResizeAnchor(mSelY2, endColumn);
+        anchors[0] = new ResizeAnchor(mSelY1, mSelX1, false);
+        anchors[1] = new ResizeAnchor(mSelY2, endColumn, true);
         if (mDragAnchorX1 >= 0) {
-            anchors[2] = new ResizeAnchor(mDragAnchorY1, mDragAnchorX1);
-            anchors[3] = new ResizeAnchor(mDragAnchorY2, mDragAnchorX2);
+            anchors[2] = new ResizeAnchor(mDragAnchorY1, mDragAnchorX1, false);
+            anchors[3] = new ResizeAnchor(mDragAnchorY2, mDragAnchorX2, true);
         }
         // The next selected source row may itself split or merge. Never guess its output row.
-        if (!singleRow) anchors[count] = new ResizeAnchor(mSelY1 + 1, 0);
+        if (!singleRow) anchors[count] = new ResizeAnchor(mSelY1 + 1, 0, false);
         return anchors;
     }
 

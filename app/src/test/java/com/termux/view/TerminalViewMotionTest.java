@@ -538,6 +538,8 @@ public class TerminalViewMotionTest {
     public void windowFocusLossCancelsPendingHoldTimersAndReleasesForwardedMouseButton() throws Exception {
         PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
         TerminalView view = createAttachedTouchView(sessionClient);
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
         byte[] text = "alpha beta gamma".getBytes(StandardCharsets.UTF_8);
         view.mEmulator.append(text, text.length);
 
@@ -548,7 +550,24 @@ public class TerminalViewMotionTest {
         ShadowLooper.idleMainLooper(300, TimeUnit.MILLISECONDS);
         view.onWindowFocusChanged(false);
         ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
-        assertFalse("Pending hold timer must be cancelled on window focus loss", view.isSelectingText());
+        assertFalse("Pending hold detector must not enter drag selection on window focus loss",
+            view.mTouchController.mHoldDetector.isDraggingTextSelection());
+        assertTrue("No unfinalized drag selection may exist after window focus loss",
+            view.peekTextSelectionCursorController() == null || !view.peekTextSelectionCursorController().hasSelection());
+        // Trailing MOVE/UP from the cancelled stream must not produce a tap or selection.
+        sendMultiTouch(view, now, now + 920, MotionEvent.ACTION_MOVE, new int[]{0}, new float[][]{{x + 2f, y}});
+        sendMultiTouch(view, now, now + 940, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{x + 2f, y}});
+        assertFalse(view.isSelectingText());
+        assertEquals(0, client.taps);
+
+        // An already-finalized selection stays intact across window focus loss.
+        view.onWindowFocusChanged(true);
+        view.getTextSelectionCursorController().setDragSelection(0, 0, 4, 0);
+        view.getTextSelectionCursorController().finishDragSelection();
+        assertTrue(view.isSelectingText());
+        view.onWindowFocusChanged(false);
+        assertTrue("Finalized selection must survive window focus loss", view.isSelectingText());
+        view.stopTextSelectionMode();
 
         // Focus loss while holding an external mouse button in TUI mouse mode releases it immediately
         // and prevents the 1.2s escalation timer from firing into the unfocused window.
@@ -566,7 +585,10 @@ public class TerminalViewMotionTest {
         assertEquals("Forwarded mouse press must release immediately on window focus loss",
             "\033[<0;2;1m", TerminalViewTestSession.drain(view.getCurrentSession()));
         ShadowLooper.idleMainLooper(1500, TimeUnit.MILLISECONDS);
-        assertFalse("Mouse Stage 2 escalation timer must not fire after window focus loss", view.isSelectingText());
+        assertFalse("Mouse Stage 2 escalation timer must not enter drag selection after window focus loss",
+            view.mTouchController.mMousePrimaryDetector.isDraggingTextSelection());
+        assertTrue("No mouse escalation selection may exist after window focus loss",
+            view.peekTextSelectionCursorController() == null || !view.peekTextSelectionCursorController().hasSelection());
     }
 
     @Test

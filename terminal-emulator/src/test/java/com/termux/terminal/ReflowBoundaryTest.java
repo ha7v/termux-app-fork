@@ -365,4 +365,26 @@ public class ReflowBoundaryTest extends TerminalTestCase {
         withTerminalSized(5, 4).enterString("\033[?1049hABCD中");
         assertEquals("ABCD中", mTerminal.getScreen().getTranscriptText());
     }
+
+    public void testShiftFullLinesClearsBrokenSoftWrapsAtRegionBoundaries() {
+        // Scroll down (SD) inside top 2 rows evicts continuation 'x'; row 1 must not stay soft-wrapped into fixed footer.
+        withTerminalSized(4, 4).enterString("abcdx\r\nfoot\033[1;2r\033[T");
+        assertEquals("abcd\nfoot", mTerminal.getScreen().getSelectedText(0, 1, 3, 2));
+        resize(8, 4).assertLinesAre("        ", "abcd    ", "foot    ", "        ");
+
+        // Insert line (IL) inside a scroll region also clears the broken wrap against the fixed footer.
+        withTerminalSized(4, 4).enterString("abcdx\r\nfoot\033[1;2r\033[H\033[L");
+        assertEquals("abcd\nfoot", mTerminal.getScreen().getSelectedText(0, 1, 3, 2));
+
+        // Delete line (DL) on row 1 splits row 0 from its continuation 'x', and moves row 2 above a new blank row.
+        withTerminalSized(4, 4).enterString("abcdx\r\nefghy\033[2;3r\033[2;1H\033[M");
+        assertLineWraps(false, false, false, false);
+    }
+
+    public void testWideWrapFromPhysicalLastColumnReevaluatesHorizontalRightMargin() {
+        // Horizontal region is cols 2..3 (width 2). Wrapping '界' from physical col 8 into the region
+        // fills cols 2..3 and sets pending-wrap so 'Z' wraps onto row 3 inside the region rather than col 4.
+        withTerminalSized(8, 3).enterString("\033[?69h\033[2;3s\033[1;8H界Z");
+        assertLinesAre("        ", " 界     ", " Z      ");
+    }
 }

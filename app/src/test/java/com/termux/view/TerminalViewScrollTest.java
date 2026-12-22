@@ -459,4 +459,24 @@ public class TerminalViewScrollTest {
             new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_END, 0, KeyEvent.META_CTRL_ON)));
         assertEquals("\033[1;2H\033[1;2F\033[1;5H\033[1;5F", drain(session));
     }
+
+    @Test public void wideningPastOmittedWidePaddingDoesNotExpandSelectionOntoNextWideGlyph() {
+        view.layout(0, 0, 40, 124); // 4 columns x 6 rows
+        emit("abc界");
+        TextSelectionCursorController selection = view.getTextSelectionCursorController();
+        // Row 0 is "abc_" where col 3 is omitted WIDE_PADDING before '界' on row 1.
+        selection.setDragSelection(0, 0, 3, 0);
+        assertEquals("abc", selection.getSelectedText());
+
+        // Widening to 6 columns merges '界' onto row 0 cols 3..4; selection must stay "abc".
+        view.layout(0, 0, 60, 124);
+        assertTrue(selection.hasSelection());
+        assertEquals("abc", selection.getSelectedText());
+
+        // Selecting only the omitted padding cell drops cleanly instead of expanding onto '界'.
+        view.layout(0, 0, 40, 124);
+        selection.setDragSelection(3, 0, 3, 0);
+        view.layout(0, 0, 60, 124);
+        assertFalse(selection.hasSelection());
+    }
 }

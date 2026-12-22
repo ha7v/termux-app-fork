@@ -202,6 +202,27 @@ public class TerminalToolbarViewPagerTest {
     }
 
     @Test
+    public void abaSessionSwitchDuringComposingFlushDoesNotSendOrClearDraft() {
+        DraftFixture f = new DraftFixture("keep me");
+        TerminalSession other = TerminalViewTestSession.create(40, 10);
+        f.terminal.setTerminalViewClient(new TermuxTerminalViewClientBase() {
+            @Override public int getKeyboardMode() { return KEYBOARD_MODE_IME; }
+            @Override public boolean onCodePoint(int codePoint, boolean ctrlDown, TerminalSession session) {
+                f.terminal.attachSession(other);
+                f.terminal.attachSession(f.session);
+                return true;
+            }
+        });
+        InputConnection ime = f.terminal.onCreateInputConnection(new EditorInfo());
+        assertTrue(ime.setComposingText("x", 1));
+        f.send();
+        assertSame(f.session, f.activity.getCurrentSession());
+        assertEquals("", drain(f.session));
+        assertEquals("", drain(other));
+        assertEquals("keep me", f.input.getText().toString());
+    }
+
+    @Test
     public void hiddenToolbarResavesDraftAcrossTwoRecreationsWithoutInstantiatingPage() {
         Application app = RuntimeEnvironment.getApplication();
         TermuxAppSharedProperties.init(app);

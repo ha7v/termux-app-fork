@@ -424,17 +424,23 @@ public final class TerminalBuffer {
     /** A single-use reflow anchor. The viewport follows the row's first glyph; selections follow cells. */
     public static final class ResizeAnchor {
         final int oldRow, oldCol;
+        final boolean inclusiveEnd;
         int row, col;
         boolean placed;
         private boolean clipped;
 
         ResizeAnchor(int oldRow) {
-            this(oldRow, -1);
+            this(oldRow, -1, false);
         }
 
         public ResizeAnchor(int oldRow, int oldCol) {
+            this(oldRow, oldCol, false);
+        }
+
+        public ResizeAnchor(int oldRow, int oldCol, boolean inclusiveEnd) {
             this.oldRow = oldRow;
             this.oldCol = oldCol;
+            this.inclusiveEnd = inclusiveEnd;
         }
 
         public int getRow() { return row; }
@@ -468,6 +474,40 @@ public final class TerminalBuffer {
             placed = true;
         }
 
+        /** Omitted wide-wrap padding disappears on reflow and must never expand onto the next glyph. */
+        void placeOmittedPadding(int sourceRow, int sourceCol, int outputRow, int outputCol,
+                                 int columns, int minOutputRow) {
+            if (!tracksRow(sourceRow)) return;
+            if (oldCol < 0) {
+                if (sourceCol != 0) return;
+                row = outputRow;
+                col = sourceRow == oldRow ? outputCol : 0;
+                placed = true;
+                return;
+            }
+            if (oldCol < sourceCol) return;
+            if (inclusiveEnd) {
+                if (outputCol > 0) {
+                    row = outputRow;
+                    col = outputCol - 1;
+                    clipped = false;
+                } else if (outputRow > minOutputRow) {
+                    row = outputRow - 1;
+                    col = columns - 1;
+                    clipped = false;
+                } else {
+                    row = outputRow;
+                    col = 0;
+                    clipped = true;
+                }
+            } else {
+                row = outputRow;
+                col = Math.min(outputCol, columns - 1);
+                clipped = true;
+            }
+            placed = true;
+        }
+
         void scroll() {
             if (placed) row--;
         }
@@ -490,6 +530,17 @@ public final class TerminalBuffer {
         if (extras != null) {
             for (ResizeAnchor extra : extras) {
                 if (extra != null) extra.place(sourceRow, sourceCol, width, outputRow, outputCol, mColumns);
+            }
+        }
+    }
+
+    private void placeOmittedPaddingAnchors(ResizeAnchor primary, ResizeAnchor[] extras, int sourceRow,
+                                            int sourceCol, int outputRow, int outputCol) {
+        int minOutputRow = -mActiveTranscriptRows;
+        if (primary != null) primary.placeOmittedPadding(sourceRow, sourceCol, outputRow, outputCol, mColumns, minOutputRow);
+        if (extras != null) {
+            for (ResizeAnchor extra : extras) {
+                if (extra != null) extra.placeOmittedPadding(sourceRow, sourceCol, outputRow, outputCol, mColumns, minOutputRow);
             }
         }
     }
@@ -681,8 +732,13 @@ public final class TerminalBuffer {
                 }
                 // The unused suffix is row background, not an extension of its logical text.
                 if (hasAnchors) {
-                    placeAnchors(anchor, extraAnchors, externalOldRow, currentOldCol, 0,
-                        currentOutputExternalRow, currentOutputExternalColumn);
+                    if (oldLine.isLineWrapped()) {
+                        placeOmittedPaddingAnchors(anchor, extraAnchors, externalOldRow, currentOldCol,
+                            currentOutputExternalRow, currentOutputExternalColumn);
+                    } else {
+                        placeAnchors(anchor, extraAnchors, externalOldRow, currentOldCol, 0,
+                            currentOutputExternalRow, currentOutputExternalColumn);
+                    }
                 }
                 pendingNewline = !oldLine.isLineWrapped();
                 if (pendingNewline) {
@@ -841,6 +897,14 @@ public final class TerminalBuffer {
             TerminalRow row = getRow(firstBlank + i);
             row.clear(style);
             row.mHasExplicitBlankStyle = true;
+        }
+        // Soft wraps link adjacent rows; clear any wrap whose continuation was displaced or evicted.
+        if (top > -mActiveTranscriptRows) {
+            getRow(top - 1).clearLineWrap();
+        }
+        int lastSurvivedRow = down ? bottom - 1 : bottom - count - 1;
+        if (lastSurvivedRow >= top) {
+            getRow(lastSurvivedRow).clearLineWrap();
         }
     }
 

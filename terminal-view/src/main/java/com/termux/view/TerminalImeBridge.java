@@ -259,15 +259,27 @@ final class TerminalImeBridge {
             @Override
             public boolean setComposingText(CharSequence text, int newCursorPosition) {
                 if (!isCurrentConnection()) return false;
-                mComposingInputConnection = this;
+                if (!claimComposingOwnership(this)) return false;
                 return super.setComposingText(text, newCursorPosition);
             }
 
             @Override
             public boolean setComposingRegion(int start, int end) {
                 if (!isCurrentConnection()) return false;
-                mComposingInputConnection = this;
+                if (!claimComposingOwnership(this)) return false;
                 return super.setComposingRegion(start, end);
+            }
+
+            private boolean claimComposingOwnership(BaseInputConnection owner) {
+                BaseInputConnection previous = mComposingInputConnection;
+                if (previous != null && previous != owner) {
+                    // Flush any still-active composition on an earlier same-epoch connection before
+                    // handing ownership over so its later closeConnection() cannot emit stale text.
+                    previous.finishComposingText();
+                    if (!isCurrentConnection()) return false;
+                }
+                mComposingInputConnection = owner;
+                return true;
             }
 
             @Override

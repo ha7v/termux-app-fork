@@ -3752,7 +3752,7 @@ public final class TerminalEmulator {
 
         final boolean autoWrap = isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP);
         final int displayWidth = WcWidth.width(codePoint);
-        final int rightMargin = effectiveRightMargin();
+        int rightMargin = effectiveRightMargin();
         final boolean cursorInLastColumn = mCursorCol == rightMargin - 1;
 
         if (autoWrap) {
@@ -3766,6 +3766,8 @@ public final class TerminalEmulator {
                 } else {
                     scrollDownOneLine();
                 }
+                // Re-evaluate the active right margin after wrapping back inside the horizontal region.
+                rightMargin = effectiveRightMargin();
             }
         } else if (cursorInLastColumn && displayWidth == 2) {
             // The behaviour when a wide character is output with cursor in the last column when

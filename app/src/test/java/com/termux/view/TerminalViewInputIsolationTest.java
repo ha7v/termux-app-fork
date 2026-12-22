@@ -772,4 +772,22 @@ public class TerminalViewInputIsolationTest {
         assertTrue(connection.commitText("\ud800a", 1));
         assertEquals("\ufffd\ufffda", drain(session));
     }
+
+    @Test
+    public void secondComposingConnectionFlushesPreviousCompositionBeforeBypassEnterAndClose() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+
+        InputConnection c1 = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(c1.setComposingText("a", 1));
+
+        InputConnection c2 = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(c2.setComposingText("b", 1));
+
+        // Bypass Enter must emit both compositions before '\r', and closing c1 later must emit nothing.
+        f.view.onKeyDown(KeyEvent.KEYCODE_ENTER, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
+        c1.closeConnection();
+        assertEquals("ab\r", drain(session));
+    }
 }

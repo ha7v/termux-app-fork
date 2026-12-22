@@ -1262,6 +1262,14 @@ public class TiffImage {
             && (!hasTables || !hasJpegAdobeApp14(image, tablesStart, tablesEnd))
             && !hasJpegAdobeApp14(image, dataStart, dataStart + dataLen));
 
+        // inPreferredConfig=RGB_565 is only a platform hint; preflight direct JPEG decode against
+        // worst-case 4 bytes/pixel so an ignored hint cannot spike past the live-set budget.
+        long worstDirectBitmapBytes = checkedMultiplyLong(
+            checkedMultiplyLong(output.outWidth, output.outHeight, "JPEG direct pixels"), 4L, "JPEG direct bytes");
+        if (worstDirectBitmapBytes > MAX_OUTPUT_PIXEL_BYTES) {
+            return false;
+        }
+
         PreparedJpegStrip candidate = null;
         boolean triedDirect = false;
         if ((!hasTables || stripHasDqt) && !injectAdobeRgb) {
@@ -1270,9 +1278,12 @@ public class TiffImage {
         }
         if (candidate == null) {
             candidate = buildAndProbeCombinedJpeg(image, dataStart, dataLen,
-                tablesStart, tablesEnd, injectAdobeRgb, output.bitmapBytes);
+                tablesStart, tablesEnd, injectAdobeRgb, worstDirectBitmapBytes);
         }
         if (candidate == null || candidate.nativeWidth != output.outWidth || candidate.nativeHeight != output.outHeight) {
+            return false;
+        }
+        if (worstDirectBitmapBytes + candidate.scratchBufferBytes > MAX_LIVE_DECODE_BYTES) {
             return false;
         }
 
@@ -1282,8 +1293,9 @@ public class TiffImage {
         Bitmap decoded = decodeJpegWithEoiTrimFallback(candidate.data, candidate.offset, candidate.length, stripOpts);
         if (decoded == null && triedDirect && candidate.scratchBufferBytes == 0L) {
             candidate = buildAndProbeCombinedJpeg(image, dataStart, dataLen,
-                tablesStart, tablesEnd, injectAdobeRgb, output.bitmapBytes);
-            if (candidate == null || candidate.nativeWidth != output.outWidth || candidate.nativeHeight != output.outHeight) {
+                tablesStart, tablesEnd, injectAdobeRgb, worstDirectBitmapBytes);
+            if (candidate == null || candidate.nativeWidth != output.outWidth || candidate.nativeHeight != output.outHeight
+                || worstDirectBitmapBytes + candidate.scratchBufferBytes > MAX_LIVE_DECODE_BYTES) {
                 return false;
             }
             decoded = decodeJpegWithEoiTrimFallback(candidate.data, candidate.offset, candidate.length, stripOpts);

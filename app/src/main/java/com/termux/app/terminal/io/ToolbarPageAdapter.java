@@ -107,9 +107,11 @@ class ToolbarPageAdapter extends PagerAdapter {
 
         TerminalView terminalView = mActivity.getTerminalView();
         if (terminalView != null) {
-            // Cancel any fling. A shortcut triggered by the IME flush can also switch sessions.
+            // Cancel any fling. A shortcut triggered by the IME flush can also switch sessions
+            // (including A -> B -> A) or detach the view, advancing the input session epoch.
+            long targetEpoch = terminalView.getInputSessionEpoch();
             terminalView.flushComposingText();
-            if (mActivity.getCurrentSession() != session) return;
+            if (mActivity.getCurrentSession() != session || terminalView.getInputSessionEpoch() != targetEpoch) return;
         }
 
         if (session.hasExited()) {
