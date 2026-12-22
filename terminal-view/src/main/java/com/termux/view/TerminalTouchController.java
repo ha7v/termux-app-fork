@@ -232,12 +232,36 @@ final class TerminalTouchController {
      * cleared so any held forwarded mouse button can emit its release frame to the outgoing TUI.
      */
     void onSessionReplacing(boolean hasPreviousSession) {
+        cancelActiveInteractions(hasPreviousSession, hasPreviousSession);
+    }
+
+    /**
+     * Abort in-progress touch, hold timers, edge auto-scroll, and forwarded mouse presses when the
+     * window loses focus (e.g. split-screen / dialog) without discarding an already finalized selection.
+     */
+    void onWindowFocusLost() {
+        stopScrollingAndFling();
+        cancelActiveInteractions(true, true);
+    }
+
+    void cancelActiveSelectionDrags() {
+        if (mHoldDetector.isDraggingTextSelection()) cancelSingleFingerHold(false);
+        if (mMousePrimaryDetector.isDraggingTextSelection()) cancelMousePrimaryGesture();
+    }
+
+    void onDetached() {
+        cancelActiveInteractions(false, false);
+    }
+
+    private void cancelActiveInteractions(boolean ignoreRemainingTouchStream, boolean sendSyntheticCancel) {
         mMultiFingerTapDetector.onCancel();
         mMultiFingerSwipeDetector.onCancel();
         mGestureWasSwipe = false;
         mGestureWasScale = false;
-        if (hasPreviousSession) {
+        if (ignoreRemainingTouchStream) {
             mIgnoreCurrentTouchStream = true;
+        }
+        if (sendSyntheticCancel) {
             long now = SystemClock.uptimeMillis();
             MotionEvent cancelEvent = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0);
             try {
@@ -249,24 +273,10 @@ final class TerminalTouchController {
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
         cancelMouseNonPrimaryGesture();
-    }
-
-    void cancelActiveSelectionDrags() {
-        if (mHoldDetector.isDraggingTextSelection()) cancelSingleFingerHold(false);
-        if (mMousePrimaryDetector.isDraggingTextSelection()) cancelMousePrimaryGesture();
-    }
-
-    void onDetached() {
-        cancelSingleFingerHold(true);
-        cancelMousePrimaryGesture();
-        cancelMouseNonPrimaryGesture();
         stopDragAutoScroll(mDragAutoScrollTarget);
         resetMouseMotionState();
         releaseForwardedButton();
-        mMultiFingerTapDetector.onCancel();
-        mMultiFingerSwipeDetector.onCancel();
-        mGestureWasSwipe = false;
-        mGestureWasScale = false;
+        requestParentDisallowIntercept(false);
     }
 
     /** Send a single mouse event code to the terminal. */
@@ -417,6 +427,7 @@ final class TerminalTouchController {
     }
 
     private void handleTwoFingerMotion(MotionEvent event) {
+        if (mView.isSelectingText()) return;
         float span = fingerSpan(event);
         int swipe = mMultiFingerSwipeDetector.onMove(2, centroidX(event), centroidY(event), span);
         mGestureWasScale = mMultiFingerSwipeDetector.isScaleLocked();
@@ -493,6 +504,10 @@ final class TerminalTouchController {
                 }
                 break;
             case FINISH_MOUSE_DRAG:
+                mForwardedX = mHoldDetector.getLastX();
+                mForwardedY = mHoldDetector.getLastY();
+                releaseForwardedButton();
+                break;
             case CANCEL_MOUSE_DRAG:
                 releaseForwardedButton();
                 break;
@@ -511,6 +526,9 @@ final class TerminalTouchController {
                 break;
             case FINISH_TEXT_SELECTION:
                 stopHoldTimersAndAutoScroll();
+                if (mHoldDetector.shouldUpdateSelectionOnFinish()) {
+                    mUpdateTouchDrag.run();
+                }
                 finishDragSelection();
                 break;
             case CANCEL_TEXT_SELECTION: {
@@ -621,6 +639,15 @@ final class TerminalTouchController {
                 mUpdateMouseDrag.run();
                 updateDragAutoScroll(mMousePrimaryDetector.getLastY(), mUpdateMouseDrag);
                 break;
+            case FINISH_CHAR_DRAG_SELECTION:
+                stopMouseHoldTimersAndAutoScroll();
+                if (mView.isSelectingText()) mView.stopTextSelectionMode();
+                if (mMousePrimaryDetector.usedShiftBypass()) mView.mClient.readShiftKey();
+                beginMouseCharDragSelection(mMousePrimaryDetector.getAnchorX(), mMousePrimaryDetector.getAnchorY());
+                mUpdateMouseDrag.run();
+                requestParentDisallowIntercept(false);
+                finishDragSelection();
+                break;
             case ESCALATE_TUI_TO_WORD_SELECTION:
                 releaseForwardedButton();
                 // fall through
@@ -643,6 +670,9 @@ final class TerminalTouchController {
                 break;
             case FINISH_TEXT_SELECTION:
                 stopMouseHoldTimersAndAutoScroll();
+                if (mMousePrimaryDetector.shouldUpdateSelectionOnFinish()) {
+                    mUpdateMouseDrag.run();
+                }
                 requestParentDisallowIntercept(false);
                 finishDragSelection();
                 break;

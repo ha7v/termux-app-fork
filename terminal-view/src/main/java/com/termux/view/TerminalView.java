@@ -943,7 +943,7 @@ public final class TerminalView extends View {
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
         if (!hasWindowFocus) {
-            mTouchController.stopScrollingAndFling();
+            mTouchController.onWindowFocusLost();
         }
         if (mEmulator != null) {
             mEmulator.reportFocusChange(hasWindowFocus);

@@ -119,9 +119,47 @@ public class MousePrimaryGestureDetectorTest {
         assertEquals(Action.NONE, d.onDown(50f, 50f, true, true, true, false));
         assertEquals(Action.PERFORM_MODIFIED_TAP, d.onUp(52f, 52f));
 
-        // Dragging past slop cancels modified tap.
+        // Dragging past slop cancels modified tap, including when crossing slop directly on UP.
         assertEquals(Action.NONE, d.onDown(50f, 50f, true, true, false, false));
         assertEquals(Action.NONE, d.onMove(50f + TOUCH_SLOP, 50f));
         assertEquals(Action.NONE, d.onUp(100f, 50f));
+
+        assertEquals(Action.NONE, d.onDown(50f, 50f, true, true, false, false));
+        assertEquals(Action.NONE, d.onUp(50f + TOUCH_SLOP + 5f, 50f));
+    }
+
+    @Test
+    public void downThenUpPastSlopWithoutMoveFinishesCharDragSelection() {
+        MousePrimaryGestureDetector d = detector();
+        assertEquals(Action.SCHEDULE_HOLD_STAGE_1, d.onDown(40f, 60f, false, false, false, false));
+        assertEquals(Action.FINISH_CHAR_DRAG_SELECTION, d.onUp(40f + TOUCH_SLOP + 20f, 60f));
+        assertTrue(d.shouldUpdateSelectionOnFinish());
+        assertEquals(40f, d.getAnchorX(), 0.001f);
+        assertEquals(40f + TOUCH_SLOP + 20f, d.getLastX(), 0.001f);
+    }
+
+    @Test
+    public void upPositionUpdatesMouseSelectionOnlyWhenDragged() {
+        MousePrimaryGestureDetector d = detector();
+        // Stationary word hold ignores minor tremor on release.
+        assertEquals(Action.SCHEDULE_HOLD_STAGE_1, d.onDown(80f, 100f, false, false, false, false));
+        assertEquals(Action.START_WORD_SELECTION, d.onStage1Timeout());
+        assertEquals(Action.FINISH_TEXT_SELECTION, d.onUp(82f, 101f));
+        assertFalse(d.shouldUpdateSelectionOnFinish());
+
+        // Word hold followed by drag applies final release coordinate.
+        assertEquals(Action.SCHEDULE_HOLD_STAGE_1, d.onDown(80f, 100f, false, false, false, false));
+        assertEquals(Action.START_WORD_SELECTION, d.onStage1Timeout());
+        assertEquals(Action.UPDATE_TEXT_SELECTION, d.onMove(120f, 100f));
+        assertEquals(Action.FINISH_TEXT_SELECTION, d.onUp(170f, 100f));
+        assertTrue(d.shouldUpdateSelectionOnFinish());
+        assertEquals(170f, d.getLastX(), 0.001f);
+
+        // Char drag always applies final release coordinate.
+        assertEquals(Action.SCHEDULE_HOLD_STAGE_1, d.onDown(40f, 60f, false, false, false, false));
+        assertEquals(Action.START_CHAR_DRAG_SELECTION, d.onMove(70f, 60f));
+        assertEquals(Action.FINISH_TEXT_SELECTION, d.onUp(150f, 60f));
+        assertTrue(d.shouldUpdateSelectionOnFinish());
+        assertEquals(150f, d.getLastX(), 0.001f);
     }
 }

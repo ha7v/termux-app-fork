@@ -521,4 +521,111 @@ public class TerminalViewMotionTest {
         assertEquals(0, client.swipes);
         assertEquals(0, sessionClient.pasteRequests);
     }
+
+    private static MotionEvent obtainMouseEvent(long downTime, long eventTime, int action,
+                                                float x, float y, int buttonState) {
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[]{new MotionEvent.PointerProperties()};
+        props[0].id = 0;
+        props[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[]{new MotionEvent.PointerCoords()};
+        coords[0].x = x;
+        coords[0].y = y;
+        return MotionEvent.obtain(downTime, eventTime, action, 1, props, coords,
+            0, buttonState, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+    }
+
+    @Test
+    public void windowFocusLossCancelsPendingHoldTimersAndReleasesForwardedMouseButton() throws Exception {
+        PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(sessionClient);
+        byte[] text = "alpha beta gamma".getBytes(StandardCharsets.UTF_8);
+        view.mEmulator.append(text, text.length);
+
+        float x = 1.5f * view.mRenderer.getFontWidth();
+        float y = view.mRenderer.mFontLineSpacingAndAscent + 0.5f * view.mRenderer.getFontLineSpacing();
+        long now = SystemClock.uptimeMillis();
+        sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{x, y}});
+        ShadowLooper.idleMainLooper(300, TimeUnit.MILLISECONDS);
+        view.onWindowFocusChanged(false);
+        ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+        assertFalse("Pending hold timer must be cancelled on window focus loss", view.isSelectingText());
+
+        // Focus loss while holding an external mouse button in TUI mouse mode releases it immediately
+        // and prevents the 1.2s escalation timer from firing into the unfocused window.
+        view.onWindowFocusChanged(true);
+        byte[] mouseMode = "\033[?1000h\033[?1006h".getBytes(StandardCharsets.UTF_8);
+        view.mEmulator.append(mouseMode, mouseMode.length);
+        TerminalViewTestSession.drain(view.getCurrentSession());
+
+        MotionEvent down = obtainMouseEvent(now, now, MotionEvent.ACTION_DOWN, x, y, MotionEvent.BUTTON_PRIMARY);
+        view.onTouchEvent(down);
+        down.recycle();
+        assertEquals("\033[<0;2;1M", TerminalViewTestSession.drain(view.getCurrentSession()));
+
+        view.onWindowFocusChanged(false);
+        assertEquals("Forwarded mouse press must release immediately on window focus loss",
+            "\033[<0;2;1m", TerminalViewTestSession.drain(view.getCurrentSession()));
+        ShadowLooper.idleMainLooper(1500, TimeUnit.MILLISECONDS);
+        assertFalse("Mouse Stage 2 escalation timer must not fire after window focus loss", view.isSelectingText());
+    }
+
+    @Test
+    public void singleFingerHoldAndMouseDragApplyFinalUpCoordinatesToSelection() throws Exception {
+        PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(sessionClient);
+        Field widthField = TerminalRenderer.class.getDeclaredField("mFontWidth");
+        widthField.setAccessible(true);
+        widthField.setFloat(view.mRenderer, 10f);
+        byte[] text = "alpha beta gamma delta".getBytes(StandardCharsets.UTF_8);
+        view.mEmulator.append(text, text.length);
+
+        float fw = view.mRenderer.getFontWidth();
+        float y = view.mRenderer.mFontLineSpacingAndAscent + 0.5f * view.mRenderer.getFontLineSpacing();
+        long now = SystemClock.uptimeMillis();
+
+        // Single-finger hold on "alpha", MOVE onto "beta" (col 7), then lift directly at the end of "gamma" (col 15).
+        sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{1.5f * fw, y}});
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertTrue(view.mTouchController.mHoldDetector.isDraggingTextSelection());
+        sendMultiTouch(view, now, now + 520, MotionEvent.ACTION_MOVE, new int[]{0}, new float[][]{{7.5f * fw, y}});
+        sendMultiTouch(view, now, now + 540, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{15.5f * fw, y}});
+        assertTrue(view.isSelectingText());
+        assertEquals("alpha beta gamma", view.getSelectedText());
+        view.stopTextSelectionMode();
+
+        // External mouse DOWN -> UP across slop with no intervening MOVE selects the spanned characters.
+        MotionEvent down = obtainMouseEvent(now + 600, now + 600, MotionEvent.ACTION_DOWN, 0.5f * fw, y, MotionEvent.BUTTON_PRIMARY);
+        view.onTouchEvent(down);
+        down.recycle();
+
+        MotionEvent up = obtainMouseEvent(now + 600, now + 620, MotionEvent.ACTION_UP, 9.5f * fw, y, 0);
+        view.onTouchEvent(up);
+        up.recycle();
+
+        assertTrue(view.isSelectingText());
+        assertEquals("alpha beta", view.getSelectedText());
+    }
+
+    @Test
+    public void twoFingerSwipeIsIgnoredWhileSelectingText() throws Exception {
+        PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(sessionClient);
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        byte[] text = "alpha beta".getBytes(StandardCharsets.UTF_8);
+        view.mEmulator.append(text, text.length);
+
+        float y = view.mRenderer.mFontLineSpacingAndAscent + 0.5f * view.mRenderer.getFontLineSpacing();
+        long now = SystemClock.uptimeMillis();
+        sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{15f, y}});
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        sendMultiTouch(view, now, now + 520, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{15f, y}});
+        assertTrue(view.isSelectingText());
+
+        int slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
+        float dx = slop * 5f;
+        twoFingerGesture(view, new float[][]{{100 + dx, 100}, {300 + dx, 100}});
+        assertEquals("Two-finger swipe must not switch sessions while text selection is active", 0, client.swipes);
+        assertTrue(view.isSelectingText());
+    }
 }

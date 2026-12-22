@@ -125,4 +125,29 @@ public class SingleFingerHoldDetectorTest {
         assertFalse(d.consumedCurrentGesture());
         assertFalse(d.isDraggingTextSelection());
     }
+
+    @Test
+    public void upPositionUpdatesSelectionOnlyAfterDragOrPastJitterSlop() {
+        SingleFingerHoldDetector d = detector();
+        // Stationary hold with minor release tremor keeps the initial word anchor untouched.
+        d.onDown(100f, 200f, false);
+        assertEquals(Action.START_TEXT_SELECTION, d.onStage1Timeout());
+        assertEquals(Action.FINISH_TEXT_SELECTION, d.onUp(103f, 202f));
+        assertFalse(d.shouldUpdateSelectionOnFinish());
+
+        // Lifting directly past jitter slop without an intervening MOVE extends to the release coordinate.
+        d.onDown(100f, 200f, false);
+        assertEquals(Action.START_TEXT_SELECTION, d.onStage1Timeout());
+        assertEquals(Action.FINISH_TEXT_SELECTION, d.onUp(100f + JITTER_SLOP + 10f, 200f));
+        assertTrue(d.shouldUpdateSelectionOnFinish());
+        assertEquals(100f + JITTER_SLOP + 10f, d.getLastX(), 0.001f);
+
+        // Lifting at a further point after dragging also applies the final release coordinate.
+        d.onDown(100f, 200f, false);
+        assertEquals(Action.START_TEXT_SELECTION, d.onStage1Timeout());
+        assertEquals(Action.UPDATE_TEXT_SELECTION, d.onMove(140f, 200f));
+        assertEquals(Action.FINISH_TEXT_SELECTION, d.onUp(190f, 200f));
+        assertTrue(d.shouldUpdateSelectionOnFinish());
+        assertEquals(190f, d.getLastX(), 0.001f);
+    }
 }

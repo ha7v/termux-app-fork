@@ -74,6 +74,7 @@ public final class SingleFingerHoldDetector {
     private boolean mMouseTracking;
     private boolean mConsumedCurrentGesture;
     private boolean mSelectionDragged;
+    private boolean mShouldUpdateSelectionOnFinish;
 
     private float mDownX, mDownY;
     private float mAnchorX, mAnchorY;
@@ -90,6 +91,7 @@ public final class SingleFingerHoldDetector {
         mMouseTracking = mouseTrackingActive;
         mConsumedCurrentGesture = false;
         mSelectionDragged = false;
+        mShouldUpdateSelectionOnFinish = false;
         mDownX = mAnchorX = mLastX = x;
         mDownY = mAnchorY = mLastY = y;
     }
@@ -99,6 +101,7 @@ public final class SingleFingerHoldDetector {
         mState = State.IDLE;
         mConsumedCurrentGesture = false;
         mSelectionDragged = false;
+        mShouldUpdateSelectionOnFinish = false;
     }
 
     /** Called when the Stage 1 timer (~450ms) fires. */
@@ -113,6 +116,7 @@ public final class SingleFingerHoldDetector {
         } else {
             mState = State.SELECTING_TEXT;
             mSelectionDragged = false;
+            mShouldUpdateSelectionOnFinish = false;
             return Action.START_TEXT_SELECTION;
         }
     }
@@ -124,6 +128,7 @@ public final class SingleFingerHoldDetector {
         mAnchorY = mLastY;
         mState = State.SELECTING_TEXT;
         mSelectionDragged = false;
+        mShouldUpdateSelectionOnFinish = false;
         return Action.ESCALATE_TO_TEXT_SELECTION;
     }
 
@@ -169,7 +174,10 @@ public final class SingleFingerHoldDetector {
         mLastX = x;
         mLastY = y;
         State prev = mState;
+        boolean wasDragged = mSelectionDragged;
         mState = State.IDLE;
+        mSelectionDragged = false;
+        mShouldUpdateSelectionOnFinish = false;
         switch (prev) {
             case WAITING_STAGE_1:
                 return Action.ABORT_TO_SCROLL;
@@ -178,6 +186,7 @@ public final class SingleFingerHoldDetector {
             case MOUSE_DRAGGING:
                 return Action.FINISH_MOUSE_DRAG;
             case SELECTING_TEXT:
+                mShouldUpdateSelectionOnFinish = wasDragged || distance(x, y, mAnchorX, mAnchorY) >= mJitterSlop;
                 return Action.FINISH_TEXT_SELECTION;
             case IDLE:
             default:
@@ -194,6 +203,7 @@ public final class SingleFingerHoldDetector {
         State prev = mState;
         mState = State.IDLE;
         mSelectionDragged = false;
+        mShouldUpdateSelectionOnFinish = false;
         if (clearConsumedFlag) mConsumedCurrentGesture = false;
         switch (prev) {
             case MOUSE_DRAGGING:
@@ -225,6 +235,11 @@ public final class SingleFingerHoldDetector {
     /** True once the finger has moved past jitter slop during {@link State#SELECTING_TEXT}. */
     public boolean hasDraggedSelectionBeyondSlop() {
         return mState == State.SELECTING_TEXT && mSelectionDragged;
+    }
+
+    /** True when the final {@code ACTION_UP} position should extend the selection before finishing. */
+    public boolean shouldUpdateSelectionOnFinish() {
+        return mShouldUpdateSelectionOnFinish;
     }
 
     public float getAnchorX() {

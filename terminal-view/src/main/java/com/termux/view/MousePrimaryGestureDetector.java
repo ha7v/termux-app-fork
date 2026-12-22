@@ -50,6 +50,8 @@ public final class MousePrimaryGestureDetector {
         MOVE_TUI_AND_CANCEL_ESCALATION,
         RELEASE_TUI,
         START_CHAR_DRAG_SELECTION,
+        /** Press and release crossed touch slop without an intervening MOVE: select anchor..up and finish. */
+        FINISH_CHAR_DRAG_SELECTION,
         START_WORD_SELECTION,
         ESCALATE_TUI_TO_WORD_SELECTION,
         UPDATE_TEXT_SELECTION,
@@ -79,6 +81,7 @@ public final class MousePrimaryGestureDetector {
     private boolean mShiftBypass;
     private boolean mHadActiveSelection;
     private boolean mSelectionDragged;
+    private boolean mShouldUpdateSelectionOnFinish;
 
     private float mDownX, mDownY;
     private float mAnchorX, mAnchorY;
@@ -96,6 +99,7 @@ public final class MousePrimaryGestureDetector {
         mShiftBypass = shiftBypass;
         mHadActiveSelection = hadActiveSelection;
         mSelectionDragged = false;
+        mShouldUpdateSelectionOnFinish = false;
 
         if (modifiedIntercept) {
             mState = State.MODIFIED_TAP_PENDING;
@@ -119,6 +123,7 @@ public final class MousePrimaryGestureDetector {
         mAnchorY = mLastY;
         mState = State.SELECTING_WORD_HOLD;
         mSelectionDragged = false;
+        mShouldUpdateSelectionOnFinish = false;
         return Action.START_WORD_SELECTION;
     }
 
@@ -128,6 +133,7 @@ public final class MousePrimaryGestureDetector {
             mAnchorY = mLastY;
             mState = State.SELECTING_WORD_HOLD;
             mSelectionDragged = false;
+            mShouldUpdateSelectionOnFinish = false;
             return Action.ESCALATE_TUI_TO_WORD_SELECTION;
         }
         if (mState == State.WAITING_DISMISS_OR_ESCALATE) {
@@ -135,6 +141,7 @@ public final class MousePrimaryGestureDetector {
             mAnchorY = mLastY;
             mState = State.SELECTING_WORD_HOLD;
             mSelectionDragged = false;
+            mShouldUpdateSelectionOnFinish = false;
             return Action.START_WORD_SELECTION;
         }
         return Action.NONE;
@@ -200,12 +207,21 @@ public final class MousePrimaryGestureDetector {
         mLastX = x;
         mLastY = y;
         State prev = mState;
+        boolean wasDragged = mSelectionDragged;
         mState = State.IDLE;
         mSelectionDragged = false;
+        mShouldUpdateSelectionOnFinish = false;
         switch (prev) {
             case MODIFIED_TAP_PENDING:
-                return Action.PERFORM_MODIFIED_TAP;
+                return distance(x, y, mDownX, mDownY) >= mTouchSlop
+                    ? Action.NONE : Action.PERFORM_MODIFIED_TAP;
             case WAITING_NORMAL_OR_SHIFT:
+                if (distance(x, y, mDownX, mDownY) >= mTouchSlop) {
+                    mAnchorX = mDownX;
+                    mAnchorY = mDownY;
+                    mShouldUpdateSelectionOnFinish = true;
+                    return Action.FINISH_CHAR_DRAG_SELECTION;
+                }
                 if (mHadActiveSelection) return Action.DISMISS_SELECTION;
                 return mShiftBypass ? Action.STOP_TIMERS : Action.PERFORM_SINGLE_TAP;
             case WAITING_DISMISS_OR_ESCALATE:
@@ -215,7 +231,10 @@ public final class MousePrimaryGestureDetector {
             case TUI_DRAGGING:
                 return Action.RELEASE_TUI;
             case SELECTING_CHAR_DRAG:
+                mShouldUpdateSelectionOnFinish = true;
+                return Action.FINISH_TEXT_SELECTION;
             case SELECTING_WORD_HOLD:
+                mShouldUpdateSelectionOnFinish = wasDragged || distance(x, y, mAnchorX, mAnchorY) >= mJitterSlop;
                 return Action.FINISH_TEXT_SELECTION;
             case IDLE:
             default:
@@ -227,6 +246,7 @@ public final class MousePrimaryGestureDetector {
         State prev = mState;
         mState = State.IDLE;
         mSelectionDragged = false;
+        mShouldUpdateSelectionOnFinish = false;
         switch (prev) {
             case TUI_FORWARDING_ARMED:
             case TUI_DRAGGING:
@@ -255,6 +275,11 @@ public final class MousePrimaryGestureDetector {
 
     public boolean hasDraggedSelectionBeyondSlop() {
         return isDraggingTextSelection() && mSelectionDragged;
+    }
+
+    /** True when the final release position should extend the selection before finishing. */
+    public boolean shouldUpdateSelectionOnFinish() {
+        return mShouldUpdateSelectionOnFinish;
     }
 
     public boolean usedShiftBypass() {
