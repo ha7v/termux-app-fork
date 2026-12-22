@@ -330,5 +330,37 @@ public class TerminalViewScrollTest {
         view.onWindowFocusChanged(false);
         frame();
         assertEquals("", drain(session));
+
+        // Shared paste preparation (flushComposingText) must cancel alt-screen flings even without composing text.
+        fling(3900);
+        frame();
+        assertTrue(drain(session).contains("\033[A"));
+        view.flushComposingText();
+        frame();
+        assertEquals("", drain(session));
+    }
+
+    @Test public void widthReflowRemapsSelectionAcrossNarrowWrapAndWidenUnwrap() {
+        view.layout(0, 0, 80, 124); // 8x6
+        assertEquals(8, view.mEmulator.mColumns);
+        emit("abcdefgh\r\nGOOD");
+        TextSelectionCursorController selection = view.getTextSelectionCursorController();
+        selection.setDragSelection(0, 1, 3, 1);
+        selection.finishDragSelection();
+        assertEquals("GOOD", view.getSelectedText());
+
+        // Narrowing 8 -> 4 wraps "abcdefgh" across rows 0..1 and pushes "GOOD" to row 2.
+        view.layout(0, 0, 40, 124); // 4x6
+        assertEquals(4, view.mEmulator.mColumns);
+        assertTrue(view.isSelectingText());
+        assertEquals("GOOD", view.getSelectedText());
+
+        // Select wrapped tail "efgh" on row 1 cols 0..3, then widen 4 -> 8 so it joins row 0 cols 4..7.
+        selection.setDragSelection(0, 1, 3, 1);
+        selection.finishDragSelection();
+        assertEquals("efgh", view.getSelectedText());
+        view.layout(0, 0, 80, 124); // 8x6
+        assertTrue(view.isSelectingText());
+        assertEquals("efgh", view.getSelectedText());
     }
 }

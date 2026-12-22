@@ -200,12 +200,15 @@ public class ViewportTest extends TerminalTestCase {
         assertFalse(mTerminal.isAlternateBufferActive());
         assertEquals("Main screen must stay intact after DECSTR + redraw inside alt screen",
             "MAIN", mTerminal.getScreen().getTranscriptText().trim());
+        // Leaving alternate screen after DECSTR must restore the saved main cursor (col 4), not (0, 0).
+        enterString("!");
+        assertEquals("MAIN!", mTerminal.getScreen().getTranscriptText().trim());
 
         // Hard reset (RIS / ESC c) and public reset() must still escape a stuck alternate screen.
         enterString("\033[?1049hALT");
         assertTrue(mTerminal.isAlternateBufferActive());
         mTerminal.reset();
         assertFalse(mTerminal.isAlternateBufferActive());
-        assertEquals("MAIN", mTerminal.getScreen().getTranscriptText().trim());
+        assertEquals("MAIN!", mTerminal.getScreen().getTranscriptText().trim());
     }
 }

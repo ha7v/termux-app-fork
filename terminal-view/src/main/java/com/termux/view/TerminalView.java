@@ -87,6 +87,8 @@ public final class TerminalView extends View {
     final Scroller mScroller;
     private final ScrollDispatcher mScrollDispatcher = new ScrollDispatcher(this);
     private boolean mScrollingWithFinger;
+    /** Ignore remaining events of an in-progress touch stream after switching sessions. */
+    private boolean mIgnoreCurrentTouchStream;
     private int mScrollbarColor;
 
     /** Whether the current gesture triggered a pinch, so it must not also swipe or count as a tap. */
@@ -407,6 +409,16 @@ public final class TerminalView extends View {
         mMultiFingerSwipeDetector.onCancel();
         mGestureWasSwipe = false;
         mGestureWasScale = false;
+        if (previousSession != null) {
+            mIgnoreCurrentTouchStream = true;
+            long now = SystemClock.uptimeMillis();
+            MotionEvent cancelEvent = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0);
+            try {
+                mGestureRecognizer.onTouchEvent(cancelEvent);
+            } finally {
+                cancelEvent.recycle();
+            }
+        }
         cancelSingleFingerHold(true);
         cancelMousePrimaryGesture();
         cancelMouseNonPrimaryGesture();
@@ -793,8 +805,9 @@ public final class TerminalView extends View {
      * composing" signal and the guard against recursing back here from the
      * {@link #inputCodePoint(int, int, boolean, boolean)} calls that committing makes.
      */
-    /** Flush any in-progress IME composing text into the current session before pasting or bypassing IME. */
+    /** Cancel active flings and flush any in-progress IME composing text before pasting into the current session. */
     public void flushComposingText() {
+        cancelFling();
         finalizeComposingIfActive();
     }
 
@@ -938,15 +951,23 @@ public final class TerminalView extends View {
         public void onScreenChanged() {
             if (mObservedEmulator != mEmulator) return;
             discardSelection();
-            onScreenResized(0);
+            onScreenResized(null, null);
         }
 
         @Override
-        public void onScreenResized(int rowShift) {
+        public int[] getSelectionRowsForResize() {
+            if (mObservedEmulator != mEmulator || !hasSelection()) return null;
+            return mTextSelectionCursorController.getSelectionRowsForResize();
+        }
+
+        @Override
+        public void onScreenResized(int[] mappedSelectionRows, int[] selectionColumnOffsets) {
             if (mObservedEmulator != mEmulator) return;
             cancelFling();
             mScrollingWithFinger = false;
-            if (hasSelection() && !mTextSelectionCursorController.onResize(rowShift)) discardSelection();
+            if (hasSelection() && !mTextSelectionCursorController.onResize(mappedSelectionRows, selectionColumnOffsets)) {
+                discardSelection();
+            }
             setTopRow(mEmulator.getTopRow(), false);
         }
 
@@ -1664,6 +1685,17 @@ public final class TerminalView extends View {
             return handleMouseTouchEvent(event);
         }
 
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            mIgnoreCurrentTouchStream = false;
+        } else if (mIgnoreCurrentTouchStream) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                mIgnoreCurrentTouchStream = false;
+                requestParentDisallowIntercept(false);
+            }
+            return true;
+        }
+
         updateTouchGestures(event);
 
         if (isSelectingText()) {
@@ -2029,18 +2061,27 @@ public final class TerminalView extends View {
         if (mTermSession == null) return;
         cancelFling();
 
-        // Same as onKeyDown(), for input that does not go through a key event, like the extra keys bar.
+        // Snapshot modifiers once before any selection shortcut or composition flush.
         final long inputEpoch = mInputSessionEpoch;
+        final boolean controlDown = controlDownFromEvent || (readClientModifiers && mClient.readControlKey());
+        final boolean altDown = leftAltDownFromEvent || (readClientModifiers && mClient.readAltKey());
+        final boolean shiftDown = shiftDownFromEvent || (readClientModifiers && mClient.readShiftKey());
+
+        // Direct code-point input (e.g. ExtraKeys Ctrl+C) must check selection clipboard shortcuts
+        // before flushing IME composition, which would clear selection and send SIGINT.
+        if (readClientModifiers && isSelectingText() && Character.isValidCodePoint(codePoint)
+            && mClient.onTextInputWhileSelectingText(new String(Character.toChars(codePoint)), controlDown, altDown, shiftDown)) {
+            invalidate();
+            return;
+        }
+
+        // Same as onKeyDown(), for input that does not go through a key event, like the extra keys bar.
         finalizeComposingIfActive();
         if (inputEpoch != mInputSessionEpoch) return;
 
         // Ensure cursor is shown when a key is pressed down like long hold on (arrow) keys
         if (mEmulator != null)
             mEmulator.setCursorBlinkState(true);
-
-        final boolean controlDown = controlDownFromEvent || (readClientModifiers && mClient.readControlKey());
-        final boolean altDown = leftAltDownFromEvent || (readClientModifiers && mClient.readAltKey());
-        final boolean shiftDown = shiftDownFromEvent || (readClientModifiers && mClient.readShiftKey());
 
         if (mClient.onCodePoint(codePoint, controlDown, altDown, shiftDown, hardwareCtrlFromEvent, mTermSession)
             || inputEpoch != mInputSessionEpoch) return;

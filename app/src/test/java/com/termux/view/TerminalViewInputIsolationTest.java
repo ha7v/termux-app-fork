@@ -139,6 +139,8 @@ public class TerminalViewInputIsolationTest {
 
         assertTrue(input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)));
         assertEquals("", input.getText().toString());
+        // Holding hardware Enter produces auto-repeat ACTION_DOWNs that must not execute an empty \r.
+        assertTrue(input.dispatchKeyEvent(new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 1)));
         assertTrue(input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)));
         assertEquals("echo draft", drain(session));
 
@@ -517,6 +519,16 @@ public class TerminalViewInputIsolationTest {
         assertTrue(f.view.onKeyDown(KeyEvent.KEYCODE_C, ctrlC));
         assertFalse(f.view.isSelectingText());
         assertEquals("Ctrl+C while selecting must copy without committing composing text or sending ^C",
+            "", drain(session));
+
+        // Direct code-point path (ExtraKeys Ctrl+C) must also copy before flushing IME composition.
+        assertTrue(connection.setComposingText("y", 1));
+        f.view.getTextSelectionCursorController().setDragSelection(0, 0, 4, 0);
+        f.view.getTextSelectionCursorController().finishDragSelection();
+        assertTrue(f.view.isSelectingText());
+        f.view.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, 'c', 'c', true, false, false);
+        assertFalse(f.view.isSelectingText());
+        assertEquals("ExtraKeys Ctrl+C while selecting must copy without committing composing text or sending ^C",
             "", drain(session));
     }
 

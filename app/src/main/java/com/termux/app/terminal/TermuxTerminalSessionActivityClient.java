@@ -96,12 +96,11 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
      * Should be called when mActivity.onStop() is called
      */
     public void onStop() {
-        BellHandler.cancelPendingBell();
-        // Store current session in shared preferences so that it can be restored later in
-        // {@link #onStart} if needed, unless a newer TermuxActivity has already claimed the service
-        // session client before our deferred onStop() runs.
+        // Store current session in shared preferences and cancel any pending bell only if a newer
+        // TermuxActivity has not already claimed ownership of the service session client.
         TermuxService service = mActivity.getTermuxService();
         if (service == null || service.getTermuxTerminalSessionClient() == this) {
+            BellHandler.cancelPendingBell();
             setCurrentStoredSession();
         }
 

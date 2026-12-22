@@ -212,12 +212,35 @@ public final class TerminalRenderer {
 
     /**
      * Selection and SGR 7 XOR with DECSET 5 global reverse video so highlighted and inverse cells
-     * stay visible under reverse screen; a block cursor paints {@code COLOR_INDEX_CURSOR} over the
-     * whole cell and always swaps foreground/background so the glyph stays readable on top of it.
+     * stay visible under reverse screen.
      */
-    static boolean shouldSwapForegroundAndBackground(boolean globalReverseVideo, boolean insideSelection,
-                                                     boolean sgrInverse, boolean blockCursor) {
-        return blockCursor || (globalReverseVideo ^ insideSelection ^ sgrInverse);
+    static boolean shouldSwapCellColors(boolean globalReverseVideo, boolean insideSelection, boolean sgrInverse) {
+        return globalReverseVideo ^ insideSelection ^ sgrInverse;
+    }
+
+    /**
+     * Pick the highest-contrast glyph color to draw on top of a solid block cursor, checking the
+     * resolved cell foreground/background first and falling back to the terminal palette on collision.
+     */
+    static int chooseBlockCursorTextColor(int resolvedForeColor, int resolvedBackColor, int cursorColor, int[] palette) {
+        long foreContrast = colorContrastScore(resolvedForeColor, cursorColor);
+        long backContrast = colorContrastScore(resolvedBackColor, cursorColor);
+        int chosen = foreContrast >= backContrast ? resolvedForeColor : resolvedBackColor;
+        long chosenContrast = Math.max(foreContrast, backContrast);
+        if (chosenContrast == 0 && palette != null && palette.length > TextStyle.COLOR_INDEX_BACKGROUND) {
+            int palBg = palette[TextStyle.COLOR_INDEX_BACKGROUND];
+            int palFg = palette[TextStyle.COLOR_INDEX_FOREGROUND];
+            chosen = colorContrastScore(palBg, cursorColor) >= colorContrastScore(palFg, cursorColor) ? palBg : palFg;
+        }
+        return chosen;
+    }
+
+    private static long colorContrastScore(int c1, int c2) {
+        int r1 = (c1 >> 16) & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = c1 & 0xFF;
+        int r2 = (c2 >> 16) & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = c2 & 0xFF;
+        int lumaDiff = Math.abs((299 * r1 + 587 * g1 + 114 * b1) - (299 * r2 + 587 * g2 + 114 * b2));
+        long dr = r1 - r2, dg = g1 - g2, db = b1 - b2;
+        return ((long) lumaDiff << 24) + (dr * dr + dg * dg + db * db);
     }
 
     static int canvasBackgroundColor(int[] palette, boolean globalReverseVideo) {
@@ -359,10 +382,13 @@ public final class TerminalRenderer {
         }
 
         final boolean sgrInverse = (effect & TextStyle.CHARACTER_ATTRIBUTE_INVERSE) != 0;
-        if (shouldSwapForegroundAndBackground(globalReverseVideo, insideSelection, sgrInverse, invertCursorTextColor)) {
+        if (shouldSwapCellColors(globalReverseVideo, insideSelection, sgrInverse)) {
             int tmp = foreColor;
             foreColor = backColor;
             backColor = tmp;
+        }
+        if (invertCursorTextColor && cursor != 0) {
+            foreColor = chooseBlockCursorTextColor(foreColor, backColor, cursor, palette);
         }
 
         float left = startColumn * mFontWidth;

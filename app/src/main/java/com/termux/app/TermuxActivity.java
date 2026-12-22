@@ -55,6 +55,7 @@ import com.termux.app.terminal.TermuxSessionsListViewController;
 import com.termux.app.terminal.io.TerminalToolbarViewPager;
 import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
+import com.termux.shared.termux.terminal.io.BellHandler;
 import com.termux.shared.termux.interact.TextInputDialogUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxUtils;
@@ -422,6 +423,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mIsResumed = false;
         mIsTopResumed = false;
         mHasTopResumedState = false;
+        if (ownsServiceSessionClient()) BellHandler.cancelPendingBell();
         updateTerminalNotificationWindowState();
     }
 
@@ -433,6 +435,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         mHasTopResumedState = true;
         mIsTopResumed = isTopResumedActivity;
+        if (!isTopResumedActivity && ownsServiceSessionClient()) BellHandler.cancelPendingBell();
         updateTerminalNotificationWindowState();
     }
 
@@ -577,10 +580,15 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         mHasWindowFocus = hasFocus;
-        if (!hasFocus && mTermuxTerminalViewClient != null) {
-            mTermuxTerminalViewClient.resetVirtualVolumeKeys();
+        if (!hasFocus) {
+            if (mTermuxTerminalViewClient != null) mTermuxTerminalViewClient.resetVirtualVolumeKeys();
+            if (ownsServiceSessionClient()) BellHandler.cancelPendingBell();
         }
         updateTerminalNotificationWindowState();
+    }
+
+    private boolean ownsServiceSessionClient() {
+        return mTermuxService == null || mTermuxService.getTermuxTerminalSessionClient() == mTermuxTerminalSessionActivityClient;
     }
 
     /** Publish only from the Activity that currently owns the service client. */

@@ -474,7 +474,8 @@ public final class TerminalEmulator {
         boolean isViewportHeld();
         void onScroll(int topMargin, int bottomMargin);
         void onScreenChanged();
-        default void onScreenResized(int rowShift) { onScreenChanged(); }
+        default int[] getSelectionRowsForResize() { return null; }
+        default void onScreenResized(int[] mappedSelectionRows, int[] selectionColumnOffsets) { onScreenChanged(); }
         void onUserInput();
     }
 
@@ -664,17 +665,41 @@ public final class TerminalEmulator {
             mRightMargin = mColumns;
         }
 
-        resizeScreen();
-        if (mViewportListener != null) mViewportListener.onScreenResized(mScreen.getLastResizeRowShift());
+        int[] selectionRows = mViewportListener != null ? mViewportListener.getSelectionRowsForResize() : null;
+        TerminalBuffer.ResizeAnchor[] selectionAnchors = null;
+        if (selectionRows != null && selectionRows.length > 0) {
+            selectionAnchors = new TerminalBuffer.ResizeAnchor[selectionRows.length];
+            for (int i = 0; i < selectionRows.length; i++) {
+                selectionAnchors[i] = new TerminalBuffer.ResizeAnchor(selectionRows[i]);
+            }
+        }
+        resizeScreen(selectionAnchors);
+        if (mViewportListener != null) {
+            int[] mappedRows = null;
+            int[] colOffsets = null;
+            if (selectionAnchors != null) {
+                mappedRows = new int[selectionAnchors.length];
+                colOffsets = new int[selectionAnchors.length];
+                for (int i = 0; i < selectionAnchors.length; i++) {
+                    mappedRows[i] = selectionAnchors[i].row;
+                    colOffsets[i] = selectionAnchors[i].columnOffset;
+                }
+            }
+            mViewportListener.onScreenResized(mappedRows, colOffsets);
+        }
     }
 
     private void resizeScreen() {
+        resizeScreen(null);
+    }
+
+    private void resizeScreen(TerminalBuffer.ResizeAnchor[] extraAnchors) {
         final int[] cursor = {mCursorCol, mCursorRow};
         TerminalBuffer.ResizeAnchor anchor = !isAlternateBufferActive() && (mTopRow < 0 || mAutoScrollDisabled)
             ? new TerminalBuffer.ResizeAnchor(mTopRow) : null;
         int newTotalRows = (mScreen == mAltBuffer) ? mRows : mMainBuffer.mTotalRows;
         mAboutToAutoWrap = mScreen.resize(mColumns, mRows, newTotalRows, cursor, getStyle(),
-            isAlternateBufferActive(), isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP), mAboutToAutoWrap, anchor);
+            isAlternateBufferActive(), isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP), mAboutToAutoWrap, anchor, extraAnchors);
         if (anchor != null) mTopRow = anchor.row;
         mCursorCol = cursor[0];
         mCursorRow = cursor[1];
@@ -3915,7 +3940,10 @@ public final class TerminalEmulator {
         setDecsetinternalBit(DECSET_BIT_AUTOWRAP, true);
         setDecsetinternalBit(DECSET_BIT_CURSOR_ENABLED, true);
         mSavedDecSetFlags = mCurrentDecSetFlags;
-        mSavedStateMain.reset(mCurrentDecSetFlags);
+        // DECSTR inside the alternate buffer must keep the inactive main screen's saved cursor intact.
+        if (exitAlternateBuffer || mScreen != mAltBuffer) {
+            mSavedStateMain.reset(mCurrentDecSetFlags);
+        }
         mSavedStateAlt.reset(mCurrentDecSetFlags);
 
         if (exitAlternateBuffer && mMainBuffer != null && mAltBuffer != null && mScreen == mAltBuffer) {

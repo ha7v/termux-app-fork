@@ -966,4 +966,28 @@ public class TerminalToolbarViewPagerMotionTest {
         assertEquals(2, mPrevSessionCount.get());
         assertTrue(mFiredKeys.isEmpty());
     }
+
+    @Test
+    public void holdingCtrlThenHoldingRepeatingKeyCancelsCtrlLockTimer() {
+        long t0 = SystemClock.uptimeMillis();
+        int[] both = {0, 1};
+        int secondDown = MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+        int secondUp = MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+        float[][] chordPos = {{CTRL_CENTER_X, BAR_CENTER_Y}, {LEFT_CENTER_X, BAR_CENTER_Y}};
+
+        // Hold CTRL, then immediately press and hold LEFT before CTRL's 220ms lock timeout.
+        dispatchMultiTouch(t0, t0, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{CTRL_CENTER_X, BAR_CENTER_Y}});
+        dispatchMultiTouch(t0, t0 + 30, secondDown, both, chordPos);
+        // Advance past CTRL lock timeout (220ms) and LEFT long-press repeat timeout (400ms).
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        dispatchMultiTouch(t0, t0 + 530, secondUp, both, chordPos);
+        dispatchMultiTouch(t0, t0 + 550, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{CTRL_CENTER_X, BAR_CENTER_Y}});
+
+        assertFalse("LEFT repeating chord should have fired", mFiredKeys.isEmpty());
+        for (Boolean ctrl : mCtrlAtClick) {
+            assertTrue("Every repeated LEFT click during chord must see Ctrl active", ctrl);
+        }
+        assertFalse("Ctrl must NOT be left locked after releasing repeating chord",
+            Boolean.TRUE.equals(mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false)));
+    }
 }

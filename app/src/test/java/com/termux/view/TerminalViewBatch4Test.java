@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
@@ -14,6 +15,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.os.SystemClock;
+import android.os.Vibrator;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -42,6 +44,7 @@ import com.termux.shared.termux.extrakeys.SpecialButton;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.shell.TermuxShellManager;
+import com.termux.shared.termux.terminal.io.BellHandler;
 import com.termux.shared.termux.shell.command.runner.terminal.TermuxSession;
 import com.termux.terminal.TerminalColors;
 import com.termux.terminal.TerminalEmulator;
@@ -450,6 +453,65 @@ public class TerminalViewBatch4Test {
         assertEquals("Block cursor glyph under DECSET 5 + SGR 7 must use contrasting background color",
             bg, glyphColorOnCursor[0]);
         assertNotEquals(cursorColor, glyphColorOnCursor[0]);
+
+        // Explicit black-fg + bright-white-bg + SGR 7 (\033[30;107;7mX) under default white cursor
+        // must still render contrasting dark glyph rather than white-on-white.
+        emit(terminalView, "\033[?5l\033[H\033[30;107;7mX\r");
+        glyphColorOnCursor[0] = 0;
+        terminalView.mRenderer.render(terminalView.mEmulator, cursorCanvas, 0, -1, -1, -1, -1);
+        assertNotEquals("Explicit 30;107;7 under white block cursor must stay readable",
+            cursorColor, glyphColorOnCursor[0]);
+    }
+
+    @Test
+    public void virtualVolumeKeyResetsWhenTerminalViewLosesFocusToToolbar() {
+        viewClient.setSoftKeyboardState(false, false);
+        terminalView.requestFocus();
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_VOLUME_DOWN,
+            new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN), session));
+        assertTrue(viewClient.readControlKey());
+        // Hold again and move focus away from TerminalView to toolbar EditText.
+        assertTrue(viewClient.onKeyDown(KeyEvent.KEYCODE_VOLUME_DOWN,
+            new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN), session));
+        View.OnFocusChangeListener focusListener = terminalView.getOnFocusChangeListener();
+        assertNotNull(focusListener);
+        focusListener.onFocusChange(terminalView, false);
+        assertFalse("Virtual Ctrl must reset when TerminalView loses view focus", viewClient.readControlKey());
+    }
+
+    @Test
+    public void pendingBellCancellationRespectsFocusLossAndActivityOwnership() {
+        TermuxService service = Robolectric.setupService(TermuxService.class);
+        ReflectionHelpers.setField(activity, "mTermuxService", service);
+        service.setTermuxTerminalSessionClient(sessionClient);
+
+        // Construct BellHandler directly with null vibrator to avoid Robolectric SDK 28 ShadowVibrator quirk.
+        Object previousBell = ReflectionHelpers.getStaticField(BellHandler.class, "instance");
+        BellHandler bell = ReflectionHelpers.callConstructor(BellHandler.class,
+            ReflectionHelpers.ClassParameter.from(Vibrator.class, null));
+        ReflectionHelpers.setStaticField(BellHandler.class, "instance", bell);
+        try {
+            // Schedule a throttled pending bell (first rings immediately, second queues runnable).
+            bell.doBell();
+            bell.doBell();
+            assertNotNull(ReflectionHelpers.getField(bell, "bellRunnable"));
+
+            // Stale activity's client calling onStop() while newer activity owns the service must NOT cancel.
+            TermuxActivity staleActivity = Robolectric.buildActivity(TermuxActivity.class).get();
+            ReflectionHelpers.setField(staleActivity, "mTermuxService", service);
+            TermuxTerminalSessionActivityClient staleClient = new TermuxTerminalSessionActivityClient(staleActivity);
+            staleClient.onStop();
+            assertNotNull("Stale activity onStop must not cancel newer owner's pending bell",
+                ReflectionHelpers.getField(bell, "bellRunnable"));
+
+            // Owner losing window focus MUST cancel the pending bell.
+            activity.onWindowFocusChanged(false);
+            assertNull("Owner losing window focus must cancel pending bell",
+                ReflectionHelpers.getField(bell, "bellRunnable"));
+        } finally {
+            BellHandler.cancelPendingBell();
+            ReflectionHelpers.setStaticField(BellHandler.class, "instance", previousBell);
+        }
     }
 
     @Test

@@ -978,22 +978,27 @@ public final class ExtraKeysView extends GridLayout {
                     }
                 };
                 mHandler.postDelayed(scheduledRunnable, mSpecialButtonLockTimeout);
-            } else if (ExtraKeySwipeTracker.isRepetitiveButton(targetInfo, mRepetitiveKeys)) {
-                ensureHandler();
-                Runnable runnable = new Runnable() {
-                    @Override
-                    public void run() {
-                        if (scheduledRunnable != this) return;
-                        if (longPressCount == 0) commitTarget();
-                        longPressCount++;
-                        onExtraKeyButtonClick(buttonView, targetInfo, buttonView);
-                        if (scheduledRunnable == this && mHandler != null) {
-                            mHandler.postDelayed(this, mLongPressRepeatDelay);
+            } else {
+                // Another non-modifier key joined the chord: suspend pending modifier lock timers
+                // immediately so holding Ctrl + holding LEFT never locks Ctrl before LEFT repeats.
+                cancelPendingSpecialButtonLocks();
+                if (ExtraKeySwipeTracker.isRepetitiveButton(targetInfo, mRepetitiveKeys)) {
+                    ensureHandler();
+                    Runnable runnable = new Runnable() {
+                        @Override
+                        public void run() {
+                            if (scheduledRunnable != this) return;
+                            if (longPressCount == 0) commitTarget();
+                            longPressCount++;
+                            onExtraKeyButtonClick(buttonView, targetInfo, buttonView);
+                            if (scheduledRunnable == this && mHandler != null) {
+                                mHandler.postDelayed(this, mLongPressRepeatDelay);
+                            }
                         }
-                    }
-                };
-                scheduledRunnable = runnable;
-                mHandler.postDelayed(runnable, mLongPressTimeout);
+                    };
+                    scheduledRunnable = runnable;
+                    mHandler.postDelayed(runnable, mLongPressTimeout);
+                }
             }
         }
 
@@ -1143,6 +1148,16 @@ public final class ExtraKeysView extends GridLayout {
     }
 
 
+
+    private void cancelPendingSpecialButtonLocks() {
+        if (mButtonSessions == null) return;
+        for (ButtonPressSession session : mButtonSessions) {
+            if (session.heldSpecial != null) {
+                session.cancelScheduled();
+                session.commitTarget();
+            }
+        }
+    }
 
     /** Check whether a {@link ExtraKeyButton} is a {@link SpecialButton}. */
     public boolean isSpecialButton(ExtraKeyButton button) {

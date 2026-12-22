@@ -1162,9 +1162,9 @@ public class TerminalToolbarViewPager extends ViewPager {
 
                 editText.setOnEditorActionListener((v, actionId, event) -> {
                     if (event != null) {
-                        // Enter's UP follows DOWN after the draft has been cleared. It must not
-                        // submit the now-empty field as a second, command-executing Enter.
-                        if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
+                        // Enter's UP and auto-repeat DOWNs follow the initial DOWN after the draft
+                        // has been cleared. Reject them so holding Enter cannot execute an empty \r.
+                        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() != 0) return true;
                     } else if (actionId != EditorInfo.IME_ACTION_SEND && actionId != EditorInfo.IME_ACTION_DONE
                         && actionId != EditorInfo.IME_ACTION_GO && actionId != EditorInfo.IME_ACTION_UNSPECIFIED
                         && actionId != EditorInfo.IME_NULL) {

@@ -318,21 +318,36 @@ public class TextSelectionCursorController implements CursorController {
         return mSelX1 >= 0;
     }
 
+    /** Rows to track across resize/reflow: [selY1, selY2] plus optional drag anchor rows. */
+    public int[] getSelectionRowsForResize() {
+        if (!hasSelection()) return null;
+        if (mDragAnchorX1 >= 0) return new int[]{mSelY1, mSelY2, mDragAnchorY1, mDragAnchorY2};
+        return new int[]{mSelY1, mSelY2};
+    }
+
     /** Intersect the selection with the resized screen and history, including an unfinished drag. */
-    public boolean onResize(int rowShift) {
-        if (rowShift != 0) {
-            mSelY1 -= rowShift;
-            mSelY2 -= rowShift;
-            if (mDragAnchorX1 >= 0) {
-                mDragAnchorY1 -= rowShift;
-                mDragAnchorY2 -= rowShift;
+    public boolean onResize(int[] mappedRows, int[] colOffsets) {
+        if (mappedRows != null && mappedRows.length >= 2) {
+            mSelY1 = mappedRows[0];
+            mSelY2 = mappedRows[1];
+            if (colOffsets != null && colOffsets.length >= 2) {
+                mSelX1 += colOffsets[0];
+                mSelX2 += colOffsets[1];
+            }
+            if (mDragAnchorX1 >= 0 && mappedRows.length >= 4) {
+                mDragAnchorY1 = mappedRows[2];
+                mDragAnchorY2 = mappedRows[3];
+                if (colOffsets != null && colOffsets.length >= 4) {
+                    mDragAnchorX1 += colOffsets[2];
+                    mDragAnchorX2 += colOffsets[3];
+                }
             }
         }
         TerminalBuffer screen = terminalView.mEmulator.getScreen();
         final int minY = -screen.getActiveTranscriptRows();
         final int maxY = terminalView.mEmulator.mRows - 1;
         final int maxX = terminalView.mEmulator.mColumns - 1;
-        if (mSelY2 < minY || mSelY1 > maxY) return false;
+        if (mSelY1 > mSelY2 || mSelY2 < minY || mSelY1 > maxY) return false;
 
         if (mSelY1 < minY) {
             mSelY1 = minY;

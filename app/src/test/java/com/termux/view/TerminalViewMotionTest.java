@@ -466,6 +466,34 @@ public class TerminalViewMotionTest {
     }
 
     @Test
+    public void sessionSwitchMidSingleFingerTouchCancelsTapAndDragIntoNewSession() throws Exception {
+        PasteCountingSessionClient firstClient = new PasteCountingSessionClient();
+        PasteCountingSessionClient secondClient = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(firstClient);
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        TerminalSession second = TerminalViewTestSession.create(40, 20);
+        second.updateTerminalSessionClient(secondClient);
+        byte[] mouseMode = "\033[?1000h\033[?1006h".getBytes(StandardCharsets.UTF_8);
+        second.getEmulator().append(mouseMode, mouseMode.length);
+
+        float x = 1.5f * view.mRenderer.getFontWidth();
+        float y = view.mRenderer.mFontLineSpacingAndAscent + 0.5f * view.mRenderer.getFontLineSpacing();
+        long now = SystemClock.uptimeMillis();
+        sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{x, y}});
+        view.attachSession(second);
+        sendMultiTouch(view, now, now + 30, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{x, y}});
+        assertEquals("Unfinished touch DOWN from session A must not send a tap click into session B",
+            "", TerminalViewTestSession.drain(second));
+        assertEquals(0, client.taps);
+
+        // A fresh tap starting on session B still works immediately.
+        tap(view, x, y);
+        ShadowLooper.idleMainLooper();
+        assertEquals("\033[<0;2;1M\033[<0;2;1m", TerminalViewTestSession.drain(second));
+    }
+
+    @Test
     public void gradualAnchoredVerticalPinchPreservesAccumulatedScaleFactor() throws Exception {
         PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
         TerminalView view = createAttachedTouchView(sessionClient);

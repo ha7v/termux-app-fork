@@ -117,12 +117,18 @@ public class TerminalRendererTest {
             for (boolean sel : new boolean[]{false, true}) {
                 for (boolean sgr7 : new boolean[]{false, true}) {
                     assertEquals(global ^ sel ^ sgr7,
-                        TerminalRenderer.shouldSwapForegroundAndBackground(global, sel, sgr7, false));
-                    // Block cursor paints COLOR_INDEX_CURSOR over the entire cell and always swaps
-                    // so the glyph stays contrasting even under DECSET 5 + SGR 7.
-                    assertTrue(TerminalRenderer.shouldSwapForegroundAndBackground(global, sel, sgr7, true));
+                        TerminalRenderer.shouldSwapCellColors(global, sel, sgr7));
                 }
             }
         }
+
+        // Block cursor picks whichever color maximizes contrast against the actual cursor color,
+        // preventing white-on-white even on explicit \033[30;107;7m cells.
+        int white = 0xFFFFFFFF;
+        int black = 0xFF000000;
+        assertEquals(black, TerminalRenderer.chooseBlockCursorTextColor(white, black, white, palette));
+        assertEquals(black, TerminalRenderer.chooseBlockCursorTextColor(black, white, white, palette));
+        assertEquals(white, TerminalRenderer.chooseBlockCursorTextColor(black, white, black, palette));
+        assertEquals(0xFF111111, TerminalRenderer.chooseBlockCursorTextColor(white, white, white, palette));
     }
 }

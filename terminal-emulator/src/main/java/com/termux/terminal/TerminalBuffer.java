@@ -34,8 +34,6 @@ public final class TerminalBuffer {
     private int mActiveTranscriptRows = 0;
     /** The index in the circular buffer where the visible screen starts. */
     private int mScreenFirstRow = 0;
-    /** Vertical row shift from the most recent height-only resize (0 on width reflow). */
-    private int mLastResizeRowShift = 0;
 
 
     /**
@@ -413,22 +411,24 @@ public final class TerminalBuffer {
      * @param cursor     An int[2] containing the (column, row) cursor location.
      */
     public void resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle, boolean altScreen) {
-        resize(newColumns, newRows, newTotalRows, cursor, currentStyle, altScreen, false, false, null);
+        resize(newColumns, newRows, newTotalRows, cursor, currentStyle, altScreen, false, false, null, null);
     }
 
     /** The first output row occupied by a given old row, including a soft-wrap continuation. */
     static final class ResizeAnchor {
         final int oldRow;
         int row;
-        private boolean placed;
+        int columnOffset;
+        boolean placed;
 
         ResizeAnchor(int oldRow) {
             this.oldRow = oldRow;
         }
 
-        void place(int sourceRow, int outputRow) {
+        void place(int sourceRow, int outputRow, int outputCol) {
             if (!placed && sourceRow >= oldRow) {
                 row = outputRow;
+                columnOffset = sourceRow == oldRow ? outputCol : 0;
                 placed = true;
             }
         }
@@ -438,21 +438,46 @@ public final class TerminalBuffer {
         }
     }
 
-    int getLastResizeRowShift() {
-        return mLastResizeRowShift;
+    private static void placeAnchors(ResizeAnchor primary, ResizeAnchor[] extras, int sourceRow, int outputRow, int outputCol) {
+        if (primary != null) primary.place(sourceRow, outputRow, outputCol);
+        if (extras != null) {
+            for (ResizeAnchor extra : extras) {
+                if (extra != null) extra.place(sourceRow, outputRow, outputCol);
+            }
+        }
+    }
+
+    private static void scrollAnchors(ResizeAnchor primary, ResizeAnchor[] extras) {
+        if (primary != null) primary.scroll();
+        if (extras != null) {
+            for (ResizeAnchor extra : extras) {
+                if (extra != null) extra.scroll();
+            }
+        }
     }
 
     /** Map the cursor, returning whether the new position is a delayed wrap at the right margin. */
     boolean resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle,
-                   boolean altScreen, boolean autoWrap, boolean cursorAfterCell, ResizeAnchor anchor) {
+                   boolean altScreen, boolean autoWrap, boolean cursorAfterCell, ResizeAnchor anchor,
+                   ResizeAnchor[] extraAnchors) {
         boolean pendingWrap = cursorAfterCell;
         newTotalRows = Math.max(newTotalRows, newRows);
         if (newColumns == mColumns) {
             int shift = resizeRows(newRows, newTotalRows, cursor, currentStyle, altScreen);
-            mLastResizeRowShift = shift;
-            if (anchor != null) anchor.row = anchor.oldRow - shift;
+            if (anchor != null) {
+                anchor.row = anchor.oldRow - shift;
+                anchor.placed = true;
+            }
+            if (extraAnchors != null) {
+                for (ResizeAnchor extra : extraAnchors) {
+                    if (extra != null) {
+                        extra.row = extra.oldRow - shift;
+                        extra.columnOffset = 0;
+                        extra.placed = true;
+                    }
+                }
+            }
         } else {
-            mLastResizeRowShift = 0;
             // Copy away old state and update new:
             TerminalRow[] oldLines = mLines;
             mLines = newScreen(newColumns, newTotalRows, newRows, currentStyle);
@@ -495,13 +520,13 @@ public final class TerminalBuffer {
                     // After skipping some blank lines we encounter a non-blank line. Insert the skipped blank lines.
                     for (int i = 0; i < skippedBlankLines; i++) {
                         int blankSourceRow = externalOldRow - skippedBlankLines + i;
-                        if (anchor != null) anchor.place(blankSourceRow, currentOutputExternalRow);
+                        placeAnchors(anchor, extraAnchors, blankSourceRow, currentOutputExternalRow, currentOutputExternalColumn);
                         int blankSlot = (oldScreenFirstRow + blankSourceRow + oldTotalRows) % oldTotalRows;
                         TerminalRow blankRow = oldLines[blankSlot];
                         if (blankRow != null) getRow(currentOutputExternalRow).copyBlankStyleFrom(blankRow, currentOutputExternalColumn);
                         if (currentOutputExternalRow == mScreenRows - 1) {
                             if (newCursorPlaced) newCursorRow--;
-                            if (anchor != null) anchor.scroll();
+                            scrollAnchors(anchor, extraAnchors);
                             scrollDownOneLine(0, mScreenRows, currentStyle);
                         } else {
                             currentOutputExternalRow++;
@@ -543,7 +568,7 @@ public final class TerminalBuffer {
                 int currentOldCol = 0;
                 long styleAtCol = 0;
                 int hyperlinkAtCol = 0;
-                if (anchor != null && textEnd == 0) anchor.place(externalOldRow, currentOutputExternalRow);
+                if (textEnd == 0) placeAnchors(anchor, extraAnchors, externalOldRow, currentOutputExternalRow, currentOutputExternalColumn);
                 for (int i = 0; i < textEnd; i++) {
                     // Note that looping over java character, not cells.
                     char c = oldLine.mText[i];
@@ -560,7 +585,7 @@ public final class TerminalBuffer {
                         setLineWrap(currentOutputExternalRow, currentOutputExternalColumn == mColumns - 1 && displayWidth == 2);
                         if (currentOutputExternalRow == mScreenRows - 1) {
                             if (newCursorPlaced) newCursorRow--;
-                            if (anchor != null) anchor.scroll();
+                            scrollAnchors(anchor, extraAnchors);
                             scrollDownOneLine(0, mScreenRows, currentStyle);
                         } else {
                             currentOutputExternalRow++;
@@ -569,7 +594,7 @@ public final class TerminalBuffer {
                     }
 
                     // The first glyph may itself wrap (including a wide glyph at the last cell).
-                    if (anchor != null && currentOldCol == 0) anchor.place(externalOldRow, currentOutputExternalRow);
+                    if (currentOldCol == 0) placeAnchors(anchor, extraAnchors, externalOldRow, currentOutputExternalRow, currentOutputExternalColumn);
                     if (displayWidth > 0 && semanticMapped != null) {
                         remapSemanticMarkersUpToCol(oldSemanticMarkers, semanticMapped, currentOldCol, false,
                             currentOutputExternalRow, currentOutputExternalColumn);
@@ -609,7 +634,7 @@ public final class TerminalBuffer {
                 if (externalOldRow != (oldScreenRows - 1) && !oldLine.isLineWrapped()) {
                     if (currentOutputExternalRow == mScreenRows - 1) {
                         if (newCursorPlaced) newCursorRow--;
-                        if (anchor != null) anchor.scroll();
+                        scrollAnchors(anchor, extraAnchors);
                         scrollDownOneLine(0, mScreenRows, currentStyle);
                     } else {
                         currentOutputExternalRow++;
@@ -622,9 +647,16 @@ public final class TerminalBuffer {
             // there is room, without scrolling text into history or creating written spaces.
             for (int i = 0; i < skippedBlankLines && currentOutputExternalRow + i < mScreenRows; i++) {
                 int oldRow = oldScreenRows - skippedBlankLines + i;
+                int outCol = i == 0 ? currentOutputExternalColumn : 0;
+                placeAnchors(null, extraAnchors, oldRow, currentOutputExternalRow + i, outCol);
                 TerminalRow blank = oldLines[(oldScreenFirstRow + oldRow + oldTotalRows) % oldTotalRows];
                 if (blank != null && blank.getStyle(0) != TextStyle.NORMAL)
-                    getRow(currentOutputExternalRow + i).copyBlankStyleFrom(blank, i == 0 ? currentOutputExternalColumn : 0);
+                    getRow(currentOutputExternalRow + i).copyBlankStyleFrom(blank, outCol);
+            }
+            if (extraAnchors != null) {
+                for (ResizeAnchor extra : extraAnchors) {
+                    if (extra != null && !extra.placed) extra.row = mScreenRows;
+                }
             }
 
             pendingWrap = newCursorColumn == mColumns;
