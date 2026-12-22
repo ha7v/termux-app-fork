@@ -9,6 +9,8 @@ import com.google.android.material.button.MaterialButton;
 import com.termux.shared.termux.extrakeys.ExtraKeyButton;
 import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.termux.extrakeys.SpecialButton;
+import com.termux.terminal.TerminalEmulator;
+import com.termux.terminal.TerminalSession;
 import com.termux.view.TerminalView;
 
 import static com.termux.shared.termux.extrakeys.ExtraKeysConstants.PRIMARY_KEY_CODES_FOR_STRINGS;
@@ -25,12 +27,15 @@ public class TerminalExtraKeys implements ExtraKeysView.IExtraKeysView {
     @Override
     public void onExtraKeyButtonClick(View view, ExtraKeyButton buttonInfo, MaterialButton button) {
         if (buttonInfo.isMacro()) {
+            final TerminalSession targetSession = mTerminalView.getCurrentSession();
+            final long targetEpoch = mTerminalView.getInputSessionEpoch();
             String[] keys = buttonInfo.getKey().split(" ");
             boolean ctrlDown = false;
             boolean altDown = false;
             boolean shiftDown = false;
             boolean fnDown = false;
             for (String key : keys) {
+                if (!isCurrentTarget(targetSession, targetEpoch)) return;
                 if (SpecialButton.CTRL.getKey().equals(key)) {
                     ctrlDown = true;
                 } else if (SpecialButton.ALT.getKey().equals(key)) {
@@ -64,14 +69,24 @@ public class TerminalExtraKeys implements ExtraKeysView.IExtraKeysView {
         } else {
             // not a control char — send every code point through inputCodePoint() across all API levels
             // so modifier chording works identically on API 21-23 as on API 24+.
+            final TerminalSession targetSession = mTerminalView.getCurrentSession();
+            final long targetEpoch = mTerminalView.getInputSessionEpoch();
             for (int i = 0; i < key.length(); ) {
+                if (!isCurrentTarget(targetSession, targetEpoch)) return;
                 int codePoint = key.codePointAt(i);
+                i += Character.charCount(codePoint);
+                if (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE)
+                    codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
                 int effectiveCodePoint = shiftDown ? Character.toUpperCase(codePoint) : codePoint;
                 mTerminalView.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD,
                     effectiveCodePoint, codePoint, ctrlDown, altDown, shiftDown);
-                i += Character.charCount(codePoint);
             }
         }
+    }
+
+    private boolean isCurrentTarget(TerminalSession session, long epoch) {
+        // A shortcut can synchronously switch away and back to the same session.
+        return mTerminalView.getCurrentSession() == session && mTerminalView.getInputSessionEpoch() == epoch;
     }
 
     @Override

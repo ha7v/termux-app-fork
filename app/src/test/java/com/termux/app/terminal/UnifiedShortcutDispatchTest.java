@@ -10,6 +10,8 @@ import android.graphics.Color;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 
 import androidx.drawerlayout.widget.DrawerLayout;
 
@@ -379,6 +381,41 @@ public class UnifiedShortcutDispatchTest {
     }
 
     @Test
+    public void virtualCtrlCCopiesBeforeCompositionFlushAndLeavesTheWordPending() throws Exception {
+        applyProperties("volume-keys = virtual\n");
+        List<String> copies = new ArrayList<>();
+        session.updateTerminalSessionClient(new TermuxTerminalSessionClientBase() {
+            @Override public void onCopyTextToClipboard(TerminalSession session, String text) {
+                copies.add(text);
+            }
+        });
+        byte[] content = "hello selection".getBytes();
+        session.getEmulator().append(content, content.length);
+        InputConnection connection = terminalView.onCreateInputConnection(new EditorInfo());
+        assertTrue(connection.setComposingText("ni", 1));
+        MotionEvent down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 15, 10, 0);
+        terminalView.startTextSelectionMode(down);
+        down.recycle();
+        assertEquals("hello", terminalView.getSelectedText());
+
+        int volume = KeyEvent.KEYCODE_VOLUME_DOWN;
+        assertTrue(terminalView.onKeyDown(volume, keyDown(volume, 0)));
+        assertTrue(terminalView.isSelectingText());
+        assertTrue(terminalView.onKeyDown(KeyEvent.KEYCODE_C, keyDown(KeyEvent.KEYCODE_C, 0)));
+        assertTrue(terminalView.onKeyUp(volume, new KeyEvent(KeyEvent.ACTION_UP, volume)));
+        assertEquals(1, copies.size());
+        assertEquals("hello", copies.get(0));
+        assertFalse(terminalView.isSelectingText());
+        assertEquals("", TerminalViewTestSession.drain(session));
+        assertTrue(connection.finishComposingText());
+        assertEquals("ni", TerminalViewTestSession.drain(session));
+
+        applyProperties("volume-keys = volume\n");
+        assertFalse(viewClient.isVirtualModifierKey(volume, keyDown(volume, 0)));
+        assertFalse(viewClient.isVirtualModifierKey(KeyEvent.KEYCODE_VOLUME_UP, keyDown(KeyEvent.KEYCODE_VOLUME_UP, 0)));
+    }
+
+    @Test
     public void selectionCopyTakesPriorityOverCustomCtrlCBinding() throws Exception {
         applyProperties(
             "disable-hardware-keyboard-shortcuts = true\n" +
@@ -509,6 +546,41 @@ public class UnifiedShortcutDispatchTest {
         assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_W, keyDown(KeyEvent.KEYCODE_W, KeyEvent.META_CTRL_ON), session));
         assertTrue(sessionClient.events.isEmpty());
         viewClient.mVirtualFnKeyDown = false;
+    }
+
+    @Test
+    public void declinedExplicitHomeEndBindingsReachPtyInsteadOfScrolling() throws Exception {
+        applyProperties("shortcut.previous-prompt = ctrl+home\nshortcut.next-prompt = ctrl+end\n");
+        byte[] history = "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n10\r\n11\r\n".getBytes();
+        session.getEmulator().append(history, history.length);
+        terminalView.onScreenUpdated();
+        int top = -session.getEmulator().getScreen().getActiveTranscriptRows();
+        assertTrue(top < 0);
+
+        int home = KeyEvent.KEYCODE_MOVE_HOME, end = KeyEvent.KEYCODE_MOVE_END;
+        assertTrue(terminalView.onKeyDown(home, keyDown(home, KeyEvent.META_CTRL_ON)));
+        assertTrue(terminalView.onKeyDown(end, keyDown(end, KeyEvent.META_CTRL_ON)));
+        assertEquals("\033[1;5H\033[1;5F", TerminalViewTestSession.drain(session));
+        assertEquals(0, terminalView.getTopRow());
+        latchExtraKey(SpecialButton.CTRL);
+        assertTrue(terminalView.onKeyDown(home, keyDown(home, 0)));
+        assertEquals("\033[1;5H", TerminalViewTestSession.drain(session));
+        assertFalse(isExtraKeyActive(SpecialButton.CTRL));
+
+        // Neither the next unrelated chord nor the same chord after reload inherits passthrough.
+        assertTrue(terminalView.onKeyDown(home, keyDown(home, KeyEvent.META_SHIFT_ON)));
+        assertEquals(top, terminalView.getTopRow());
+        applyProperties("");
+        assertTrue(terminalView.onKeyDown(end, keyDown(end, KeyEvent.META_CTRL_ON)));
+        assertEquals(0, terminalView.getTopRow());
+        assertTrue(terminalView.onKeyDown(home, keyDown(home, KeyEvent.META_CTRL_ON)));
+        assertEquals(top, terminalView.getTopRow());
+        assertEquals("", TerminalViewTestSession.drain(session));
+
+        byte[] alt = "\033[?1049h".getBytes();
+        session.getEmulator().append(alt, alt.length);
+        assertTrue(terminalView.onKeyDown(home, keyDown(home, KeyEvent.META_CTRL_ON)));
+        assertEquals("\033[1;5H", TerminalViewTestSession.drain(session));
     }
 
     @Test

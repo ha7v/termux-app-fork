@@ -22,15 +22,14 @@ import com.termux.terminal.TerminalSession;
  */
 final class TerminalImeBridge {
 
+    static final int MAX_SURROUNDING_DELETE_LENGTH = 1024;
+    static final int MAX_KEY_REPEATS = 128;
+
     private final TerminalView mView;
 
-    /**
-     * The currently active {@link BaseInputConnection} created in
-     * {@link #onCreateInputConnection(EditorInfo)}, or {@code null} if none has been created yet.
-     * Used to reach the local {@link Editable} that holds in-progress IME composing text, which
-     * must be committed before input that bypasses the IME is written to the terminal.
-     */
+    /** The latest connection and the one still composing can differ during the IME handshake. */
     private BaseInputConnection mInputConnection;
+    private BaseInputConnection mComposingInputConnection;
 
     /**
      * Monotonic epoch counter incremented whenever {@link TerminalView} leaves an attached session
@@ -100,11 +99,11 @@ final class TerminalImeBridge {
      *         and should call {@link TerminalView#restartInput()} once the new session is attached.
      */
     boolean onSessionReplacing(boolean hasPreviousSession) {
-        final boolean hadInputConnection = mInputConnection != null;
+        final boolean hadInputConnection = mInputConnection != null || mComposingInputConnection != null;
         if (hasPreviousSession) {
             discardComposingAndInvalidateInputConnection();
         } else {
-            clearComposingStateForInitialAttach();
+            clearComposingState();
         }
         return hasPreviousSession && hadInputConnection;
     }
@@ -132,34 +131,31 @@ final class TerminalImeBridge {
      */
     private void discardComposingAndInvalidateInputConnection() {
         mInputSessionEpoch++;
-        if (mInputConnection != null) {
-            Editable editable = mInputConnection.getEditable();
-            if (editable != null) {
-                BaseInputConnection.removeComposingSpans(editable);
-                editable.clear();
-            }
-            mInputConnection = null;
-        }
+        clearComposingState();
+        mInputConnection = null;
         mCursorUpdateMode = 0;
         mHasLastCursorAnchorInfo = false;
+    }
+
+    /** Initial attach clears local text without invalidating the cold-start connection or cursor mode. */
+    private void clearComposingState() {
+        if (mComposingInputConnection != mInputConnection) clearEditable(mComposingInputConnection);
+        clearEditable(mInputConnection);
+        mComposingInputConnection = null;
         mIsFinishingComposingText = false;
     }
 
-    /**
-     * Clear any stray local composing state before the initial {@code null -> session} attach
-     * without advancing {@link #mInputSessionEpoch}, clearing {@link #mInputConnection}, or
-     * resetting {@link #mCursorUpdateMode}, so an {@link InputConnection} created earlier during
-     * cold start can seamlessly bind to the first session.
-     */
-    private void clearComposingStateForInitialAttach() {
-        if (mInputConnection != null) {
-            Editable editable = mInputConnection.getEditable();
-            if (editable != null) {
-                BaseInputConnection.removeComposingSpans(editable);
-                editable.clear();
-            }
+    private static void clearEditable(BaseInputConnection connection) {
+        if (connection == null) return;
+        Editable editable = connection.getEditable();
+        if (editable != null) {
+            BaseInputConnection.removeComposingSpans(editable);
+            editable.clear();
         }
-        mIsFinishingComposingText = false;
+    }
+
+    private static int boundedDeleteLength(int length) {
+        return Math.max(0, Math.min(length, MAX_SURROUNDING_DELETE_LENGTH));
     }
 
     InputConnection onCreateInputConnection(EditorInfo outAttrs) {
@@ -218,6 +214,7 @@ final class TerminalImeBridge {
 
             private TerminalSession mBoundSession = mView.mTermSession;
             private boolean mClosed;
+            private final ConnectionGuard mGuard = this::isCurrentConnection;
 
             private boolean isCurrentEpoch() {
                 if (mClosed || connectionEpoch != mInputSessionEpoch) {
@@ -241,6 +238,7 @@ final class TerminalImeBridge {
                     finishComposingText();
                 }
                 mClosed = true;
+                if (mComposingInputConnection == this) mComposingInputConnection = null;
                 if (mInputConnection == this) {
                     mInputConnection = null;
                 }
@@ -261,16 +259,14 @@ final class TerminalImeBridge {
             @Override
             public boolean setComposingText(CharSequence text, int newCursorPosition) {
                 if (!isCurrentConnection()) return false;
-                // Track whichever live connection in the current epoch is holding composing text
-                // so finalizeComposingIfActive() and session-switch cleanup act on its Editable.
-                mInputConnection = this;
+                mComposingInputConnection = this;
                 return super.setComposingText(text, newCursorPosition);
             }
 
             @Override
             public boolean setComposingRegion(int start, int end) {
                 if (!isCurrentConnection()) return false;
-                mInputConnection = this;
+                mComposingInputConnection = this;
                 return super.setComposingRegion(start, end);
             }
 
@@ -279,12 +275,9 @@ final class TerminalImeBridge {
                 if (TerminalView.TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mView.mClient.logInfo(TerminalView.LOG_TAG, "IME: finishComposingText()");
                 }
+                if (mComposingInputConnection == this) mComposingInputConnection = null;
                 if (!isCurrentConnection()) {
-                    Editable editable = getEditable();
-                    if (editable != null) {
-                        BaseInputConnection.removeComposingSpans(editable);
-                        editable.clear();
-                    }
+                    clearEditable(this);
                     return false;
                 }
                 super.finishComposingText();
@@ -303,12 +296,9 @@ final class TerminalImeBridge {
                 if (TerminalView.TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mView.mClient.logInfo(TerminalView.LOG_TAG, "IME: commitText(\"" + text + "\", " + newCursorPosition + ")");
                 }
+                if (mComposingInputConnection == this) mComposingInputConnection = null;
                 if (!isCurrentConnection()) {
-                    Editable editable = getEditable();
-                    if (editable != null) {
-                        BaseInputConnection.removeComposingSpans(editable);
-                        editable.clear();
-                    }
+                    clearEditable(this);
                     return false;
                 }
                 super.commitText(text, newCursorPosition);
@@ -322,7 +312,7 @@ final class TerminalImeBridge {
                 final Editable content = getEditable();
                 final String textSnapshot = content.toString();
                 content.clear();
-                if (mView.mEmulator != null && isCurrentConnection()) sendTextToTerminal(textSnapshot);
+                if (isCurrentConnection()) sendTextToTerminal(textSnapshot, mGuard);
             }
 
             @Override
@@ -330,9 +320,7 @@ final class TerminalImeBridge {
                 if (TerminalView.TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mView.mClient.logInfo(TerminalView.LOG_TAG, "IME: deleteSurroundingText(" + leftLength + ", " + rightLength + ")");
                 }
-                if (!isCurrentConnection()) return false;
-                sendSurroundingDeleteKeys(leftLength, rightLength);
-                return super.deleteSurroundingText(leftLength, rightLength);
+                return sendSurroundingDeleteKeys(leftLength, rightLength, false);
             }
 
             @Override
@@ -340,135 +328,127 @@ final class TerminalImeBridge {
                 if (TerminalView.TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mView.mClient.logInfo(TerminalView.LOG_TAG, "IME: deleteSurroundingTextInCodePoints(" + beforeLength + ", " + afterLength + ")");
                 }
+                return sendSurroundingDeleteKeys(beforeLength, afterLength, true);
+            }
+
+            private boolean sendSurroundingDeleteKeys(int beforeLength, int afterLength, boolean inCodePoints) {
                 if (!isCurrentConnection()) return false;
-                sendSurroundingDeleteKeys(beforeLength, afterLength);
+                // Bound both the synchronous key dispatch and the platform's Editable operations.
+                // Samsung's 'Auto check spelling' legitimately sends beforeLength > 1.
+                beforeLength = boundedDeleteLength(beforeLength);
+                afterLength = boundedDeleteLength(afterLength);
+                sendDeleteKeys(KeyEvent.KEYCODE_DEL, beforeLength);
+                sendDeleteKeys(KeyEvent.KEYCODE_FORWARD_DEL, afterLength);
+                if (!inCodePoints) return super.deleteSurroundingText(beforeLength, afterLength);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
                 }
                 return true;
             }
 
-            private void sendSurroundingDeleteKeys(int beforeLength, int afterLength) {
-                // The stock Samsung keyboard with 'Auto check spelling' enabled sends beforeLength > 1.
-                if (beforeLength > 0) {
-                    KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL);
-                    KeyEvent up = new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL);
-                    for (int i = 0; i < beforeLength && isCurrentConnection(); i++) {
-                        sendKeyEvent(down);
-                        if (isCurrentConnection()) sendKeyEvent(up);
-                    }
-                }
-                if (afterLength > 0) {
-                    KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL);
-                    KeyEvent up = new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_FORWARD_DEL);
-                    for (int i = 0; i < afterLength && isCurrentConnection(); i++) {
-                        sendKeyEvent(down);
-                        if (isCurrentConnection()) sendKeyEvent(up);
-                    }
+            private void sendDeleteKeys(int keyCode, int count) {
+                if (count == 0) return;
+                KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, keyCode);
+                KeyEvent up = new KeyEvent(KeyEvent.ACTION_UP, keyCode);
+                for (int i = 0; i < count && isCurrentConnection() && !mView.mTermSession.hasExited(); i++) {
+                    dispatchTerminalKey(down);
+                    if (isCurrentConnection()) dispatchTerminalKey(up);
                 }
             }
 
             @Override
             public boolean sendKeyEvent(KeyEvent event) {
                 if (event == null || !isCurrentConnection()) return false;
-                final int action = event.getAction();
-                if (event.isSystem() || action == KeyEvent.ACTION_MULTIPLE) return super.sendKeyEvent(event);
-
                 // BaseInputConnection queues events for the focused view. By delivery time this
                 // same view might already be showing a different shell.
                 final int keyCode = event.getKeyCode();
-                if (mView.onKeyPreIme(keyCode, event)) return true;
+                if (event.getAction() == KeyEvent.ACTION_MULTIPLE) {
+                    if (keyCode == KeyEvent.KEYCODE_UNKNOWN) {
+                        return sendTextToTerminal(event.getCharacters(), mGuard);
+                    }
+                    int count = Math.max(1, Math.min(event.getRepeatCount(), MAX_KEY_REPEATS));
+                    KeyEvent down = KeyEvent.changeAction(event, KeyEvent.ACTION_DOWN);
+                    KeyEvent up = KeyEvent.changeAction(event, KeyEvent.ACTION_UP);
+                    boolean handled = false;
+                    for (int i = 0; i < count && isCurrentConnection(); i++) {
+                        handled |= dispatchTerminalKey(down);
+                        if (isCurrentConnection()) handled |= dispatchTerminalKey(up);
+                    }
+                    return handled;
+                }
+                if (event.isSystem() && !mView.mClient.isVirtualModifierKey(keyCode, event) &&
+                    !(keyCode == KeyEvent.KEYCODE_BACK &&
+                        (mView.isSelectingText() || mView.mClient.shouldBackButtonBeMappedToEscape()))) {
+                    return super.sendKeyEvent(event);
+                }
+                return dispatchTerminalKey(event);
+            }
+
+            private boolean dispatchTerminalKey(KeyEvent event) {
+                final int keyCode = event.getKeyCode();
+                // onKeyPreIme dispatches mapped Back itself, even if onKeyUp returns false.
+                if (mView.onKeyPreIme(keyCode, event) || keyCode == KeyEvent.KEYCODE_BACK) return true;
                 if (!isCurrentConnection()) return false;
-                if (action == KeyEvent.ACTION_DOWN) return mView.onKeyDown(keyCode, event);
-                if (action == KeyEvent.ACTION_UP) return mView.onKeyUp(keyCode, event);
+                if (event.getAction() == KeyEvent.ACTION_DOWN) return mView.onKeyDown(keyCode, event);
+                if (event.getAction() == KeyEvent.ACTION_UP) return mView.onKeyUp(keyCode, event);
                 return false;
             }
-
-            private void sendTextToTerminal(String text) {
-                final TerminalSession targetSession = mView.mTermSession;
-                final long targetEpoch = mInputSessionEpoch;
-                final int textLengthInChars = text.length();
-                if (textLengthInChars == 0) return;
-
-                // Modifiers may be latched on the extra keys bar, and reading them clears them, so they
-                // are read once here and passed on to inputCodePoint() below. Do not consume latched
-                // modifiers when flushing an already-typed composition in finishComposingText(), or
-                // ExtraKeys SHIFT/CTRL/ALT meant for the following key (e.g. Shift+Enter) is lost.
-                final boolean consumeModifiers = !mIsFinishingComposingText;
-                final boolean controlDown = consumeModifiers && mView.mClient.readControlKey();
-                final boolean altDown = consumeModifiers && mView.mClient.readAltKey();
-                final boolean shiftDown = consumeModifiers && mView.mClient.readShiftKey();
-                // The client may want to act on the selected text, like copying it on Ctrl+C, and it
-                // has to get the chance before the selection is cleared below. Key events get the
-                // same chance in onKeyDown().
-                if (consumeModifiers && mView.isSelectingText() &&
-                    mView.mClient.onTextInputWhileSelectingText(text, controlDown, altDown, shiftDown)) {
-                    return;
-                }
-                mView.stopTextSelectionMode();
-                for (int i = 0; i < textLengthInChars; i++) {
-                    // Include the epoch: a shortcut can even switch away and back (ABA).
-                    if (mView.mTermSession != targetSession || mInputSessionEpoch != targetEpoch || mClosed) return;
-                    char firstChar = text.charAt(i);
-                    int codePoint;
-                    if (Character.isHighSurrogate(firstChar)) {
-                        if (i + 1 < textLengthInChars && Character.isLowSurrogate(text.charAt(i + 1))) {
-                            codePoint = Character.toCodePoint(firstChar, text.charAt(++i));
-                        } else {
-                            // Unpaired high surrogate: emit replacement char without swallowing the next char.
-                            codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
-                        }
-                    } else if (Character.isLowSurrogate(firstChar)) {
-                        codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
-                    } else {
-                        codePoint = firstChar;
-                    }
-
-                    int unshiftedCodePoint = codePoint;
-                    // Check onKeyDown() for details.
-                    if (shiftDown)
-                        codePoint = Character.toUpperCase(codePoint);
-
-                    boolean ctrlHeld = false;
-                    if (codePoint == '\n' || codePoint == '\r') {
-                        // The AOSP keyboard and descendants send \n as text when the enter key is pressed,
-                        // instead of a key event like most other keyboard apps. A terminal expects \r for
-                        // the enter key, and must not misclassify it as synthetic Ctrl+M under Kitty/modifyOtherKeys.
-                        codePoint = '\r';
-                        unshiftedCodePoint = '\r';
-                    } else if (codePoint == '\t') {
-                        // Preserve Tab as '\t' rather than converting it into synthetic Ctrl+I.
-                        unshiftedCodePoint = '\t';
-                    } else if (codePoint <= 31 && codePoint != 27) {
-                        // E.g. penti keyboard for ctrl input.
-                        ctrlHeld = true;
-                        switch (codePoint) {
-                            case 31:
-                                codePoint = '_';
-                                break;
-                            case 30:
-                                codePoint = '^';
-                                break;
-                            case 29:
-                                codePoint = ']';
-                                break;
-                            case 28:
-                                codePoint = '\\';
-                                break;
-                            default:
-                                codePoint += 96;
-                                break;
-                        }
-                        unshiftedCodePoint = codePoint;
-                    }
-
-                    mView.inputCodePointInternal(TerminalView.KEY_EVENT_SOURCE_SOFT_KEYBOARD, codePoint, unshiftedCodePoint,
-                        ctrlHeld || controlDown, altDown, shiftDown, false);
-                }
-            }
-
         };
         return mInputConnection;
+    }
+
+    private interface ConnectionGuard {
+        boolean isCurrent();
+    }
+
+    /** ACTION_MULTIPLE delivered directly to the view has no originating InputConnection. */
+    boolean sendKeyCharacters(String text) {
+        return sendTextToTerminal(text, null);
+    }
+
+    /** Normalize C0 input from keyboards that send e.g. ETX instead of a Ctrl+C key event. */
+    private static int controlKeyFor(int codePoint) {
+        if (codePoint > 31 || codePoint == '\n' || codePoint == '\r' || codePoint == '\t' || codePoint == 27)
+            return -1;
+        if (codePoint == 0) return ' ';
+        // ^A..^Z and ^\, ^], ^^, ^_.
+        return codePoint < 27 ? 'a' + codePoint - 1 : '\\' + codePoint - 28;
+    }
+
+    private boolean sendTextToTerminal(String text, ConnectionGuard source) {
+        final TerminalSession targetSession = mView.mTermSession;
+        final long targetEpoch = mInputSessionEpoch;
+        if (targetSession == null || mView.mEmulator == null || text == null || text.isEmpty()) return false;
+
+        // Snapshot sticky modifiers once, preserving them for the following key when flushing
+        // an already-typed composition (e.g. ExtraKeys Shift+Enter).
+        final boolean consumeModifiers = !mIsFinishingComposingText;
+        final boolean controlDown = consumeModifiers && mView.mClient.readControlKey();
+        final boolean altDown = consumeModifiers && mView.mClient.readAltKey();
+        final boolean shiftDown = consumeModifiers && mView.mClient.readShiftKey();
+        if (consumeModifiers && mView.isSelectingText()) {
+            int key = text.length() == 1 ? controlKeyFor(text.charAt(0)) : -1;
+            if (mView.mClient.onTextInputWhileSelectingText(key < 0 ? text : String.valueOf((char) key),
+                controlDown || key >= 0, altDown, shiftDown)) return true;
+        }
+        // inputCodePointInternal clears an unhandled selection after flushing any composition.
+        for (int i = 0; i < text.length(); ) {
+            // A shortcut may close this connection or even switch away and back (ABA).
+            if (mView.mTermSession != targetSession || mInputSessionEpoch != targetEpoch ||
+                (source != null && !source.isCurrent())) break;
+            int codePoint = text.codePointAt(i);
+            i += Character.charCount(codePoint);
+            // AOSP keyboards send LF for Enter. Keep Enter and Tab distinct from synthetic
+            // Ctrl+M and Ctrl+I under Kitty/modifyOtherKeys.
+            if (codePoint == '\n') codePoint = '\r';
+            int key = controlKeyFor(codePoint);
+            if (key >= 0) codePoint = key;
+            int unshiftedCodePoint = codePoint;
+            if (shiftDown && key < 0) codePoint = Character.toUpperCase(codePoint);
+            mView.inputCodePointInternal(TerminalView.KEY_EVENT_SOURCE_SOFT_KEYBOARD, codePoint, unshiftedCodePoint,
+                controlDown || key >= 0, altDown, shiftDown, false);
+        }
+        return true;
     }
 
     /**
@@ -481,13 +461,19 @@ final class TerminalImeBridge {
      * {@link TerminalView#inputCodePoint} calls that committing makes.
      */
     void finalizeComposingIfActive() {
-        if (mInputConnection == null) return;
-        final Editable editable = mInputConnection.getEditable();
-        if (BaseInputConnection.getComposingSpanStart(editable) < 0) return;
-        mInputConnection.finishComposingText();
+        BaseInputConnection connection = mComposingInputConnection;
+        if (!hasComposingSpan(connection)) {
+            connection = mInputConnection;
+            if (!hasComposingSpan(connection)) return;
+        }
+        connection.finishComposingText();
         // Some IMEs keep the committed text in their own composing buffer, so restart the input
         // connection to make them drop it.
         mView.post(mView::restartInput);
+    }
+
+    private static boolean hasComposingSpan(BaseInputConnection connection) {
+        return connection != null && BaseInputConnection.getComposingSpanStart(connection.getEditable()) >= 0;
     }
 
     /**

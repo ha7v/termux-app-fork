@@ -206,11 +206,9 @@ public final class TerminalRenderer {
         final int columnWidthSinceLastRun = endColumn - startColumn;
         final int charsSinceLastRun = endIndex - startIndex;
         int cursorColor = insideCursor ? palette[TextStyle.COLOR_INDEX_CURSOR] : 0;
-        boolean invertCursorTextColor = insideCursor && cursorShape == TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK;
         drawTextRun(canvas, line, palette, heightOffset, startColumn, columnWidthSinceLastRun,
             startIndex, charsSinceLastRun, measuredWidthForRun,
-            cursorColor, cursorShape, style,
-            reverseVideo, insideSelection, invertCursorTextColor);
+            cursorColor, cursorShape, style, reverseVideo, insideSelection);
     }
 
     /**
@@ -236,6 +234,21 @@ public final class TerminalRenderer {
             chosen = colorContrastScore(palBg, cursorColor) >= colorContrastScore(palFg, cursorColor) ? palBg : palFg;
         }
         return chosen;
+    }
+
+    /** Final glyph paint color, after resolving palette indices and reverse video. */
+    static int glyphColor(int foreColor, int backColor, int cursor, int cursorStyle, int[] palette, int effect) {
+        // Dimming after choosing a contrasting color can make the glyph match the cursor exactly.
+        if (cursor != 0 && cursorStyle == TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK)
+            return chooseBlockCursorTextColor(foreColor, backColor, cursor, palette);
+        if ((effect & TextStyle.CHARACTER_ATTRIBUTE_DIM) == 0) return foreColor;
+
+        // Dim color handling used by libvte which in turn took it from xterm
+        // (https://bug735245.bugzilla-attachments.gnome.org/attachment.cgi?id=284267):
+        int red = ((foreColor >> 16) & 0xFF) * 2 / 3;
+        int green = ((foreColor >> 8) & 0xFF) * 2 / 3;
+        int blue = (foreColor & 0xFF) * 2 / 3;
+        return 0xFF000000 | (red << 16) | (green << 8) | blue;
     }
 
     private static long colorContrastScore(int c1, int c2) {
@@ -367,8 +380,7 @@ public final class TerminalRenderer {
 
     private void drawTextRun(Canvas canvas, char[] text, int[] palette, float y, int startColumn, int runWidthColumns,
                              int startCharIndex, int runWidthChars, float mes, int cursor, int cursorStyle,
-                             long textStyle, boolean globalReverseVideo, boolean insideSelection,
-                             boolean invertCursorTextColor) {
+                             long textStyle, boolean globalReverseVideo, boolean insideSelection) {
         int foreColor = TextStyle.decodeForeColor(textStyle);
         final int effect = TextStyle.decodeEffect(textStyle);
         int backColor = TextStyle.decodeBackColor(textStyle);
@@ -376,7 +388,6 @@ public final class TerminalRenderer {
         final boolean underline = (effect & TextStyle.CHARACTER_ATTRIBUTE_UNDERLINE) != 0;
         final boolean italic = (effect & TextStyle.CHARACTER_ATTRIBUTE_ITALIC) != 0;
         final boolean strikeThrough = (effect & TextStyle.CHARACTER_ATTRIBUTE_STRIKETHROUGH) != 0;
-        final boolean dim = (effect & TextStyle.CHARACTER_ATTRIBUTE_DIM) != 0;
 
         if ((foreColor & 0xff000000) != 0xff000000) {
             // Let bold have bright colors if applicable (one of the first 8):
@@ -393,9 +404,6 @@ public final class TerminalRenderer {
             int tmp = foreColor;
             foreColor = backColor;
             backColor = tmp;
-        }
-        if (invertCursorTextColor && cursor != 0) {
-            foreColor = chooseBlockCursorTextColor(foreColor, backColor, cursor, palette);
         }
 
         float left = startColumn * mFontWidth;
@@ -426,23 +434,11 @@ public final class TerminalRenderer {
         }
 
         if ((effect & TextStyle.CHARACTER_ATTRIBUTE_INVISIBLE) == 0) {
-            if (dim) {
-                int red = (0xFF & (foreColor >> 16));
-                int green = (0xFF & (foreColor >> 8));
-                int blue = (0xFF & foreColor);
-                // Dim color handling used by libvte which in turn took it from xterm
-                // (https://bug735245.bugzilla-attachments.gnome.org/attachment.cgi?id=284267):
-                red = red * 2 / 3;
-                green = green * 2 / 3;
-                blue = blue * 2 / 3;
-                foreColor = 0xFF000000 + (red << 16) + (green << 8) + blue;
-            }
-
             mTextPaint.setFakeBoldText(bold);
             mTextPaint.setUnderlineText(underline);
             mTextPaint.setTextSkewX(italic ? -0.35f : 0.f);
             mTextPaint.setStrikeThruText(strikeThrough);
-            mTextPaint.setColor(foreColor);
+            mTextPaint.setColor(glyphColor(foreColor, backColor, cursor, cursorStyle, palette, effect));
 
             // The text alignment is the default Paint.Align.LEFT.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

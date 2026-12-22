@@ -119,6 +119,8 @@ public final class TerminalView extends View {
      * {@link #autofill(AutofillValue)} by calling {@link #resetAutoFill()}.
      */
     private String[] mAutoFillHints = new String[0];
+    private boolean mAutofillRequestActive;
+    private long mAutofillRequestEpoch;
 
     private final boolean mAccessibilityEnabled;
 
@@ -169,6 +171,7 @@ public final class TerminalView extends View {
 
         final TerminalSession previousSession = mTermSession;
         final boolean shouldRestartInput = mImeBridge.onSessionReplacing(previousSession != null);
+        cancelRequestAutoFill();
 
         observeViewport(null);
         mTouchController.onSessionReplacing(previousSession != null);
@@ -495,6 +498,14 @@ public final class TerminalView extends View {
         return super.onKeyPreIme(keyCode, event);
     }
 
+    @Override
+    public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_UNKNOWN && event.getCharacters() != null) {
+            return mImeBridge.sendKeyCharacters(event.getCharacters());
+        }
+        return super.onKeyMultiple(keyCode, repeatCount, event);
+    }
+
     /**
      * Key presses in software keyboards will generally NOT trigger this listener, although some
      * may elect to do so in some situations. Do not rely on this to catch software key presses.
@@ -596,7 +607,10 @@ public final class TerminalView extends View {
         if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
             mClient.logInfo(LOG_TAG, "onKeyDown(keyCode=" + keyCode + ", isSystem()=" + event.isSystem() + ", event=" + event + ")");
         if (mEmulator == null) return true;
+        if (event.getAction() == KeyEvent.ACTION_MULTIPLE && keyCode == KeyEvent.KEYCODE_UNKNOWN)
+            return onKeyMultiple(keyCode, event.getRepeatCount(), event);
         final long inputEpoch = mImeBridge.getSessionEpoch();
+        final boolean isModifierKey = KeyEvent.isModifierKey(keyCode) || mClient.isVirtualModifierKey(keyCode, event);
         if (isSelectingText()) {
             // The client gets the key before any composing flush or selection clear, so Ctrl+C
             // copies the selection instead of committing pending IME text and sending SIGINT.
@@ -607,26 +621,22 @@ public final class TerminalView extends View {
             // Modifier keys do not produce input, so they must not clear the selection. Otherwise
             // the Ctrl of a hardware Ctrl+C (whose keydown arrives before the C keydown) would clear
             // the selection before the C key could copy it.
-            if (SelectionKeyPolicy.shouldClearSelection(keyCode, KeyEvent.isModifierKey(keyCode), event.getUnicodeChar(0)))
+            if (SelectionKeyPolicy.shouldClearSelection(keyCode, isModifierKey, event.getUnicodeChar(0)))
                 stopTextSelectionMode();
         }
         // Input from a hardware keyboard or the extra keys bar bypasses the IME, so commit an
         // in-progress composition first. Modifier keys must not, or pressing shift to compose a CJK
         // double consonant would commit the syllable in progress.
-        if (!flushComposingForBypassInput(inputEpoch, !KeyEvent.isModifierKey(keyCode))) return true;
+        if (!flushComposingForBypassInput(inputEpoch, !isModifierKey)) return true;
 
         if (mClient.onKeyDown(keyCode, event, mTermSession) || inputEpoch != mImeBridge.getSessionEpoch()) {
             invalidate();
             return true;
         } else if (event.isSystem() && (!mClient.shouldBackButtonBeMappedToEscape() || keyCode != KeyEvent.KEYCODE_BACK)) {
             return super.onKeyDown(keyCode, event);
-        } else if (event.getAction() == KeyEvent.ACTION_MULTIPLE && keyCode == KeyEvent.KEYCODE_UNKNOWN) {
-            cancelFling();
-            mEmulator.sendUserInput(event.getCharacters());
-            return true;
         } else if (keyCode == KeyEvent.KEYCODE_LANGUAGE_SWITCH) {
             return super.onKeyDown(keyCode, event);
-        } else if (KeyEvent.isModifierKey(keyCode)) {
+        } else if (isModifierKey) {
             // Bare modifier presses must not prematurely consume latched ExtraKeys modifiers.
             return false;
         }
@@ -645,7 +655,7 @@ public final class TerminalView extends View {
         if (shiftDown) keyMod |= KeyHandler.KEYMOD_SHIFT;
         if (event.isNumLockOn()) keyMod |= KeyHandler.KEYMOD_NUM_LOCK;
         // https://github.com/termux/termux-app/issues/731
-        if (!event.isFunctionPressed() && handleKeyCode(keyCode, keyMod)) {
+        if (!event.isFunctionPressed() && handleKeyCode(keyCode, keyMod, event)) {
             if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "handleKeyCode() took key event");
             return true;
         }
@@ -724,6 +734,11 @@ public final class TerminalView extends View {
 
         if (mTermSession == null) return;
         cancelFling();
+        // Character.isValidCodePoint() includes surrogate code units, which cannot be UTF-8 encoded.
+        if (codePoint >= Character.MIN_SURROGATE && codePoint <= Character.MAX_SURROGATE)
+            codePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
+        if (unshiftedCodePoint >= Character.MIN_SURROGATE && unshiftedCodePoint <= Character.MAX_SURROGATE)
+            unshiftedCodePoint = TerminalEmulator.UNICODE_REPLACEMENT_CHAR;
 
         // Snapshot modifiers once before any selection shortcut or composition flush.
         final long inputEpoch = mImeBridge.getSessionEpoch();
@@ -741,6 +756,10 @@ public final class TerminalView extends View {
 
         // Same as onKeyDown(), for input that does not go through a key event, like the extra keys bar.
         if (!flushComposingForBypassInput(inputEpoch, true)) return;
+        if (isSelectingText()) {
+            stopTextSelectionMode();
+            if (inputEpoch != mImeBridge.getSessionEpoch()) return;
+        }
 
         // Ensure cursor is shown when a key is pressed down like long hold on (arrow) keys
         if (mEmulator != null)
@@ -810,11 +829,15 @@ public final class TerminalView extends View {
 
     /** Input the specified keyCode if applicable and return if the input was consumed. */
     public boolean handleKeyCode(int keyCode, int keyMod) {
+        return handleKeyCode(keyCode, keyMod, null);
+    }
+
+    private boolean handleKeyCode(int keyCode, int keyMod, @Nullable KeyEvent event) {
         if (mEmulator == null) return false;
         // Ensure cursor is shown when a key is pressed down like long hold on (arrow) keys
         mEmulator.setCursorBlinkState(true);
 
-        if (handleKeyCodeAction(keyCode, keyMod))
+        if (handleKeyCodeAction(keyCode, keyMod, event))
             return true;
 
         TerminalEmulator term = mEmulator;
@@ -826,23 +849,22 @@ public final class TerminalView extends View {
     }
 
     public boolean handleKeyCodeAction(int keyCode, int keyMod) {
+        return handleKeyCodeAction(keyCode, keyMod, null);
+    }
+
+    private boolean handleKeyCodeAction(int keyCode, int keyMod, @Nullable KeyEvent event) {
         if (mEmulator == null || mEmulator.isAlternateBufferActive()) return false;
         int mods = keyMod & ~KeyHandler.KEYMOD_NUM_LOCK;
-        if (mods == KeyHandler.KEYMOD_SHIFT) {
-            if (keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_PAGE_DOWN) {
-                cancelFling();
-                scrollHistoryBy(keyCode == KeyEvent.KEYCODE_PAGE_UP ? -mEmulator.mRows : mEmulator.mRows);
-                return true;
-            }
-            if (keyCode == KeyEvent.KEYCODE_MOVE_HOME || keyCode == KeyEvent.KEYCODE_MOVE_END) {
-                return scrollToHistoryEdge(keyCode == KeyEvent.KEYCODE_MOVE_HOME);
-            }
-        } else if (mods == KeyHandler.KEYMOD_CTRL) {
-            if (keyCode == KeyEvent.KEYCODE_MOVE_HOME || keyCode == KeyEvent.KEYCODE_MOVE_END) {
-                return scrollToHistoryEdge(keyCode == KeyEvent.KEYCODE_MOVE_HOME);
-            }
-        }
-        return false;
+        boolean page = mods == KeyHandler.KEYMOD_SHIFT &&
+            (keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_PAGE_DOWN);
+        boolean edge = (mods == KeyHandler.KEYMOD_SHIFT || mods == KeyHandler.KEYMOD_CTRL) &&
+            (keyCode == KeyEvent.KEYCODE_MOVE_HOME || keyCode == KeyEvent.KEYCODE_MOVE_END);
+        if (!page && !edge) return false;
+        if (event != null && mClient.shouldBypassLocalScrollShortcut(keyCode, event, keyMod)) return false;
+        if (edge) return scrollToHistoryEdge(keyCode == KeyEvent.KEYCODE_MOVE_HOME);
+        cancelFling();
+        scrollHistoryBy(keyCode == KeyEvent.KEYCODE_PAGE_UP ? -mEmulator.mRows : mEmulator.mRows);
+        return true;
     }
 
     /**
@@ -995,6 +1017,11 @@ public final class TerminalView extends View {
         return mTermSession;
     }
 
+    /** Changes on session replacement or detach, even if the same session is later reattached. */
+    public long getInputSessionEpoch() {
+        return mImeBridge.getSessionEpoch();
+    }
+
     CharSequence getText() {
         if (mEmulator == null) return "";
         return mEmulator.getScreen().getSelectedText(0, mTopRow, mEmulator.mColumns - 1, mTopRow + mEmulator.mRows - 1);
@@ -1048,11 +1075,13 @@ public final class TerminalView extends View {
     @RequiresApi(api = Build.VERSION_CODES.O)
     @Override
     public void autofill(AutofillValue value) {
-        if (value.isText() && mEmulator != null) {
+        if (!mAutofillRequestActive) return;
+        // Consume the request before writing, including on reentrant or invalid callbacks.
+        boolean current = mAutofillRequestEpoch == mImeBridge.getSessionEpoch();
+        resetAutoFill();
+        if (current && mEmulator != null && value != null && value.isText()) {
             mEmulator.sendUserInput(value.getTextValue().toString());
         }
-
-        resetAutoFill();
     }
 
     @RequiresApi(api = Build.VERSION_CODES.O)
@@ -1081,6 +1110,7 @@ public final class TerminalView extends View {
 
     @RequiresApi(api = Build.VERSION_CODES.O)
     private synchronized void resetAutoFill() {
+        mAutofillRequestActive = false;
         // Restore none type so that AutoFill UI isn't shown anymore.
         mAutoFillType = AUTOFILL_TYPE_NONE;
         mAutoFillImportance = IMPORTANT_FOR_AUTOFILL_NO;
@@ -1138,25 +1168,29 @@ public final class TerminalView extends View {
                 mAutoFillImportance = IMPORTANT_FOR_AUTOFILL_YES;
                 // Update hints that will be returned by `getAutofillHints()` for which to show AutoFill UI.
                 mAutoFillHints = autoFillHints;
+                mAutofillRequestEpoch = mImeBridge.getSessionEpoch();
+                mAutofillRequestActive = true;
                 autofillManager.requestAutofill(this);
             }
         } catch (Exception e) {
+            resetAutoFill();
             mClient.logStackTraceWithMessage(LOG_TAG, "Failed to request Autofill", e);
         }
     }
 
     public synchronized void cancelRequestAutoFill() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        if (mAutoFillType == AUTOFILL_TYPE_NONE) return;
-
+        if (!mAutofillRequestActive) return;
+        mAutofillRequestActive = false;
         try {
             AutofillManager autofillManager = getAutoFillManagerService();
             if (autofillManager != null && autofillManager.isEnabled()) {
-                resetAutoFill();
                 autofillManager.cancel();
             }
         } catch (Exception e) {
             mClient.logStackTraceWithMessage(LOG_TAG, "Failed to cancel Autofill request", e);
+        } finally {
+            resetAutoFill();
         }
     }
 
@@ -1442,6 +1476,7 @@ public final class TerminalView extends View {
         mTouchController.stopScrollingAndFling();
         observeViewport(null);
         mImeBridge.onDetached();
+        cancelRequestAutoFill();
         mTouchController.onDetached();
 
         if (mTextSelectionCursorController != null) {

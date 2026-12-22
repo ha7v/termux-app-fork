@@ -554,22 +554,33 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         return handleVirtualKeys(keyCode, e, false);
     }
 
+    @Override
+    public boolean shouldBypassLocalScrollShortcut(int keyCode, KeyEvent event, int keyMod) {
+        // A match that reached the view deliberately yielded to the terminal. Reuse the
+        // effective modifiers; peeking here would miss a latch already read by TerminalView.
+        return !mVirtualFnKeyDown && findMatchingShortcutForKeyEvent(keyCode, event,
+            (keyMod & KeyHandler.KEYMOD_CTRL) != 0, (keyMod & KeyHandler.KEYMOD_ALT) != 0,
+            (keyMod & KeyHandler.KEYMOD_SHIFT) != 0) != null;
+    }
+
+    @Override
+    public boolean isVirtualModifierKey(int keyCode, KeyEvent event) {
+        if (keyCode != KeyEvent.KEYCODE_VOLUME_DOWN && keyCode != KeyEvent.KEYCODE_VOLUME_UP) return false;
+        if (mActivity.getProperties().areVirtualVolumeKeysDisabled()) return false;
+        // Do not steal dedicated buttons from a full external keyboard.
+        InputDevice inputDevice = event.getDevice();
+        return inputDevice == null || inputDevice.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC;
+    }
+
     /** Handle dedicated volume buttons as virtual keys if applicable. */
     private boolean handleVirtualKeys(int keyCode, KeyEvent event, boolean down) {
-        InputDevice inputDevice = event.getDevice();
-        if (mActivity.getProperties().areVirtualVolumeKeysDisabled()) {
-            return false;
-        } else if (inputDevice != null && inputDevice.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
-            // Do not steal dedicated buttons from a full external keyboard.
-            return false;
-        } else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+        if (!isVirtualModifierKey(keyCode, event)) return false;
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             mVirtualControlKeyDown = down;
-            return true;
-        } else if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+        } else {
             mVirtualFnKeyDown = down;
-            return true;
         }
-        return false;
+        return true;
     }
 
 

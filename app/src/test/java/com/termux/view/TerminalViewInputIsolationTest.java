@@ -11,6 +11,9 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.autofill.AutofillManager;
+import android.view.autofill.AutofillValue;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -21,17 +24,23 @@ import com.termux.app.TermuxActivity;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.app.terminal.io.TerminalToolbarViewPager;
+import com.termux.shared.termux.extrakeys.ExtraKeyButton;
+import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP;
+import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
 import com.termux.shared.termux.terminal.TermuxTerminalViewClientBase;
+import com.termux.shared.termux.terminal.io.TerminalExtraKeys;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalViewTestSession;
 
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
@@ -124,6 +133,84 @@ public class TerminalViewInputIsolationTest {
             view.attachSession(session);
             view.mEmulator = session.getEmulator();
         }
+
+        void clickExtraKey(String key, boolean macro) throws Exception {
+            ExtraKeyButton button = new ExtraKeyButton(new JSONObject().put(macro ? "macro" : "key", key),
+                ExtraKeysConstants.EXTRA_KEY_DISPLAY_MAPS.DEFAULT_CHAR_DISPLAY, ExtraKeysConstants.CONTROL_CHARS_ALIASES);
+            new TerminalExtraKeys(view).onExtraKeyButtonClick(null, button, null);
+        }
+
+        void selectFirstWord() {
+            view.getTextSelectionCursorController().setDragSelection(0, 0, 4, 0);
+            view.getTextSelectionCursorController().finishDragSelection();
+            assertTrue(view.isSelectingText());
+        }
+    }
+
+    @Test
+    public void extraKeysTextAndMacrosStopAtFirstSwitchEvenOnAba() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session(), second = f.session();
+        for (boolean aba : new boolean[]{false, true}) {
+            for (boolean macro : new boolean[]{false, true}) {
+                f.attach(first);
+                long epoch = f.view.getInputSessionEpoch();
+                f.view.setTerminalViewClient(new TermuxTerminalViewClientBase() {
+                    @Override public boolean onCodePoint(int codePoint, boolean ctrl, TerminalSession session) {
+                        assertSame(first, session);
+                        if (codePoint != 'x') return false;
+                        f.attach(second);
+                        if (aba) f.attach(first);
+                        return false;
+                    }
+                });
+                f.clickExtraKey(macro ? "a x ENTER tail" : "ax😀tail", macro);
+                assertSame(aba ? first : second, f.view.getCurrentSession());
+                assertTrue(f.view.getInputSessionEpoch() > epoch);
+                assertEquals("a", drain(first));
+                assertEquals("", drain(second));
+            }
+        }
+    }
+
+    @Test
+    public void extraKeysAndDirectCodePointsReplaceOnlyUnpairedSurrogates() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+        f.clickExtraKey("\ud800a\udc00b😀\ud800", false);
+        f.view.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, '\udc00', false, false);
+        f.view.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, '\ud800', false, false);
+        assertEquals("\ufffda\ufffdb😀\ufffd\ufffd\ufffd", drain(session));
+    }
+
+    @Test
+    public void rawImeEtxCopiesSelectionAndPlainExtraKeyClearsIt() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+        StringBuilder copies = new StringBuilder();
+        session.updateTerminalSessionClient(new TermuxTerminalSessionClientBase() {
+            @Override public void onCopyTextToClipboard(TerminalSession session, String text) {
+                copies.append(text);
+            }
+        });
+        byte[] content = "hello world".getBytes(StandardCharsets.UTF_8);
+        session.getEmulator().append(content, content.length);
+        InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+        f.selectFirstWord();
+        assertTrue(connection.commitText("\u0003", 1));
+        assertEquals("hello", copies.toString());
+        assertFalse(f.view.isSelectingText());
+        assertEquals("", drain(session));
+        assertTrue(connection.commitText("\u0003", 1));
+        assertEquals("\u0003", drain(session));
+
+        f.selectFirstWord();
+        f.clickExtraKey("/", false);
+        assertEquals("/", drain(session));
+        assertFalse(f.view.isSelectingText());
+        assertEquals("hello", copies.toString());
     }
 
     @Test
@@ -203,6 +290,99 @@ public class TerminalViewInputIsolationTest {
         ShadowLooper.idleMainLooper();
         assertEquals("", drain(first));
         assertEquals("", drain(second));
+    }
+
+    @Test
+    public void imeMultipleAndMappedBackDispatchSynchronouslyBeforeSwitch() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session(), second = f.session();
+        f.attach(first);
+        f.view.setTerminalViewClient(new TermuxTerminalViewClientBase() {
+            @Override public boolean shouldBackButtonBeMappedToEscape() { return true; }
+        });
+        InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(connection.setComposingText("ni", 1));
+        KeyEvent text = new KeyEvent(0, "\ud800中😀", 0, 0);
+        assertTrue(connection.sendKeyEvent(text));
+        assertEquals("ni\ufffd中😀", drain(first));
+        assertTrue(f.view.dispatchKeyEvent(text));
+        assertEquals("\ufffd中😀", drain(first));
+        KeyEvent repeated = new KeyEvent(0, 0, KeyEvent.ACTION_MULTIPLE, KeyEvent.KEYCODE_DPAD_UP, 2);
+        assertTrue(connection.sendKeyEvent(repeated));
+        assertEquals("\033[A\033[A", drain(first));
+
+        KeyEvent back = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK);
+        f.selectFirstWord();
+        assertTrue(connection.sendKeyEvent(back));
+        assertFalse(f.view.isSelectingText());
+        assertEquals("", drain(first));
+        assertTrue(connection.sendKeyEvent(back));
+        assertTrue(connection.sendKeyEvent(KeyEvent.changeAction(back, KeyEvent.ACTION_UP)));
+        assertEquals("\033", drain(first));
+        f.attach(second);
+        assertFalse(connection.sendKeyEvent(back));
+        assertFalse(connection.sendKeyEvent(repeated));
+        assertFalse(connection.sendKeyEvent(text));
+        ShadowLooper.idleMainLooper();
+        assertEquals("", drain(first));
+        assertEquals("", drain(second));
+    }
+
+    @Test
+    public void imeMultipleStopsBeforeKeyUpAndRemainingRepeatsAfterAba() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session(), second = f.session();
+        f.attach(first);
+        StringBuilder events = new StringBuilder();
+        f.view.setTerminalViewClient(new TermuxTerminalViewClientBase() {
+            @Override public boolean onKeyDown(int keyCode, KeyEvent event, TerminalSession session) {
+                events.append('d');
+                f.attach(second);
+                f.attach(first);
+                return false;
+            }
+            @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
+                events.append('u');
+                return false;
+            }
+        });
+        InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(connection.sendKeyEvent(new KeyEvent(0, 0, KeyEvent.ACTION_MULTIPLE, KeyEvent.KEYCODE_ENTER, 3)));
+        assertEquals("d", events.toString());
+        assertEquals("", drain(first));
+        assertEquals("", drain(second));
+    }
+
+    @Test
+    public void imeDeleteAndKeyRepeatBudgetsBoundBothDirectionsAndSkipExitedSession() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+        int[] calls = new int[1];
+        f.view.setTerminalViewClient(new TermuxTerminalViewClientBase() {
+            @Override public boolean onKeyDown(int keyCode, KeyEvent event, TerminalSession session) {
+                // Fail fast if the limit ever regresses instead of hanging this test for 2^31 keys.
+                calls[0]++;
+                assertTrue(calls[0] <= TerminalImeBridge.MAX_SURROUNDING_DELETE_LENGTH);
+                return false;
+            }
+        });
+        InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(connection.deleteSurroundingText(Integer.MAX_VALUE, 0));
+        assertEquals(TerminalImeBridge.MAX_SURROUNDING_DELETE_LENGTH, drain(session).length());
+        calls[0] = 0;
+        assertTrue(connection.deleteSurroundingTextInCodePoints(-1, Integer.MAX_VALUE));
+        assertEquals(TerminalImeBridge.MAX_SURROUNDING_DELETE_LENGTH * "\033[3~".length(), drain(session).length());
+        calls[0] = 0;
+        assertTrue(connection.sendKeyEvent(new KeyEvent(0, 0, KeyEvent.ACTION_MULTIPLE,
+            KeyEvent.KEYCODE_ENTER, Integer.MAX_VALUE)));
+        assertEquals(TerminalImeBridge.MAX_KEY_REPEATS, drain(session).length());
+        assertTrue(connection.sendKeyEvent(new KeyEvent(0, 0, KeyEvent.ACTION_MULTIPLE, KeyEvent.KEYCODE_ENTER, 0)));
+        assertEquals("\r", drain(session));
+        calls[0] = 0;
+        setField(session, "mShellPid", -1);
+        assertTrue(connection.deleteSurroundingText(1, 1));
+        assertEquals(0, calls[0]);
     }
 
     @Test
@@ -292,6 +472,61 @@ public class TerminalViewInputIsolationTest {
         InputConnection fresh = f.view.onCreateInputConnection(new EditorInfo());
         assertTrue(fresh.commitText("ok", 1));
         assertEquals("ok", drain(first));
+    }
+
+    @Test
+    @Config(sdk = 28)
+    public void autofillRequiresAnActiveOneShotRequestInTheSameEpoch() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession first = f.session(), second = f.session();
+        f.attach(first);
+        AutofillManager manager = f.view.getAutoFillManagerService();
+        Shadows.shadowOf(manager).setEnabled(true);
+        AutofillValue value = AutofillValue.forText("sample");
+        f.view.autofill(value);
+        assertEquals("", drain(first));
+        f.view.requestAutoFillUsername();
+        assertEquals(View.AUTOFILL_TYPE_TEXT, f.view.getAutofillType());
+        f.view.autofill(value);
+        f.view.autofill(value);
+        assertEquals("sample", drain(first));
+
+        f.view.requestAutoFillPassword();
+        assertEquals(View.AUTOFILL_TYPE_TEXT, f.view.getAutofillType());
+        f.attach(second);
+        assertEquals(View.AUTOFILL_TYPE_NONE, f.view.getAutofillType());
+        f.view.autofill(value);
+        assertEquals("", drain(second));
+        f.attach(first);
+        f.view.autofill(value);
+        assertEquals("", drain(first));
+
+        f.view.requestAutoFillUsername();
+        Shadows.shadowOf(manager).setEnabled(false);
+        f.view.cancelRequestAutoFill();
+        assertEquals(View.AUTOFILL_TYPE_NONE, f.view.getAutofillType());
+        f.view.autofill(value);
+        Shadows.shadowOf(manager).setEnabled(true);
+        f.view.requestAutoFillPassword();
+        f.view.onDetachedFromWindow();
+        assertEquals(View.AUTOFILL_TYPE_NONE, f.view.getAutofillType());
+        f.view.autofill(value);
+        assertEquals("", drain(first));
+    }
+
+    @Test
+    public void newerConnectionCannotOrphanCompositionWhenExtraKeysEnterBypassesIme() throws Exception {
+        Fixture f = new Fixture();
+        TerminalSession session = f.session();
+        f.attach(session);
+        InputConnection first = f.view.onCreateInputConnection(new EditorInfo());
+        assertTrue(first.setComposingText("ni", 1));
+        InputConnection second = f.view.onCreateInputConnection(new EditorInfo());
+        f.clickExtraKey("ENTER", false);
+        first.closeConnection();
+        assertEquals("ni\r", drain(session));
+        assertTrue(second.commitText("ok", 1));
+        assertEquals("ok", drain(session));
     }
 
     @Test
@@ -509,9 +744,7 @@ public class TerminalViewInputIsolationTest {
 
         InputConnection connection = f.view.onCreateInputConnection(new EditorInfo());
         assertTrue(connection.setComposingText("x", 1));
-        f.view.getTextSelectionCursorController().setDragSelection(0, 0, 4, 0);
-        f.view.getTextSelectionCursorController().finishDragSelection();
-        assertTrue(f.view.isSelectingText());
+        f.selectFirstWord();
 
         KeyEvent ctrlC = new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C, 0, KeyEvent.META_CTRL_ON);
         assertTrue(f.view.onKeyDown(KeyEvent.KEYCODE_C, ctrlC));
@@ -521,9 +754,7 @@ public class TerminalViewInputIsolationTest {
 
         // Direct code-point path (ExtraKeys Ctrl+C) must also copy before flushing IME composition.
         assertTrue(connection.setComposingText("y", 1));
-        f.view.getTextSelectionCursorController().setDragSelection(0, 0, 4, 0);
-        f.view.getTextSelectionCursorController().finishDragSelection();
-        assertTrue(f.view.isSelectingText());
+        f.selectFirstWord();
         f.view.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_VIRTUAL_KEYBOARD, 'c', 'c', true, false, false);
         assertFalse(f.view.isSelectingText());
         assertEquals("ExtraKeys Ctrl+C while selecting must copy without committing composing text or sending ^C",

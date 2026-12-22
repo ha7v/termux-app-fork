@@ -94,6 +94,19 @@ public interface TerminalViewClient {
 
 
 
+    /** Whether this key acts as a modifier without producing input. Must not change modifier state. */
+    default boolean isVirtualModifierKey(int keyCode, KeyEvent event) {
+        return false;
+    }
+
+    /**
+     * Whether a client binding declined the key for terminal passthrough. The effective
+     * {@link com.termux.terminal.KeyHandler} modifiers include already-consumed sticky keys.
+     */
+    default boolean shouldBypassLocalScrollShortcut(int keyCode, KeyEvent event, int keyMod) {
+        return false;
+    }
+
     boolean onKeyDown(int keyCode, KeyEvent e, TerminalSession session);
 
     /**

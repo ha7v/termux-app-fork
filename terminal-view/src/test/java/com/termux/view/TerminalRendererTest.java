@@ -133,6 +133,29 @@ public class TerminalRendererTest {
     }
 
     @Test
+    public void dimCannotDarkenBlockCursorGlyphIntoTheCursorColor() {
+        TerminalEmulator emulator = new TerminalEmulator(NOOP_OUTPUT, 10, 4, 10, 20, 20, null);
+        byte[] input = ("\033]12;#aaaaaa\033\\\033[2 q" +
+            "\033[2;38;2;255;255;255;48;2;119;119;119mX\b").getBytes(StandardCharsets.UTF_8);
+        emulator.append(input, input.length);
+
+        long style = emulator.getScreen().getStyleAt(0, 0);
+        int fore = TextStyle.decodeForeColor(style), back = TextStyle.decodeBackColor(style);
+        int effect = TextStyle.decodeEffect(style);
+        int[] palette = emulator.mColors.mCurrentColors;
+        int cursor = palette[TextStyle.COLOR_INDEX_CURSOR];
+        assertEquals(0xFFAAAAAA, cursor);
+        assertEquals(TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK, emulator.getCursorStyle());
+        assertEquals(0xFFFFFFFF, TerminalRenderer.glyphColor(fore, back, cursor,
+            emulator.getCursorStyle(), palette, effect));
+        // The very same SGR 2 foreground must remain dim outside a solid block.
+        assertEquals(0xFFAAAAAA, TerminalRenderer.glyphColor(fore, back, 0,
+            emulator.getCursorStyle(), palette, effect));
+        assertEquals(0xFFAAAAAA, TerminalRenderer.glyphColor(fore, back, cursor,
+            TerminalEmulator.TERMINAL_CURSOR_STYLE_BAR, palette, effect));
+    }
+
+    @Test
     public void bitmapOverlayColorAppliesSemiTransparentAlphaAndPreservesRgb() {
         assertEquals(0x66AABBCC, TerminalRenderer.bitmapOverlayColor(0xFFAABBCC));
         assertEquals(0x66123456, TerminalRenderer.bitmapOverlayColor(0x00123456));

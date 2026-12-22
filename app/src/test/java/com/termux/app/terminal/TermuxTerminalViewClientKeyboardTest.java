@@ -7,10 +7,13 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.app.Application;
+import android.view.KeyEvent;
 import android.view.View;
 
+import com.termux.app.TermuxActivity;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
 import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.TERMUX_APP;
+import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.view.KeyboardUtils;
 import com.termux.view.TerminalViewClient;
 
@@ -21,6 +24,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -28,6 +32,27 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RunWith(RobolectricTestRunner.class)
 @Config(application = Application.class)
 public class TermuxTerminalViewClientKeyboardTest {
+
+    @Test
+    public void virtualVolumeModifierQueriesNeverChangeHeldState() {
+        TermuxActivity activity = Robolectric.buildActivity(TermuxActivity.class).get();
+        ReflectionHelpers.setField(activity, "mProperties", TermuxAppSharedProperties.init(RuntimeEnvironment.getApplication()));
+        TermuxTerminalViewClient client = new TermuxTerminalViewClient(activity, null);
+        KeyEvent ctrl = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN);
+        KeyEvent fn = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP);
+        assertTrue(client.isVirtualModifierKey(ctrl.getKeyCode(), ctrl));
+        assertTrue(client.isVirtualModifierKey(fn.getKeyCode(), fn));
+        assertFalse(client.isVirtualModifierKey(KeyEvent.KEYCODE_C, new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C)));
+        assertFalse(client.mVirtualControlKeyDown);
+        assertFalse(client.mVirtualFnKeyDown);
+
+        assertTrue(client.onKeyDown(ctrl.getKeyCode(), ctrl, null));
+        KeyEvent up = KeyEvent.changeAction(ctrl, KeyEvent.ACTION_UP);
+        assertTrue(client.isVirtualModifierKey(up.getKeyCode(), up));
+        assertTrue(client.mVirtualControlKeyDown);
+        assertTrue(client.onKeyUp(up.getKeyCode(), up));
+        assertFalse(client.mVirtualControlKeyDown);
+    }
 
     @Test
     public void keyboardModeFallsBackToLegacyPropertyUntilExplicitlySet() {
