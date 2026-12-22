@@ -13,7 +13,7 @@ import java.util.Arrays;
 /// #### Supported
 /// - Byte Orders: Little-Endian (`II`) and Big-Endian (`MM`)
 /// - Compression: Uncompressed (`1`), JPEG (`7`, including `JPEGTables` tag `347`), and PackBits (`32773`)
-/// - Samples & Bit Depths:
+/// - Samples & Bit Depths (unsigned integer, `SampleFormat=1` or omitted):
 ///   - 1, 2, 4, 8, and 16-bit bilevel/grayscale (`SamplesPerPixel=1`, `PhotometricInterpretation=0|1`)
 ///   - 8 and 16-bit grayscale with extra/alpha channel (`SamplesPerPixel=2`, `PhotometricInterpretation=0|1`;
 ///     uncompressed/PackBits)
@@ -49,7 +49,7 @@ public class TiffImage {
     private static final int COMPRESSION_JPEG = 7;
     private static final int COMPRESSION_PACKBITS = 32773;
 
-    /** Maximum decoded output ARGB_8888 pixel buffer size (32 MiB), aligned with TerminalBitmap. */
+    /** Maximum decoded output Bitmap pixel size (32 MiB), aligned with TerminalBitmap. */
     public static final long MAX_OUTPUT_PIXEL_BYTES = 32L * 1024L * 1024L;
 
     /** Maximum output Bitmap width or height (32766 px), aligned with Android Canvas and TerminalBitmap. */
@@ -73,7 +73,7 @@ public class TiffImage {
     /** Maximum entries allowed in StripOffsets / StripByteCounts (128K strips -> <= 1 MiB combined). */
     public static final int MAX_STRIP_COUNT = 131_072;
 
-    /** Maximum entries allowed in BitsPerSample or ExtraSamples. */
+    /** Maximum entries allowed in BitsPerSample, ExtraSamples or SampleFormat. */
     public static final int MAX_SAMPLES_TAG_COUNT = 16;
 
     /** Maximum byte length allowed for JPEGTables tag 347 (1 MiB). */
@@ -201,6 +201,7 @@ public class TiffImage {
         int extraSampleType = -1; // unset (-1), unspecified (0), associated alpha (1), unassociated alpha (2).
 
         int[] bitsPerSample = null;
+        int[] sampleFormat = null;
         int[] stripOffsets = null;
         int[] stripByteCounts = null;
         int jpegTablesOffset = -1;
@@ -257,6 +258,9 @@ public class TiffImage {
                         extraSampleType = extraSamples[0];
                     }
                     break;
+                case 339: // SampleFormat
+                    sampleFormat = readIntValues(tiff, type, count, valueFieldPos, rawValueOrOffset, length, MAX_SAMPLES_TAG_COUNT, "SampleFormat");
+                    break;
                 case 347: // JPEGTables
                     if (count > 0) {
                         int localOffset = resolveByteSliceOffset(type, count, valueFieldPos, rawValueOrOffset, length, MAX_JPEG_TABLES_BYTES, "JPEGTables");
@@ -294,6 +298,26 @@ public class TiffImage {
                 "Unsupported SamplesPerPixel",
                 "samplesPerPixel", samplesPerPixel
             ));
+        }
+
+        // TIFF 6.0 defaults every channel to unsigned integer when SampleFormat is absent.
+        if (sampleFormat != null) {
+            if (sampleFormat.length != 1 && sampleFormat.length != samplesPerPixel) {
+                throw new IllegalArgumentException(getErrorMessage(
+                    "SampleFormat count does not match SamplesPerPixel",
+                    "sampleFormatLength", sampleFormat.length,
+                    "samplesPerPixel", samplesPerPixel
+                ));
+            }
+            for (int i = 0; i < sampleFormat.length; i++) {
+                if (sampleFormat[i] != 1) {
+                    throw new IllegalArgumentException(getErrorMessage(
+                        "Unsupported SampleFormat (only unsigned integers are supported)",
+                        "index", i,
+                        "value", sampleFormat[i]
+                    ));
+                }
+            }
         }
 
         if (planarConfiguration != 1) {
@@ -414,45 +438,84 @@ public class TiffImage {
             ));
         }
 
-        long pixelCount = checkedMultiplyLong(outWidth, outHeight, "output pixel count");
-        long outputPixelBytes = checkedMultiplyLong(pixelCount, 4L, "output bitmap size");
-        if (pixelCount <= 0 || pixelCount > Integer.MAX_VALUE || outputPixelBytes > MAX_OUTPUT_PIXEL_BYTES) {
-            throw new IllegalArgumentException(getErrorMessage(
-                "Output image exceeds memory budget",
-                "outWidth", outWidth,
-                "outHeight", outHeight,
-                "outputPixelBytes", outputPixelBytes,
-                "maxOutputPixelBytes", MAX_OUTPUT_PIXEL_BYTES
-            ));
-        }
-
+        DecodeOutput output = new DecodeOutput(outWidth, outHeight, preferredConfig);
         long tiffStart = offset;
         long tiffEnd = (long) offset + length;
 
-        if (compression == COMPRESSION_JPEG) {
-            return decodeJpegStrips(image, tiffStart, tiffEnd,
-                width, height, rowsPerStrip,
-                stripOffsets, stripByteCounts, jpegTablesOffset, jpegTablesLength,
-                photometric, samplesPerPixel, sampleSize, outWidth, outHeight, outputPixelBytes, preferredConfig);
-        }
+        try {
+            if (compression == COMPRESSION_JPEG) {
+                return decodeJpegStrips(image, tiffStart, tiffEnd,
+                    width, height, rowsPerStrip,
+                    stripOffsets, stripByteCounts, jpegTablesOffset, jpegTablesLength,
+                    photometric, samplesPerPixel, sampleSize, output);
+            }
 
-        int rowStrideBytes = computeRowStrideBytes(width, samplesPerPixel, bitDepth);
-        boolean lsbFirst = (fillOrder == 2);
-        boolean isBigEndian = (tiff.order() == ByteOrder.BIG_ENDIAN);
+            int rowStrideBytes = computeRowStrideBytes(width, samplesPerPixel, bitDepth);
+            boolean lsbFirst = (fillOrder == 2);
+            boolean isBigEndian = (tiff.order() == ByteOrder.BIG_ENDIAN);
 
-        if (compression == COMPRESSION_NONE) {
-            return decodeUncompressedStrips(image, tiffStart, tiffEnd,
+            if (compression == COMPRESSION_NONE) {
+                return decodeUncompressedStrips(image, tiffStart, tiffEnd,
+                    height, rowsPerStrip, stripOffsets, stripByteCounts,
+                    rowStrideBytes, samplesPerPixel, bitDepth, photometric,
+                    useAlphaChannel, isPremultipliedAlpha, isBigEndian, lsbFirst,
+                    sampleSize, output);
+            }
+
+            return decodePackBitsStrips(image, tiffStart, tiffEnd,
                 height, rowsPerStrip, stripOffsets, stripByteCounts,
                 rowStrideBytes, samplesPerPixel, bitDepth, photometric,
                 useAlphaChannel, isPremultipliedAlpha, isBigEndian, lsbFirst,
-                sampleSize, outWidth, outHeight, (int) pixelCount, preferredConfig);
+                sampleSize, output);
+        } catch (Throwable t) {
+            if (output.finalBitmap != null) output.finalBitmap.recycle();
+            throw t;
+        }
+    }
+
+    /** Owns the unpublished Bitmap and its one reusable ARGB row, allocated only after strip preflight. */
+    private static final class DecodeOutput {
+        final int outWidth;
+        final int outHeight;
+        final Bitmap.Config targetConfig;
+        final long bitmapBytes;
+        final long liveBytes;
+        Bitmap finalBitmap;
+        private int[] outRowBuffer;
+
+        DecodeOutput(int outWidth, int outHeight, Bitmap.Config preferredConfig) {
+            this.outWidth = outWidth;
+            this.outHeight = outHeight;
+            targetConfig = (preferredConfig == Bitmap.Config.RGB_565) ? Bitmap.Config.RGB_565 : Bitmap.Config.ARGB_8888;
+            long pixelCount = checkedMultiplyLong(outWidth, outHeight, "output pixel count");
+            bitmapBytes = checkedMultiplyLong(pixelCount, targetConfig == Bitmap.Config.RGB_565 ? 2L : 4L,
+                "output bitmap size");
+            long outRowBytes = (long) outWidth * 4L;
+            liveBytes = bitmapBytes + outRowBytes;
+            if (bitmapBytes > MAX_OUTPUT_PIXEL_BYTES || liveBytes > MAX_LIVE_DECODE_BYTES) {
+                throw new IllegalArgumentException(getErrorMessage(
+                    "Output image exceeds memory budget",
+                    "outWidth", outWidth,
+                    "outHeight", outHeight,
+                    "outputBitmapBytes", bitmapBytes,
+                    "outRowBytes", outRowBytes,
+                    "maxOutputPixelBytes", MAX_OUTPUT_PIXEL_BYTES,
+                    "maxLiveDecodeBytes", MAX_LIVE_DECODE_BYTES
+                ));
+            }
         }
 
-        return decodePackBitsStrips(image, tiffStart, tiffEnd,
-            height, rowsPerStrip, stripOffsets, stripByteCounts,
-            rowStrideBytes, samplesPerPixel, bitDepth, photometric,
-            useAlphaChannel, isPremultipliedAlpha, isBigEndian, lsbFirst,
-            sampleSize, outWidth, outHeight, (int) pixelCount, outputPixelBytes, preferredConfig);
+        int[] rowBuffer() {
+            if (outRowBuffer == null) {
+                outRowBuffer = new int[outWidth];
+                finalBitmap = Bitmap.createBitmap(outWidth, outHeight, targetConfig);
+            }
+            return outRowBuffer;
+        }
+
+        void writeRow(int dstY) {
+            finalBitmap.setPixels(outRowBuffer, 0, outWidth, 0, dstY, outWidth, 1);
+        }
     }
 
     private static Bitmap decodeUncompressedStrips(byte[] image, long tiffStart, long tiffEnd,
@@ -461,8 +524,7 @@ public class TiffImage {
                                                    int rowStrideBytes, int samplesPerPixel, int bitDepth,
                                                    int photometric, boolean useAlphaChannel,
                                                    boolean isPremultipliedAlpha, boolean isBigEndian,
-                                                   boolean lsbFirst, int sampleSize, int outWidth, int outHeight,
-                                                   int pixelCount, Bitmap.Config preferredConfig) {
+                                                   boolean lsbFirst, int sampleSize, DecodeOutput output) {
         // Pre-validate strip bounds and row coverage before allocating the output pixel buffer.
         int plannedRows = 0;
         for (int s = 0; s < stripOffsets.length && plannedRows < height; s++) {
@@ -493,7 +555,7 @@ public class TiffImage {
             ));
         }
 
-        int[] pixels = new int[pixelCount];
+        int[] outRowBuffer = output.rowBuffer();
         int maxSampleValue = (1 << bitDepth) - 1;
         int srcRow = 0;
 
@@ -507,18 +569,18 @@ public class TiffImage {
             for (int row = firstSampleOffset; row < rowsToRead; row += sampleSize) {
                 int srcY = srcRow + row;
                 int dstY = srcY / sampleSize;
-                int dstRowOffset = dstY * outWidth;
                 int rowBase = (int) (stripStartLong + (long) row * rowStrideBytes);
 
-                decodeSampledRow(image, rowBase, pixels, dstRowOffset, outWidth, sampleSize,
+                decodeSampledRow(image, rowBase, outRowBuffer, sampleSize,
                     samplesPerPixel, bitDepth, maxSampleValue, photometric,
                     useAlphaChannel, isPremultipliedAlpha, isBigEndian, lsbFirst);
+                output.writeRow(dstY);
             }
 
             srcRow += rowsToRead;
         }
 
-        return createFinalBitmap(pixels, outWidth, outHeight, preferredConfig);
+        return output.finalBitmap;
     }
 
     private static int resolveUncompressedStripRows(int stripIndex, int stripByteCount, int rowStrideBytes,
@@ -570,9 +632,7 @@ public class TiffImage {
                                                int rowStrideBytes, int samplesPerPixel, int bitDepth,
                                                int photometric, boolean useAlphaChannel,
                                                boolean isPremultipliedAlpha, boolean isBigEndian,
-                                               boolean lsbFirst, int sampleSize, int outWidth, int outHeight,
-                                               int pixelCount, long outputPixelBytes,
-                                               Bitmap.Config preferredConfig) {
+                                               boolean lsbFirst, int sampleSize, DecodeOutput output) {
         if (rowStrideBytes > MAX_ROW_BUFFER_BYTES) {
             throw new IllegalArgumentException(getErrorMessage(
                 "PackBits row buffer exceeds memory budget",
@@ -581,11 +641,11 @@ public class TiffImage {
             ));
         }
 
-        long liveDecodeBytes = outputPixelBytes + rowStrideBytes;
+        long liveDecodeBytes = output.liveBytes + rowStrideBytes;
         if (liveDecodeBytes > MAX_LIVE_DECODE_BYTES) {
             throw new IllegalArgumentException(getErrorMessage(
                 "PackBits live memory exceeds budget",
-                "outputPixelBytes", outputPixelBytes,
+                "outputLiveBytes", output.liveBytes,
                 "rowStrideBytes", rowStrideBytes,
                 "liveDecodeBytes", liveDecodeBytes,
                 "maxLiveDecodeBytes", MAX_LIVE_DECODE_BYTES
@@ -634,7 +694,7 @@ public class TiffImage {
             ));
         }
 
-        int[] pixels = new int[pixelCount];
+        int[] outRowBuffer = output.rowBuffer();
         byte[] rowBuffer = new byte[rowStrideBytes];
         PackBitsStripReader reader = new PackBitsStripReader();
         int maxSampleValue = (1 << bitDepth) - 1;
@@ -662,25 +722,25 @@ public class TiffImage {
 
                 reader.readBytes(rowBuffer, rowStrideBytes);
                 int dstY = srcY / sampleSize;
-                int dstRowOffset = dstY * outWidth;
-                decodeSampledRow(rowBuffer, 0, pixels, dstRowOffset, outWidth, sampleSize,
+                decodeSampledRow(rowBuffer, 0, outRowBuffer, sampleSize,
                     samplesPerPixel, bitDepth, maxSampleValue, photometric,
                     useAlphaChannel, isPremultipliedAlpha, isBigEndian, lsbFirst);
+                output.writeRow(dstY);
                 row++;
             }
 
             srcRow += rowsToRead;
         }
 
-        return createFinalBitmap(pixels, outWidth, outHeight, preferredConfig);
+        return output.finalBitmap;
     }
 
-    private static void decodeSampledRow(byte[] rowSource, int rowBase, int[] pixels, int dstRowOffset,
-                                         int outWidth, int sampleSize, int samplesPerPixel,
+    private static void decodeSampledRow(byte[] rowSource, int rowBase, int[] outRowBuffer,
+                                         int sampleSize, int samplesPerPixel,
                                          int bitDepth, int maxSampleValue, int photometric,
                                          boolean useAlphaChannel, boolean isPremultipliedAlpha,
                                          boolean isBigEndian, boolean lsbFirst) {
-        for (int dstX = 0; dstX < outWidth; dstX++) {
+        for (int dstX = 0; dstX < outRowBuffer.length; dstX++) {
             int srcX = dstX * sampleSize;
             int argb;
 
@@ -747,27 +807,8 @@ public class TiffImage {
                 argb = (a << 24) | (r << 16) | (g << 8) | b;
             }
 
-            pixels[dstRowOffset + dstX] = argb;
+            outRowBuffer[dstX] = argb;
         }
-    }
-
-    private static Bitmap createFinalBitmap(int[] pixels, int outWidth, int outHeight, Bitmap.Config preferredConfig) {
-        Bitmap bitmap = Bitmap.createBitmap(pixels, outWidth, outHeight, Bitmap.Config.ARGB_8888);
-        return convertPreferredConfig(bitmap, preferredConfig);
-    }
-
-    private static Bitmap convertPreferredConfig(Bitmap bitmap, Bitmap.Config preferredConfig) {
-        if (preferredConfig == Bitmap.Config.RGB_565) {
-            try {
-                Bitmap converted = bitmap.copy(Bitmap.Config.RGB_565, false);
-                bitmap.recycle();
-                return converted;
-            } catch (Throwable t) {
-                bitmap.recycle();
-                throw t;
-            }
-        }
-        return bitmap;
     }
 
     private static void validateStripRange(int stripIndex, int stripOffset, int stripByteCount,
@@ -971,8 +1012,7 @@ public class TiffImage {
                                            int[] stripOffsets, int[] stripByteCounts,
                                            int jpegTablesOffset, int jpegTablesLength,
                                            int photometric, int samplesPerPixel, int sampleSize,
-                                           int outWidth, int outHeight, long outputPixelBytes,
-                                           Bitmap.Config preferredConfig) {
+                                           DecodeOutput output) {
         // Pre-validate all strip byte ranges before allocating any pixel buffer.
         for (int s = 0; s < stripOffsets.length; s++) {
             validateStripRange(s, stripOffsets[s], stripByteCounts[s], tiffStart, tiffEnd);
@@ -980,22 +1020,16 @@ public class TiffImage {
 
         boolean needsGrayscaleInvert = (samplesPerPixel == 1 && photometric == 0);
 
-        // Single-strip zero-copy fast path: when no sampling or inversion is required and the
-        // JPEG strip matches the TIFF dimensions exactly, decode directly into the final Bitmap
-        // without allocating an overlapping `int[] pixels` copy.
+        // The matching single-strip path needs neither a compositing Bitmap nor a row buffer.
         if (stripOffsets.length == 1 && sampleSize == 1 && !needsGrayscaleInvert) {
             int stripStart = (int) (tiffStart + (long) stripOffsets[0]);
             int stripByteCount = stripByteCounts[0];
-            Bitmap fastBitmap = tryDecodeSingleStripJpegDirect(image, stripStart, stripByteCount,
-                jpegTablesOffset, jpegTablesLength, photometric, samplesPerPixel,
-                width, height, preferredConfig);
-            if (fastBitmap != null) {
-                return fastBitmap;
+            if (tryDecodeSingleStripJpegDirect(image, stripStart, stripByteCount,
+                jpegTablesOffset, jpegTablesLength, photometric, samplesPerPixel, output)) {
+                return output.finalBitmap;
             }
         }
 
-        int[] pixels = null;
-        int[] stripRowBuffer = null;
         int srcRow = 0;
 
         for (int s = 0; s < stripOffsets.length && srcRow < height; s++) {
@@ -1049,7 +1083,7 @@ public class TiffImage {
             PreparedJpegStrip activeStrip = direct;
             if (activeStrip == null) {
                 combined = buildAndProbeCombinedJpeg(image, dataStart, dataLen,
-                    tablesStart, tablesEnd, injectAdobeRgb, outputPixelBytes);
+                    tablesStart, tablesEnd, injectAdobeRgb, output.liveBytes);
                 activeStrip = combined;
             }
 
@@ -1078,12 +1112,12 @@ public class TiffImage {
                 continue;
             }
 
-            Bitmap stripBitmap = decodePreparedJpegStrip(s, activeStrip, srcRow, sampleSize, outputPixelBytes);
+            Bitmap stripBitmap = decodePreparedJpegStrip(s, activeStrip, srcRow, sampleSize, output.liveBytes);
             if (stripBitmap == null && direct != null) {
                 // Direct strip had a readable SOF header (e.g. DQT present) but lacked tables
                 // required for full entropy decode (e.g. DHT in JPEGTables); fall back to combined.
                 combined = buildAndProbeCombinedJpeg(image, dataStart, dataLen,
-                    tablesStart, tablesEnd, injectAdobeRgb, outputPixelBytes);
+                    tablesStart, tablesEnd, injectAdobeRgb, output.liveBytes);
                 if (combined != null) {
                     if (combined.nativeWidth < width) {
                         throw new IllegalArgumentException(getErrorMessage(
@@ -1095,7 +1129,7 @@ public class TiffImage {
                     }
                     activeStrip = combined;
                     rowsToRead = Math.min(activeStrip.nativeHeight, expectedRows);
-                    stripBitmap = decodePreparedJpegStrip(s, activeStrip, srcRow, sampleSize, outputPixelBytes);
+                    stripBitmap = decodePreparedJpegStrip(s, activeStrip, srcRow, sampleSize, output.liveBytes);
                 }
             }
 
@@ -1118,21 +1152,25 @@ public class TiffImage {
                         "decodedHeight", decodedHeight
                     ));
                 }
-                if ((long) decodedWidth * 4L > MAX_ROW_BUFFER_BYTES) {
+                // Check the platform's actual allocation as well as the preflight estimate. Scope
+                // the scratch row to this strip so a wider previous strip cannot inflate the live set.
+                long stripBitmapBytes = stripBitmap.getAllocationByteCount();
+                long stripRowBytes = (long) decodedWidth * 4L;
+                long liveBytes = output.liveBytes + activeStrip.scratchBufferBytes + stripBitmapBytes + stripRowBytes;
+                if (stripRowBytes > MAX_ROW_BUFFER_BYTES || stripBitmapBytes > MAX_OUTPUT_PIXEL_BYTES
+                    || liveBytes > MAX_LIVE_DECODE_BYTES) {
                     throw new IllegalArgumentException(getErrorMessage(
-                        "JPEG strip row buffer exceeds memory budget",
+                        "Decoded JPEG strip exceeds memory budget",
                         "stripIndex", s,
-                        "decodedWidth", decodedWidth,
-                        "maxRowBufferBytes", MAX_ROW_BUFFER_BYTES
+                        "stripBitmapBytes", stripBitmapBytes,
+                        "stripRowBytes", stripRowBytes,
+                        "liveBytes", liveBytes,
+                        "maxLiveDecodeBytes", MAX_LIVE_DECODE_BYTES
                     ));
                 }
 
-                if (pixels == null) {
-                    pixels = new int[(int) ((long) outWidth * outHeight)];
-                }
-                if (stripRowBuffer == null || stripRowBuffer.length < decodedWidth) {
-                    stripRowBuffer = new int[decodedWidth];
-                }
+                int[] outRowBuffer = output.rowBuffer();
+                int[] stripRowBuffer = new int[decodedWidth];
 
                 int nativeWidth = activeStrip.nativeWidth;
                 int nativeHeight = activeStrip.nativeHeight;
@@ -1141,7 +1179,6 @@ public class TiffImage {
                 for (int row = firstSampleOffset; row < rowsToRead; row += sampleSize) {
                     int srcY = srcRow + row;
                     int dstY = srcY / sampleSize;
-                    int dstRowOffset = dstY * outWidth;
 
                     int decodedY = (decodedHeight == nativeHeight)
                         ? row
@@ -1152,7 +1189,7 @@ public class TiffImage {
                         lastLoadedY = decodedY;
                     }
 
-                    for (int dstX = 0; dstX < outWidth; dstX++) {
+                    for (int dstX = 0; dstX < outRowBuffer.length; dstX++) {
                         int srcX = dstX * sampleSize;
                         int decodedX = (decodedWidth == nativeWidth)
                             ? srcX
@@ -1165,8 +1202,9 @@ public class TiffImage {
                             argb = (0xFF << 24) | (gray << 16) | (gray << 8) | gray;
                         }
 
-                        pixels[dstRowOffset + dstX] = argb;
+                        outRowBuffer[dstX] = argb;
                     }
+                    output.writeRow(dstY);
                 }
 
                 srcRow += rowsToRead;
@@ -1177,7 +1215,7 @@ public class TiffImage {
         }
 
         // Ensure enough rows were decoded to cover the full image height.
-        if (srcRow < height || pixels == null) {
+        if (srcRow < height || output.finalBitmap == null) {
             throw new IllegalArgumentException(getErrorMessage(
                 "Incomplete JPEG TIFF strip data",
                 "decodedRows", srcRow,
@@ -1185,14 +1223,13 @@ public class TiffImage {
             ));
         }
 
-        return createFinalBitmap(pixels, outWidth, outHeight, preferredConfig);
+        return output.finalBitmap;
     }
 
-    private static Bitmap tryDecodeSingleStripJpegDirect(byte[] image, int stripStart, int stripByteCount,
-                                                         int jpegTablesOffset, int jpegTablesLength,
-                                                         int photometric, int samplesPerPixel,
-                                                         int width, int height,
-                                                         Bitmap.Config preferredConfig) {
+    private static boolean tryDecodeSingleStripJpegDirect(byte[] image, int stripStart, int stripByteCount,
+                                                          int jpegTablesOffset, int jpegTablesLength,
+                                                          int photometric, int samplesPerPixel,
+                                                          DecodeOutput output) {
         boolean hasTables = (jpegTablesOffset >= 0 && jpegTablesLength >= 4);
         int tablesStart = jpegTablesOffset;
         int tablesEnd = hasTables ? (jpegTablesOffset + jpegTablesLength) : jpegTablesOffset;
@@ -1233,37 +1270,37 @@ public class TiffImage {
         }
         if (candidate == null) {
             candidate = buildAndProbeCombinedJpeg(image, dataStart, dataLen,
-                tablesStart, tablesEnd, injectAdobeRgb, 0L);
+                tablesStart, tablesEnd, injectAdobeRgb, output.bitmapBytes);
         }
-        if (candidate == null || candidate.nativeWidth != width || candidate.nativeHeight != height) {
-            return null;
-        }
-
-        long bitmapBytes = checkedMultiplyLong(checkedMultiplyLong(width, height, "JPEG strip pixels"), 4L, "JPEG strip bytes");
-        if (bitmapBytes > MAX_OUTPUT_PIXEL_BYTES || bitmapBytes + candidate.scratchBufferBytes > MAX_LIVE_DECODE_BYTES) {
-            return null;
+        if (candidate == null || candidate.nativeWidth != output.outWidth || candidate.nativeHeight != output.outHeight) {
+            return false;
         }
 
         BitmapFactory.Options stripOpts = new BitmapFactory.Options();
-        stripOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        stripOpts.inPreferredConfig = output.targetConfig;
         stripOpts.inScaled = false;
         Bitmap decoded = decodeJpegWithEoiTrimFallback(candidate.data, candidate.offset, candidate.length, stripOpts);
         if (decoded == null && triedDirect && candidate.scratchBufferBytes == 0L) {
-            PreparedJpegStrip combined = buildAndProbeCombinedJpeg(image, dataStart, dataLen,
-                tablesStart, tablesEnd, injectAdobeRgb, 0L);
-            if (combined != null && combined.nativeWidth == width && combined.nativeHeight == height
-                && bitmapBytes + combined.scratchBufferBytes <= MAX_LIVE_DECODE_BYTES) {
-                decoded = decodeJpegWithEoiTrimFallback(combined.data, combined.offset, combined.length, stripOpts);
+            candidate = buildAndProbeCombinedJpeg(image, dataStart, dataLen,
+                tablesStart, tablesEnd, injectAdobeRgb, output.bitmapBytes);
+            if (candidate == null || candidate.nativeWidth != output.outWidth || candidate.nativeHeight != output.outHeight) {
+                return false;
             }
+            decoded = decodeJpegWithEoiTrimFallback(candidate.data, candidate.offset, candidate.length, stripOpts);
         }
-        if (decoded == null) {
-            return null;
+        if (decoded == null) return false;
+
+        // inPreferredConfig is a hint; fall back to row conversion if the platform ignored it.
+        output.finalBitmap = decoded;
+        long allocatedBytes = decoded.getAllocationByteCount();
+        if (decoded.getWidth() == output.outWidth && decoded.getHeight() == output.outHeight
+            && decoded.getConfig() == output.targetConfig && allocatedBytes <= MAX_OUTPUT_PIXEL_BYTES
+            && allocatedBytes + candidate.scratchBufferBytes <= MAX_LIVE_DECODE_BYTES) {
+            return true;
         }
-        if (decoded.getWidth() != width || decoded.getHeight() != height) {
-            decoded.recycle();
-            return null;
-        }
-        return convertPreferredConfig(decoded, preferredConfig);
+        decoded.recycle();
+        output.finalBitmap = null;
+        return false;
     }
 
     private static Bitmap decodeJpegWithEoiTrimFallback(byte[] buf, int offset, int length,
@@ -1429,8 +1466,8 @@ public class TiffImage {
     }
 
     private static Bitmap decodePreparedJpegStrip(int stripIndex, PreparedJpegStrip strip,
-                                                  int srcRow, int sampleSize, long outputPixelBytes) {
-        long baseLiveBytes = checkedAddLong(outputPixelBytes, strip.scratchBufferBytes, "JPEG base live bytes");
+                                                  int srcRow, int sampleSize, long outputLiveBytes) {
+        long baseLiveBytes = checkedAddLong(outputLiveBytes, strip.scratchBufferBytes, "JPEG base live bytes");
         int stripSampleSize = chooseJpegStripSampleSize(
             strip.nativeWidth, strip.nativeHeight, srcRow, sampleSize, baseLiveBytes);
         if (stripSampleSize < 1) {
@@ -1458,6 +1495,7 @@ public class TiffImage {
      * Pick a power-of-two {@code inSampleSize} for a JPEG strip that respects {@link #MAX_LIVE_DECODE_BYTES},
      * {@link #MAX_BITMAP_DIMENSION}, and {@link #MAX_ROW_BUFFER_BYTES}, or return {@code -1} if the strip
      * cannot fit within budget even at the highest allowed power-of-two sample factor.
+     * {@code baseLiveBytes} includes the output Bitmap, its ARGB row and any assembled JPEG stream.
      */
     static int chooseJpegStripSampleSize(int stripWidth, int stripHeight,
                                          int srcRow, int requestedSampleSize,

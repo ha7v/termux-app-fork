@@ -19,6 +19,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
@@ -51,10 +52,85 @@ public class TiffImageTest {
     }
 
     @Test
+    public void sampleFormatIsCheckedForEveryChannelBeforeBoundsAndPixelDecode() throws Throwable {
+        byte[] gray16 = {0, (byte) 0x80};
+        for (int format : new int[]{0, 2, 3, 4, 5}) {
+            // Use a supported bit depth so rejection cannot come from BitsPerSample.
+            assertInvalidSampleFormat(tiffWithTags(ByteOrder.LITTLE_ENDIAN, 1, 1, 1, 1, 16, 1, 1,
+                1, new int[]{format}, gray16));
+        }
+        assertInvalidSampleFormat(tiffWithTags(ByteOrder.LITTLE_ENDIAN, 1, 1, 1, 1, 32, 1, 1,
+            1, new int[]{3}, new byte[]{0, 0, (byte) 0x80, 0x3F})); // IEEE float 1.0
+        byte[] unsigned = tiffWithTags(ByteOrder.LITTLE_ENDIAN, 1, 1, 1, 1, 16, 1, 1,
+            1, new int[]{1}, gray16);
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        assertNull(TerminalBitmap.decodeByteArray(unsigned, 0, unsigned.length, bounds));
+        assertEquals(1, bounds.outWidth);
+        assertEquals(1, bounds.outHeight);
+        assertPixels(TerminalBitmap.decodeByteArray(unsigned, 0, unsigned.length), 1, 1, gray(128));
+
+        byte[] rgb = {10, 20, 30};
+        for (int[] formats : new int[][]{{1}, {1, 1, 1}}) {
+            byte[] image = tiffWithTags(ByteOrder.BIG_ENDIAN, 1, 1, 1, 3, 8, 2, 1, 1, formats, rgb);
+            assertPixels(TerminalBitmap.decodeByteArray(image, 0, image.length), 1, 1, 0xFF0A141E);
+        }
+        // Wrong count and a non-unsigned final channel, respectively.
+        for (int[] formats : new int[][]{{1, 1}, {1, 1, 2}}) {
+            assertInvalidSampleFormat(tiffWithTags(ByteOrder.BIG_ENDIAN, 1, 1, 1, 3, 8, 2, 1, 1, formats, rgb));
+        }
+    }
+
+    private static void assertInvalidSampleFormat(byte[] image) {
+        for (boolean boundsOnly : new boolean[]{true, false}) {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = boundsOnly;
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TerminalBitmap.decodeByteArray(image, 0, image.length, options));
+            assertTrue(error.getMessage(), error.getMessage().contains("SampleFormat"));
+        }
+    }
+
+    @Test
+    public void uncompressedAndPackBitsWriteDistinctRowsAcrossStripsInBothConfigs() throws Throwable {
+        byte[] first = {-1, 0, 0, 0, -1, 0, 0, 0, -1, -1, -1, -1};
+        byte[] second = {0, 0, 0, -1, 0, 0, 0, -1, 0, 0, 0, -1};
+        byte[] raw = tiff(ByteOrder.LITTLE_ENDIAN, 2, 4, 1, 3, 8, 2, 2, first, second);
+        byte[] packed = tiff(ByteOrder.LITTLE_ENDIAN, 2, 4, 32773, 3, 8, 2, 2,
+            ByteBuffer.allocate(13).put((byte) 11).put(first).array(),
+            ByteBuffer.allocate(13).put((byte) 11).put(second).array());
+        int[] expected = {0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF,
+            0xFF000000, 0xFFFF0000, 0xFF00FF00, 0xFF0000FF};
+        assertRowsInBothConfigs(raw, 2, 4, expected);
+        assertRowsInBothConfigs(packed, 2, 4, expected);
+    }
+
+    @Test
+    public void rgb565OutputIsBudgetedAtTwoBytesPerPixel() throws Throwable {
+        // One row over the ARGB_8888 limit still fits comfortably as RGB_565.
+        byte[] image = buildSolidPackBitsTiff(4096, 2049, (byte) 255);
+        assertThrows(IllegalArgumentException.class,
+            () -> TerminalBitmap.decodeByteArray(image, 0, image.length));
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inPreferredConfig = Bitmap.Config.RGB_565;
+        Bitmap bitmap = TerminalBitmap.decodeByteArray(image, 0, image.length, options);
+        assertNotNull(bitmap);
+        try {
+            assertEquals(Bitmap.Config.RGB_565, bitmap.getConfig());
+            assertEquals(0xFFFFFFFF, bitmap.getPixel(4095, 2048));
+        } finally {
+            bitmap.recycle();
+        }
+        byte[] oversized = buildSolidPackBitsTiff(4096, 4097, (byte) 255);
+        assertThrows(IllegalArgumentException.class,
+            () -> TerminalBitmap.decodeByteArray(oversized, 0, oversized.length, options));
+    }
+
+    @Test
     public void uncompressedLsbFillOrderDecodesWithoutFullStripCopyAcrossBitDepths() throws Throwable {
         // 8-bit grayscale with FillOrder=2 (LSB-to-MSB):
         // bit-reversed(0x80)=0x01, bit-reversed(0x40)=0x02, bit-reversed(0x01)=0x80, bit-reversed(0xFF)=0xFF
-        byte[] lsb8 = tiffWithFillOrder(ByteOrder.LITTLE_ENDIAN, 4, 2, 1, 1, 8, 1, 2, 2,
+        byte[] lsb8 = tiffWithTags(ByteOrder.LITTLE_ENDIAN, 4, 2, 1, 1, 8, 1, 2, 2, null,
             new byte[]{(byte) 0x80, (byte) 0x40, (byte) 0x01, (byte) 0xFF,
                 (byte) 0x20, (byte) 0x10, (byte) 0x08, (byte) 0x04});
         assertPixels(TerminalBitmap.decodeByteArray(lsb8, 0, lsb8.length), 4, 2,
@@ -67,7 +143,7 @@ public class TiffImageTest {
 
         // 1-bit bilevel (BlackIsZero, photometric=1) with FillOrder=2:
         // byte 0x05 (0000_0101) reversed -> 0xA0 (1010_0000) -> pixels [1, 0, 1, 0] -> [255, 0, 255, 0]
-        byte[] lsb1 = tiffWithFillOrder(ByteOrder.BIG_ENDIAN, 4, 1, 1, 1, 1, 1, 1, 2,
+        byte[] lsb1 = tiffWithTags(ByteOrder.BIG_ENDIAN, 4, 1, 1, 1, 1, 1, 1, 2, null,
             new byte[]{0x05});
         assertPixels(TerminalBitmap.decodeByteArray(lsb1, 0, lsb1.length), 4, 1,
             gray(255, 0, 255, 0));
@@ -244,21 +320,83 @@ public class TiffImageTest {
     }
 
     @Test
-    public void oversizedJpegStripIsRejectedBeforePixelDecodeInRobolectric() {
-        // Patch SOF0 dimensions in a valid JPEG stream to declare 8192x8192 inside a 256x256 TIFF.
-        byte[] hugeJpeg = android.util.Base64.decode(JPEG_2X2_BASE64, android.util.Base64.DEFAULT);
-        boolean patched = false;
-        for (int i = 0; i + 8 < hugeJpeg.length; i++) {
-            if ((hugeJpeg[i] & 0xFF) == 0xFF && (hugeJpeg[i + 1] & 0xFF) == 0xC0) {
-                hugeJpeg[i + 5] = 0x20;
-                hugeJpeg[i + 6] = 0x00; // height = 8192
-                hugeJpeg[i + 7] = 0x20;
-                hugeJpeg[i + 8] = 0x00; // width = 8192
-                patched = true;
-                break;
+    public void jpegStripsWriteDistinctRowsInBothConfigs() throws Throwable {
+        byte[] first = jpeg2x2(0, 32, 64, 96);
+        byte[] second = jpeg2x2(128, 160, 192, 255);
+        byte[] image = tiff(ByteOrder.LITTLE_ENDIAN, 2, 4, 7, 3, 8, 6, 2, first, second);
+        // Compare with the platform JPEG decoder, allowing for the codec's lossy compression.
+        int[] expected = new int[8];
+        for (int i = 0; i < 2; i++) {
+            byte[] strip = i == 0 ? first : second;
+            Bitmap decoded = BitmapFactory.decodeByteArray(strip, 0, strip.length);
+            assertNotNull(decoded);
+            try {
+                decoded.getPixels(expected, i * 4, 2, 0, 0, 2, 2);
+            } finally {
+                decoded.recycle();
             }
         }
-        assertTrue("Expected SOF0 marker in JPEG fixture", patched);
+        assertRowsInBothConfigs(image, 2, 4, expected);
+
+        byte[] direct = tiff(ByteOrder.LITTLE_ENDIAN, 2, 2, 7, 3, 8, 6, 2, first);
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inPreferredConfig = Bitmap.Config.RGB_565;
+        Bitmap platform = BitmapFactory.decodeByteArray(first, 0, first.length, options);
+        assertNotNull(platform);
+        Bitmap bitmap = TerminalBitmap.decodeByteArray(direct, 0, direct.length, options);
+        assertNotNull(bitmap);
+        try {
+            assertEquals(Bitmap.Config.RGB_565, bitmap.getConfig());
+            assertArrayEquals(pixels(platform), pixels(bitmap));
+        } finally {
+            bitmap.recycle();
+            platform.recycle();
+        }
+    }
+
+    private static byte[] jpeg2x2(int... shades) {
+        Bitmap source = Bitmap.createBitmap(gray(shades), 2, 2, Bitmap.Config.ARGB_8888);
+        try {
+            ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+            assertTrue(source.compress(Bitmap.CompressFormat.JPEG, 100, encoded));
+            return encoded.toByteArray();
+        } finally {
+            source.recycle();
+        }
+    }
+
+    @Test
+    public void jpegPreflightReservesTheArgbOutputRowEvenForRgb565() {
+        // Strip Bitmap + its own ARGB row = 4 MiB. A 32 MiB output leaves no room for its row.
+        byte[] strip = jpegWithDimensions(2048, 511);
+        for (Bitmap.Config config : new Bitmap.Config[]{Bitmap.Config.ARGB_8888, Bitmap.Config.RGB_565}) {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inPreferredConfig = config;
+            int height = config == Bitmap.Config.RGB_565 ? 8192 : 4096;
+            byte[][] strips = new byte[(height + 510) / 511][];
+            Arrays.fill(strips, strip);
+            byte[] image = tiff(ByteOrder.LITTLE_ENDIAN, 2048, height, 7, 3, 8, 6, 511, strips);
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> TerminalBitmap.decodeByteArray(image, 0, image.length, options));
+            assertTrue(error.getMessage(), error.getMessage().startsWith("JPEG strip exceeds memory budget"));
+        }
+    }
+
+    private static byte[] jpegWithDimensions(int width, int height) {
+        byte[] jpeg = android.util.Base64.decode(JPEG_2X2_BASE64, android.util.Base64.DEFAULT);
+        for (int i = 0; i + 8 < jpeg.length; i++) {
+            if ((jpeg[i] & 0xFF) == 0xFF && (jpeg[i + 1] & 0xFF) == 0xC0) {
+                ByteBuffer.wrap(jpeg).putShort(i + 5, (short) height).putShort(i + 7, (short) width);
+                return jpeg;
+            }
+        }
+        throw new AssertionError("Expected SOF0 marker in JPEG fixture");
+    }
+
+    @Test
+    public void oversizedJpegStripIsRejectedBeforePixelDecodeInRobolectric() {
+        // Patch SOF0 dimensions in a valid JPEG stream to declare 8192x8192 inside a 256x256 TIFF.
+        byte[] hugeJpeg = jpegWithDimensions(8192, 8192);
         byte[] maliciousJpegTiff = tiff(ByteOrder.LITTLE_ENDIAN, 256, 256, 7, 3, 8, 6, 256, hugeJpeg);
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
             () -> TerminalBitmap.decodeByteArray(maliciousJpegTiff, 0, maliciousJpegTiff.length));
@@ -328,6 +466,26 @@ public class TiffImageTest {
         int[] result = new int[bitmap.getWidth() * bitmap.getHeight()];
         bitmap.getPixels(result, 0, bitmap.getWidth(), 0, 0, bitmap.getWidth(), bitmap.getHeight());
         return result;
+    }
+
+    private static void assertRowsInBothConfigs(byte[] image, int width, int height, int[] expected) throws Throwable {
+        for (Bitmap.Config config : new Bitmap.Config[]{Bitmap.Config.ARGB_8888, Bitmap.Config.RGB_565}) {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inPreferredConfig = config;
+            Bitmap bitmap = TerminalBitmap.decodeByteArray(image, 0, image.length, options);
+            assertNotNull(bitmap);
+            Bitmap reference = Bitmap.createBitmap(expected, width, height, config);
+            try {
+                assertTrue(bitmap.isMutable());
+                assertEquals(config, bitmap.getConfig());
+                assertEquals(width, bitmap.getWidth());
+                assertEquals(height, bitmap.getHeight());
+                assertArrayEquals(pixels(reference), pixels(bitmap));
+            } finally {
+                reference.recycle();
+                bitmap.recycle();
+            }
+        }
     }
 
     private static void assertPixels(Bitmap bitmap, int width, int height, int... expected) {
@@ -429,15 +587,16 @@ public class TiffImageTest {
 
     private static byte[] tiff(ByteOrder order, int width, int height, int compression,
                                int samples, int bits, int photometric, int rowsPerStrip, byte[]... strips) {
-        return tiffWithFillOrder(order, width, height, compression, samples, bits, photometric, rowsPerStrip, 1, strips);
+        return tiffWithTags(order, width, height, compression, samples, bits, photometric, rowsPerStrip, 1, null, strips);
     }
 
-    private static byte[] tiffWithFillOrder(ByteOrder order, int width, int height, int compression,
-                                            int samples, int bits, int photometric, int rowsPerStrip,
-                                            int fillOrder, byte[]... strips) {
-        int entryCount = (fillOrder == 1) ? 10 : 11;
+    private static byte[] tiffWithTags(ByteOrder order, int width, int height, int compression,
+                                       int samples, int bits, int photometric, int rowsPerStrip,
+                                       int fillOrder, int[] sampleFormats, byte[]... strips) {
+        int entryCount = 10 + (fillOrder == 1 ? 0 : 1) + (sampleFormats == null ? 0 : 1);
         int metadataEnd = 8 + 2 + entryCount * 12 + 4;
-        int pixelsStart = metadataEnd + (strips.length > 1 ? strips.length * 8 : 0);
+        int formatsStart = metadataEnd + (strips.length > 1 ? strips.length * 8 : 0);
+        int pixelsStart = formatsStart + (sampleFormats != null && sampleFormats.length > 2 ? sampleFormats.length * 2 : 0);
         int total = pixelsStart;
         for (byte[] strip : strips) total += strip.length;
         ByteBuffer data = ByteBuffer.allocate(total).order(order);
@@ -456,6 +615,15 @@ public class TiffImageTest {
         entry(data, 278, 1, rowsPerStrip);
         entry(data, 279, strips.length, strips.length == 1 ? strips[0].length : metadataEnd + strips.length * 4);
         entry(data, 284, 1, 1);
+        if (sampleFormats != null) {
+            data.putShort((short) 339).putShort((short) 3).putInt(sampleFormats.length);
+            if (sampleFormats.length > 2) {
+                data.putInt(formatsStart);
+            } else {
+                data.putShort((short) sampleFormats[0]);
+                data.putShort((short) (sampleFormats.length == 2 ? sampleFormats[1] : 0));
+            }
+        }
         data.putInt(0);
         if (strips.length > 1) {
             int offset = pixelsStart;
@@ -464,6 +632,9 @@ public class TiffImageTest {
                 offset += strip.length;
             }
             for (byte[] strip : strips) data.putInt(strip.length);
+        }
+        if (sampleFormats != null && sampleFormats.length > 2) {
+            for (int format : sampleFormats) data.putShort((short) format);
         }
         for (byte[] strip : strips) data.put(strip);
         return data.array();

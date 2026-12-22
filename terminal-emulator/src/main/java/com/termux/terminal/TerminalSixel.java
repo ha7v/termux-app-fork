@@ -264,6 +264,11 @@ public final class TerminalSixel {
             }
         }
         if (!TerminalBitmap.isValidBitmapSize(newWidth, newHeight)) {
+            // Release unused capacity on the other axis before rejecting a valid image.
+            newWidth = Math.max(mWidth, minWidth);
+            newHeight = Math.max(mHeight, minHeight);
+        }
+        if (!TerminalBitmap.isValidBitmapSize(newWidth, newHeight)) {
             Logger.logError(mClient, LOG_TAG, "The sixel buffer with width " + newWidth +
                 " and height " + newHeight + " exceeds max bitmap budget " + TerminalBitmap.MAX_SINGLE_BITMAP_BYTES);
             return false;

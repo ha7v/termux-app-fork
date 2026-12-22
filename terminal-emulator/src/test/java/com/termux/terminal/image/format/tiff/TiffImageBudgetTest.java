@@ -4,6 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import android.graphics.BitmapFactory;
+
 import org.junit.Test;
 
 import java.nio.ByteBuffer;
@@ -35,6 +37,34 @@ public class TiffImageBudgetTest {
     }
 
     @Test
+    public void jpegLiveSetIncludesBothTheOutputRowAndTheStripRow() {
+        long rowBytes = 2048L * 4L;
+        long outputLiveBytes = TiffImage.MAX_OUTPUT_PIXEL_BYTES + rowBytes;
+        // Exactly 36 MiB: 32 MiB output + 1 output row + 510 strip rows + 1 strip row.
+        assertEquals(1, TiffImage.chooseJpegStripSampleSize(2048, 510, 0, 1, outputLiveBytes));
+        assertEquals(-1, TiffImage.chooseJpegStripSampleSize(2048, 511, 0, 1, outputLiveBytes));
+        // An unaligned second strip must switch from 1 to 2 to recover that row's space.
+        assertEquals(2, TiffImage.chooseJpegStripSampleSize(2048, 511, 1, 2, outputLiveBytes));
+    }
+
+    @Test
+    public void packBitsLiveSetIncludesTheOutputRowBeforeCheckingCumulativeWork() {
+        // 16-bit RGBA at sample size 32: 4 MiB input row, 64 KiB ARGB output row.
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = 32;
+        byte[] atLimit = minimalHeader(524288, 511 * 32, 32773, 4, 16, 2);
+        IllegalArgumentException atLimitError = assertThrows(IllegalArgumentException.class,
+            () -> TiffImage.decodeByteArray(atLimit, 0, atLimit.length, options));
+        // 511 output rows + scratch row = 32 MiB. Only the separate 1 GiB work cap rejects it.
+        assertTrue(atLimitError.getMessage(), atLimitError.getMessage().contains("PackBits decompressed data"));
+
+        byte[] overLimit = minimalHeader(524288, 512 * 32, 32773, 4, 16, 2);
+        IllegalArgumentException overLimitError = assertThrows(IllegalArgumentException.class,
+            () -> TiffImage.decodeByteArray(overLimit, 0, overLimit.length, options));
+        assertTrue(overLimitError.getMessage(), overLimitError.getMessage().contains("PackBits live memory"));
+    }
+
+    @Test
     public void ifdTagCountLimitsAndMultiplicationOverflowsAreRejectedBeforeAllocation() {
         // Scalar tag with huge count (ImageWidth count=10_000_000, type=BYTE).
         byte[] hugeScalar = singleEntryIfd(256, 1, 10_000_000, 0);
@@ -50,6 +80,12 @@ public class TiffImageBudgetTest {
         byte[] hugeBps = singleEntryIfd(258, 3, TiffImage.MAX_SAMPLES_TAG_COUNT + 1, 0);
         assertThrows(IllegalArgumentException.class,
             () -> TiffImage.decodeByteArray(hugeBps, 0, hugeBps.length, null));
+
+        byte[] hugeFormat = singleEntryIfd(339, 3, TiffImage.MAX_SAMPLES_TAG_COUNT + 1, 0);
+        IllegalArgumentException formatError = assertThrows(IllegalArgumentException.class,
+            () -> TiffImage.decodeByteArray(hugeFormat, 0, hugeFormat.length, null));
+        assertTrue(formatError.getMessage(), formatError.getMessage().contains("oversized count"));
+        assertTrue(formatError.getMessage(), formatError.getMessage().contains("SampleFormat"));
 
         // JPEGTables exceeding MAX_JPEG_TABLES_BYTES.
         byte[] hugeTables = singleEntryIfd(347, 7, TiffImage.MAX_JPEG_TABLES_BYTES + 1, 0);
