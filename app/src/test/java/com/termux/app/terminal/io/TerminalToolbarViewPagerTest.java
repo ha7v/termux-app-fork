@@ -3,22 +3,21 @@ package com.termux.app.terminal.io;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-import com.termux.app.terminal.io.TerminalToolbarViewPager.PageZeroSwipeController;
-import com.termux.app.terminal.io.TerminalToolbarViewPager.PageZeroSwipeController.MoveEvent;
-import com.termux.app.terminal.io.TerminalToolbarViewPager.PageZeroSwipeController.ReleaseAction;
+import com.termux.app.terminal.io.ToolbarPageZeroSwipeController.MoveEvent;
+import com.termux.app.terminal.io.ToolbarPageZeroSwipeController.ReleaseAction;
 
 import org.junit.Test;
 
-/** Behavioral unit tests for {@link PageZeroSwipeController} gesture outcomes and stretch physics. */
+/** Behavioral unit tests for {@link ToolbarPageZeroSwipeController} gesture outcomes and stretch physics. */
 public class TerminalToolbarViewPagerTest {
 
     private static final int TOOLBAR_WIDTH = 400; // 55% = 220px, 38% = 152px
 
-    private static PageZeroSwipeController controller() {
-        return new PageZeroSwipeController(8f, 24f, 12f, 3.0f, 48f, 400f, 56f, 400L, TOOLBAR_WIDTH);
+    private static ToolbarPageZeroSwipeController controller() {
+        return new ToolbarPageZeroSwipeController(8f, 24f, 12f, 3.0f, 48f, 400f, 56f, 400L, TOOLBAR_WIDTH);
     }
 
-    private static MoveEvent move(PageZeroSwipeController c, long timeMs, float x, float y) {
+    private static MoveEvent move(ToolbarPageZeroSwipeController c, long timeMs, float x, float y) {
         if (c.isCaptured()) {
             return c.onCapturedMove(x, y, TOOLBAR_WIDTH);
         }
@@ -28,26 +27,26 @@ public class TerminalToolbarViewPagerTest {
     @Test
     public void quickHorizontalFlickSwitchesOnlyPastElasticBuffer() {
         // Short 36px flick right (fast, but inside buffer) -> springs back
-        PageZeroSwipeController shortRight = controller();
+        ToolbarPageZeroSwipeController shortRight = controller();
         shortRight.onDown(true, 0, 100L, 40f, 20f);
         assertEquals(MoveEvent.NONE, move(shortRight, 115L, 76f, 20f));
         assertEquals(ReleaseAction.SPRING_BACK, shortRight.onUp(0, 76f, 20f, 1000f, TOOLBAR_WIDTH));
 
         // Short 36px flick left (fast, inside buffer) -> springs back
-        PageZeroSwipeController shortLeft = controller();
+        ToolbarPageZeroSwipeController shortLeft = controller();
         shortLeft.onDown(true, 0, 100L, 300f, 20f);
         assertEquals(MoveEvent.NONE, move(shortLeft, 115L, 264f, 20f));
         assertEquals(ReleaseAction.SPRING_BACK, shortLeft.onUp(0, 264f, 20f, -1000f, TOOLBAR_WIDTH));
 
         // 50px flick right -> previous session
-        PageZeroSwipeController flickRight = controller();
+        ToolbarPageZeroSwipeController flickRight = controller();
         flickRight.onDown(true, 0, 100L, 40f, 20f);
         move(flickRight, 115L, 68f, 20f);
         move(flickRight, 125L, 90f, 22f);
         assertEquals(ReleaseAction.SWITCH_PREV_SESSION, flickRight.onUp(0, 90f, 22f, 500f, TOOLBAR_WIDTH));
 
         // 50px flick left -> next session
-        PageZeroSwipeController flickLeft = controller();
+        ToolbarPageZeroSwipeController flickLeft = controller();
         flickLeft.onDown(true, 0, 100L, 300f, 20f);
         move(flickLeft, 115L, 272f, 20f);
         move(flickLeft, 125L, 250f, 22f);
@@ -57,7 +56,7 @@ public class TerminalToolbarViewPagerTest {
     @Test
     public void finalUpSampleCanReattachJustLikeACapturedMove() {
         for (boolean includeMove : new boolean[]{false, true}) {
-            PageZeroSwipeController c = controller();
+            ToolbarPageZeroSwipeController c = controller();
             c.onDown(true, 0, 100L, 300f, 20f);
             assertEquals(MoveEvent.JUST_DETACHED_LEFT, move(c, 140L, 60f, 20f));
             // At 152px left pull we're back at the reattach threshold, even without another MOVE.
@@ -74,7 +73,7 @@ public class TerminalToolbarViewPagerTest {
     @Test
     public void slowDragSignalsDetentOnceSurvivesLiftRollbackAndCancelsOnRetreat() {
         // Cross detent -> signals once; slight lift rollback still commits
-        PageZeroSwipeController commit = controller();
+        ToolbarPageZeroSwipeController commit = controller();
         commit.onDown(true, 0, 100L, 40f, 20f);
         assertEquals(MoveEvent.NONE, move(commit, 120L, 68f, 20f));
         assertEquals(MoveEvent.NONE, move(commit, 140L, 88f, 21f));
@@ -83,14 +82,14 @@ public class TerminalToolbarViewPagerTest {
         assertEquals(ReleaseAction.SWITCH_PREV_SESSION, commit.onUp(0, 92f, 22f, 0f, TOOLBAR_WIDTH));
 
         // Cross detent then deliberately retreat -> cancels; re-crossing signals detent again
-        PageZeroSwipeController retreat = controller();
+        ToolbarPageZeroSwipeController retreat = controller();
         retreat.onDown(true, 0, 200L, 40f, 20f);
         move(retreat, 220L, 68f, 20f);
         assertEquals(MoveEvent.JUST_ARMED_SESSION_SWITCH, move(retreat, 240L, 100f, 20f));
         assertEquals(MoveEvent.NONE, move(retreat, 260L, 76f, 20f));
         assertEquals(ReleaseAction.SPRING_BACK, retreat.onUp(0, 76f, 20f, 0f, TOOLBAR_WIDTH));
 
-        PageZeroSwipeController rearm = controller();
+        ToolbarPageZeroSwipeController rearm = controller();
         rearm.onDown(true, 0, 300L, 40f, 20f);
         move(rearm, 320L, 68f, 20f);
         assertEquals(MoveEvent.JUST_ARMED_SESSION_SWITCH, move(rearm, 340L, 100f, 20f));
@@ -101,12 +100,12 @@ public class TerminalToolbarViewPagerTest {
 
     @Test
     public void slowShortDragWithoutFlingSpringsBackSymmetrically() {
-        PageZeroSwipeController left = controller();
+        ToolbarPageZeroSwipeController left = controller();
         left.onDown(true, 0, 100L, 300f, 20f);
         move(left, 130L, 260f, 20f);
         assertEquals(ReleaseAction.SPRING_BACK, left.onUp(0, 260f, 20f, 0f, TOOLBAR_WIDTH));
 
-        PageZeroSwipeController right = controller();
+        ToolbarPageZeroSwipeController right = controller();
         right.onDown(true, 0, 100L, 100f, 20f);
         move(right, 130L, 140f, 20f);
         assertEquals(ReleaseAction.SPRING_BACK, right.onUp(0, 140f, 20f, 0f, TOOLBAR_WIDTH));
@@ -115,12 +114,12 @@ public class TerminalToolbarViewPagerTest {
     @Test
     public void leftAndRightPreBreakawayEdgeStretchPullsAreStrictlySymmetric() {
         for (float delta : new float[]{40f, 65f, 95f, 140f, 210f}) {
-            PageZeroSwipeController right = controller();
+            ToolbarPageZeroSwipeController right = controller();
             right.onDown(true, 0, 100L, 250f, 20f);
             move(right, 120L, 250f + delta, 20f);
             float rightPull = right.computeEdgePullFraction();
 
-            PageZeroSwipeController left = controller();
+            ToolbarPageZeroSwipeController left = controller();
             left.onDown(true, 0, 100L, 250f, 20f);
             move(left, 120L, 250f - delta, 20f);
             float leftPull = left.computeEdgePullFraction();
@@ -136,19 +135,19 @@ public class TerminalToolbarViewPagerTest {
     @Test
     public void stretchCurveHasGentleInitialToeSteepMidRampAndFlatShoulder() {
         float w = TOOLBAR_WIDTH;
-        float p0 = PageZeroSwipeController.applyStretchCurve(0f, w);
-        float pToe1 = PageZeroSwipeController.applyStretchCurve(10f, w);
-        float pToe2 = PageZeroSwipeController.applyStretchCurve(20f, w);
-        float pMid1 = PageZeroSwipeController.applyStretchCurve(60f, w);
-        float pMid2 = PageZeroSwipeController.applyStretchCurve(80f, w);
-        float pShoulder1 = PageZeroSwipeController.applyStretchCurve(130f, w);
-        float pShoulder2 = PageZeroSwipeController.applyStretchCurve(150f, w);
-        float pDeep = PageZeroSwipeController.applyStretchCurve(240f, w);
+        float p0 = ToolbarPageZeroSwipeController.applyStretchCurve(0f, w);
+        float pToe1 = ToolbarPageZeroSwipeController.applyStretchCurve(10f, w);
+        float pToe2 = ToolbarPageZeroSwipeController.applyStretchCurve(20f, w);
+        float pMid1 = ToolbarPageZeroSwipeController.applyStretchCurve(60f, w);
+        float pMid2 = ToolbarPageZeroSwipeController.applyStretchCurve(80f, w);
+        float pShoulder1 = ToolbarPageZeroSwipeController.applyStretchCurve(130f, w);
+        float pShoulder2 = ToolbarPageZeroSwipeController.applyStretchCurve(150f, w);
+        float pDeep = ToolbarPageZeroSwipeController.applyStretchCurve(240f, w);
 
         assertEquals(0f, p0, 0f);
-        assertEquals(0f, PageZeroSwipeController.applyStretchCurve(Float.NaN, w), 0f);
-        assertEquals(0f, PageZeroSwipeController.applyStretchCurve(50f, Float.NaN), 0f);
-        assertEquals(0f, PageZeroSwipeController.applyStretchCurve(Float.POSITIVE_INFINITY, w), 0f);
+        assertEquals(0f, ToolbarPageZeroSwipeController.applyStretchCurve(Float.NaN, w), 0f);
+        assertEquals(0f, ToolbarPageZeroSwipeController.applyStretchCurve(50f, Float.NaN), 0f);
+        assertEquals(0f, ToolbarPageZeroSwipeController.applyStretchCurve(Float.POSITIVE_INFINITY, w), 0f);
         assertTrue(pToe1 > p0 && pToe2 > pToe1 && pMid1 > pToe2 && pMid2 > pMid1);
         assertTrue(pShoulder1 > pMid2 && pShoulder2 > pShoulder1 && pDeep > pShoulder2);
 
@@ -160,21 +159,21 @@ public class TerminalToolbarViewPagerTest {
         float shoulderSlope = (pShoulder2 - pShoulder1) / 20f;
         assertTrue(midSlope > toeSlope * 3.0f);
         assertTrue(midSlope > shoulderSlope * 3.0f);
-        assertTrue(pDeep < TerminalToolbarViewPager.STRETCH_PLATEAU_PULL
-            + TerminalToolbarViewPager.STRETCH_OVER_TAIL_PULL);
+        assertTrue(pDeep < ToolbarPageZeroSwipeController.STRETCH_PLATEAU_PULL
+            + ToolbarPageZeroSwipeController.STRETCH_OVER_TAIL_PULL);
     }
 
     @Test
     public void leftPullBeforeFiftyFivePercentSwitchesNextAndPastFiftyFivePercentOpensTextInput() {
         // Fast left flick at 45% (180px < 220px) stays in session-switch band
-        PageZeroSwipeController next = controller();
+        ToolbarPageZeroSwipeController next = controller();
         next.onDown(true, 0, 100L, 350f, 20f);
         assertEquals(MoveEvent.JUST_ARMED_SESSION_SWITCH, move(next, 120L, 170f, 20f));
         assertTrue(next.computeEdgePullFraction() < 0f);
         assertEquals(ReleaseAction.SWITCH_NEXT_SESSION, next.onUp(0, 170f, 20f, -1800f, TOOLBAR_WIDTH));
 
         // Pull past 55% (225px >= 220px) detaches, releases edge stretch, tracks scrollX, opens Page 1
-        PageZeroSwipeController open = controller();
+        ToolbarPageZeroSwipeController open = controller();
         open.onDown(true, 0, 100L, 360f, 20f);
         assertEquals(MoveEvent.JUST_ARMED_SESSION_SWITCH, move(open, 120L, 150f, 20f));
         assertEquals(MoveEvent.JUST_DETACHED_LEFT, move(open, 140L, 135f, 20f));
@@ -189,7 +188,7 @@ public class TerminalToolbarViewPagerTest {
     @Test
     public void breakawayRetreatCancelsCleanlyAndRePullingStillOpensTextInput() {
         // Retreat into 38% hysteresis cancels cleanly without surprise-switching next session
-        PageZeroSwipeController cancel = controller();
+        ToolbarPageZeroSwipeController cancel = controller();
         cancel.onDown(true, 0, 100L, 360f, 20f);
         assertEquals(MoveEvent.JUST_DETACHED_LEFT, move(cancel, 120L, 130f, 20f));
         assertEquals(MoveEvent.NONE, move(cancel, 140L, 190f, 20f)); // -170px > 152px
@@ -197,13 +196,13 @@ public class TerminalToolbarViewPagerTest {
         assertEquals(ReleaseAction.SPRING_BACK, cancel.onUp(0, 240f, 20f, 0f, TOOLBAR_WIDTH));
 
         // Sharp rightward abort fling after breakaway also cancels
-        PageZeroSwipeController abortFling = controller();
+        ToolbarPageZeroSwipeController abortFling = controller();
         abortFling.onDown(true, 0, 100L, 360f, 20f);
         assertEquals(MoveEvent.JUST_DETACHED_LEFT, move(abortFling, 120L, 125f, 20f));
         assertEquals(ReleaseAction.SPRING_BACK, abortFling.onUp(0, 130f, 20f, 600f, TOOLBAR_WIDTH));
 
         // Pulling left past 55% again after re-attach still opens text input
-        PageZeroSwipeController rePull = controller();
+        ToolbarPageZeroSwipeController rePull = controller();
         rePull.onDown(true, 0, 100L, 360f, 20f);
         assertEquals(MoveEvent.JUST_DETACHED_LEFT, move(rePull, 120L, 130f, 20f));
         assertEquals(MoveEvent.JUST_REATTACHED, move(rePull, 140L, 240f, 20f));
@@ -214,33 +213,33 @@ public class TerminalToolbarViewPagerTest {
     @Test
     public void directionReversalOppositeAbortFlingLongPressMultiTouchAndPageOneAreIgnored() {
         // Drag left then reverse right -> spring back
-        PageZeroSwipeController leftThenRight = controller();
+        ToolbarPageZeroSwipeController leftThenRight = controller();
         leftThenRight.onDown(true, 0, 100L, 150f, 20f);
         move(leftThenRight, 115L, 135f, 20f);
         move(leftThenRight, 130L, 230f, 20f);
         assertEquals(ReleaseAction.SPRING_BACK, leftThenRight.onUp(0, 230f, 20f, 900f, TOOLBAR_WIDTH));
 
         // Drag right then reverse left -> spring back
-        PageZeroSwipeController rightThenLeft = controller();
+        ToolbarPageZeroSwipeController rightThenLeft = controller();
         rightThenLeft.onDown(true, 0, 100L, 250f, 20f);
         move(rightThenLeft, 115L, 265f, 20f);
         move(rightThenLeft, 130L, 170f, 20f);
         assertEquals(ReleaseAction.SPRING_BACK, rightThenLeft.onUp(0, 170f, 20f, -900f, TOOLBAR_WIDTH));
 
         // Opposite abort fling -> spring back
-        PageZeroSwipeController abortRight = controller();
+        ToolbarPageZeroSwipeController abortRight = controller();
         abortRight.onDown(true, 0, 100L, 150f, 20f);
         move(abortRight, 125L, 240f, 20f);
         assertEquals(ReleaseAction.SPRING_BACK, abortRight.onUp(0, 225f, 20f, -600f, TOOLBAR_WIDTH));
 
         // Slip after long-press timeout -> spring back
-        PageZeroSwipeController afterLongPress = controller();
+        ToolbarPageZeroSwipeController afterLongPress = controller();
         afterLongPress.onDown(true, 0, 100L, 40f, 20f);
         move(afterLongPress, 500L, 120f, 20f);
         assertEquals(ReleaseAction.SPRING_BACK, afterLongPress.onUp(0, 120f, 20f, 800f, TOOLBAR_WIDTH));
 
         // Secondary finger -> spring back, then next single-finger gesture works cleanly
-        PageZeroSwipeController multi = controller();
+        ToolbarPageZeroSwipeController multi = controller();
         multi.onDown(true, 0, 100L, 40f, 20f);
         move(multi, 120L, 100f, 20f);
         multi.onSecondaryPointerDown();
@@ -250,13 +249,13 @@ public class TerminalToolbarViewPagerTest {
         assertEquals(ReleaseAction.SWITCH_PREV_SESSION, multi.onUp(0, 110f, 20f, 600f, TOOLBAR_WIDTH));
 
         // Starting from Page 1 -> never switches sessions
-        PageZeroSwipeController page1 = controller();
+        ToolbarPageZeroSwipeController page1 = controller();
         page1.onDown(false, 0, 100L, 200f, 20f);
         move(page1, 130L, 300f, 20f);
         assertEquals(ReleaseAction.SPRING_BACK, page1.onUp(0, 300f, 20f, 800f, TOOLBAR_WIDTH));
 
         // Resting Page 0 on an ineligible upper row -> stays tracked+blocked, never captures or opens Page 1
-        PageZeroSwipeController upperRow = controller();
+        ToolbarPageZeroSwipeController upperRow = controller();
         upperRow.onDown(true, false, 0, 100L, 360f, 20f);
         assertTrue(upperRow.isTrackingPageZero());
         assertTrue(upperRow.isBlocked());
@@ -278,7 +277,7 @@ public class TerminalToolbarViewPagerTest {
             {2f, -15f}    // straight UP swipe
         };
         for (float[] d : diagonals) {
-            PageZeroSwipeController c = controller();
+            ToolbarPageZeroSwipeController c = controller();
             c.onDown(true, 0, 100L, 100f, 100f);
             move(c, 116L, 100f + d[0], 100f + d[1]);
             float endX = 100f + (d[0] < 0f ? -100f : 100f);
@@ -289,7 +288,7 @@ public class TerminalToolbarViewPagerTest {
         }
 
         // Off-axis diagonal release even after horizontal start -> spring back
-        PageZeroSwipeController offAxis = controller();
+        ToolbarPageZeroSwipeController offAxis = controller();
         offAxis.onDown(true, 0, 100L, 40f, 20f);
         move(offAxis, 120L, 70f, 20f);
         assertEquals(ReleaseAction.SPRING_BACK, offAxis.onUp(0, 95f, 60f, 700f, TOOLBAR_WIDTH));
