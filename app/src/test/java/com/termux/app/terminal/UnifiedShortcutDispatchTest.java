@@ -357,7 +357,8 @@ public class UnifiedShortcutDispatchTest {
         try {
             terminalView.onTouchEvent(down);
             // This fixture has no attached window to service View.postDelayed.
-            Runnable hold = ReflectionHelpers.getField(terminalView, "mHoldStage1Runnable");
+            Object touchController = ReflectionHelpers.getField(terminalView, "mTouchController");
+            Runnable hold = ReflectionHelpers.getField(touchController, "mHoldStage1Runnable");
             hold.run();
             terminalView.onTouchEvent(up);
         } finally {

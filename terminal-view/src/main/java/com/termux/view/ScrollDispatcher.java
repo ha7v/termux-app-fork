@@ -10,12 +10,14 @@ final class ScrollDispatcher {
     private static final int MAX_STEPS_PER_FRAME = 6;
     private static final long WHEEL_TIMEOUT_MS = 500;
     private final TerminalView view;
+    private final TerminalTouchController touch;
     private float mTouchRemainder;
     private float mWheelRemainder;
     private long mLastWheelTime;
 
-    ScrollDispatcher(TerminalView view) {
+    ScrollDispatcher(TerminalView view, TerminalTouchController touch) {
         this.view = view;
+        this.touch = touch;
     }
 
     void reset() {
@@ -52,7 +54,7 @@ final class ScrollDispatcher {
         boolean up = rows < 0;
         for (int i = 0; i < Math.abs(rows); i++) {
             if (mouse) {
-                view.sendMouseEventCodeAt(up ? TerminalEmulator.MOUSE_WHEELUP_BUTTON : TerminalEmulator.MOUSE_WHEELDOWN_BUTTON, x, y, true);
+                touch.sendMouseEventCodeAt(up ? TerminalEmulator.MOUSE_WHEELUP_BUTTON : TerminalEmulator.MOUSE_WHEELDOWN_BUTTON, x, y, true);
             } else {
                 view.handleKeyCode(up ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN, 0);
             }
@@ -82,21 +84,21 @@ final class ScrollDispatcher {
                 minY = -emulator.getScreen().getActiveTranscriptRows() * spacing;
                 maxY = 0;
             }
-            view.mScroller.fling(0, startY, 0, -(int) velocityY, 0, 0, minY, maxY);
+            touch.mScroller.fling(0, startY, 0, -(int) velocityY, 0, 0, minY, maxY);
         }
 
         @Override
         public void run() {
             // A callback already taken out of the queue must not cancel its replacement.
-            if (view.mFlingRunnable != this) return;
+            if (touch.mFlingRunnable != this) return;
             if (view.mTermSession != session || view.mEmulator != emulator
                 || emulator.isAlternateBufferActive() != alt || emulator.isMouseTrackingActive() != mouse) {
-                view.cancelFling();
+                touch.cancelFling();
                 return;
             }
 
-            view.mScroller.computeScrollOffset();
-            int currY = view.mScroller.getCurrY();
+            touch.mScroller.computeScrollOffset();
+            int currY = touch.mScroller.getCurrY();
             // Quantize cumulative pixels, not frame deltas. Apply only the new steps to the
             // current reading position so intervening program output stays anchored.
             int totalRows = (currY - startY) / spacing;
@@ -106,8 +108,8 @@ final class ScrollDispatcher {
             emittedRows += rows;
 
             boolean atBound = (currY == minY && currY < startY) || (currY == maxY && currY > startY);
-            if (emittedRows == totalRows && (atBound || view.mScroller.isFinished())) {
-                view.cancelFling();
+            if (emittedRows == totalRows && (atBound || touch.mScroller.isFinished())) {
+                touch.cancelFling();
             } else {
                 view.postOnAnimation(this);
             }

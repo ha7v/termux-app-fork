@@ -79,12 +79,12 @@ public class TerminalViewScrollTest {
         long now = SystemClock.uptimeMillis();
         MotionEvent up = MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, 30, 50, 0);
         try {
-            assertTrue(view.mGestureRecognizer.mListener.onFling(up, 0, velocity));
+            assertTrue(view.mTouchController.mGestureRecognizer.mListener.onFling(up, 0, velocity));
         } finally {
             up.recycle();
         }
-        assertNotNull(view.mFlingRunnable);
-        return view.mFlingRunnable;
+        assertNotNull(view.mTouchController.mFlingRunnable);
+        return view.mTouchController.mFlingRunnable;
     }
 
     private void frame() {
@@ -101,8 +101,8 @@ public class TerminalViewScrollTest {
         MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 30, 50, 0);
         try {
             view.onTouchEvent(down);
-            assertNull(view.mFlingRunnable);
-            assertTrue(view.mScroller.isFinished());
+            assertNull(view.mTouchController.mFlingRunnable);
+            assertTrue(view.mTouchController.mScroller.isFinished());
             first.run(); // A callback already dequeued at takeover cannot move the viewport.
             frame();
             assertEquals(heldRow, view.getTopRow());
@@ -117,7 +117,7 @@ public class TerminalViewScrollTest {
         Runnable replacement = fling(-5000);
         assertNotSame(previous, replacement);
         previous.run();
-        assertSame(replacement, view.mFlingRunnable);
+        assertSame(replacement, view.mTouchController.mFlingRunnable);
         // Scroller interpolates the clamped distance; the first frame can be sub-cell.
         ShadowLooper.idleMainLooper(96, TimeUnit.MILLISECONDS);
         assertTrue("new fling did not move toward bottom: " + view.getTopRow(), view.getTopRow() > -30);
@@ -129,10 +129,10 @@ public class TerminalViewScrollTest {
         Runnable stale = fling(5000);
         frame();
         assertTrue(view.getTopRow() < 0);
-        assertSame(stale, view.mFlingRunnable);
+        assertSame(stale, view.mTouchController.mFlingRunnable);
         emit("\033[?1049h");
-        assertNull(view.mFlingRunnable);
-        assertTrue(view.mScroller.isFinished());
+        assertNull(view.mTouchController.mFlingRunnable);
+        assertTrue(view.mTouchController.mScroller.isFinished());
         stale.run();
         ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
         assertEquals(0, view.getTopRow());
@@ -151,7 +151,7 @@ public class TerminalViewScrollTest {
     private void assertFlingSteps(float velocity, String arrow) {
         fling(velocity);
         int total = 0, peak = 0;
-        for (int i = 0; i < 36 && view.mFlingRunnable != null; i++) {
+        for (int i = 0; i < 36 && view.mTouchController.mFlingRunnable != null; i++) {
             ShadowLooper.idleMainLooper(240, TimeUnit.MILLISECONDS);
             String keys = drain(session);
             assertEquals("", keys.replace(arrow, ""));
@@ -159,8 +159,8 @@ public class TerminalViewScrollTest {
             peak = Math.max(peak, steps);
             total += steps;
         }
-        assertNull("fling did not finish, steps=" + total + ", y=" + view.mScroller.getCurrY()
-            + ", duration=" + view.mScroller.getDuration(), view.mFlingRunnable);
+        assertNull("fling did not finish, steps=" + total + ", y=" + view.mTouchController.mScroller.getCurrY()
+            + ", duration=" + view.mTouchController.mScroller.getDuration(), view.mTouchController.mFlingRunnable);
         assertEquals("peak keys per frame", 6, peak);
         assertTrue("unbounded fling: " + total, total <= 64);
         assertEquals(0, view.getTopRow());

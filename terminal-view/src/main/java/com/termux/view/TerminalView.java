@@ -12,19 +12,15 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.view.ActionMode;
-import android.view.HapticFeedbackConstants;
-import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MotionEvent;
 import android.view.PointerIcon;
 import android.view.View;
-import android.view.ViewParent;
 import android.view.ViewConfiguration;
 import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityManager;
@@ -33,7 +29,6 @@ import android.view.autofill.AutofillValue;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.Scroller;
 
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -73,87 +68,13 @@ public final class TerminalView extends View {
     int mTopRow;
     int[] mDefaultSelectors = new int[]{-1,-1,-1,-1};
 
-    float mScaleFactor = 1.f;
-    final GestureAndScaleRecognizer mGestureRecognizer;
-
-    /** Detects two/three-finger taps, which the platform GestureDetector does not report. */
-    final MultiFingerTapDetector mMultiFingerTapDetector;
-
-    final Scroller mScroller;
-    private final ScrollDispatcher mScrollDispatcher = new ScrollDispatcher(this);
-    private boolean mScrollingWithFinger;
-    /** Ignore remaining events of an in-progress touch stream after switching sessions. */
-    private boolean mIgnoreCurrentTouchStream;
-    private int mScrollbarColor;
-
-    /** Whether the current gesture triggered a pinch, so it must not also swipe or count as a tap. */
-    boolean mGestureWasScale;
-
     /** Sentinel value indicating no mouse button press is currently forwarded to the emulator. */
     static final int NO_FORWARDED_MOUSE_BUTTON = -1;
-    /**
-     * Mouse button ({@link TerminalEmulator#MOUSE_LEFT_BUTTON}, {@link TerminalEmulator#MOUSE_MIDDLE_BUTTON},
-     * or {@link TerminalEmulator#MOUSE_RIGHT_BUTTON}) currently pressed in a mouse-aware program and
-     * not released yet, or {@link #NO_FORWARDED_MOUSE_BUTTON}.
-     */
-    int mForwardedMouseButton = NO_FORWARDED_MOUSE_BUTTON;
-    /**
-     * Non-primary external mouse button ({@link TerminalEmulator#MOUSE_MIDDLE_BUTTON} or
-     * {@link TerminalEmulator#MOUSE_RIGHT_BUTTON}) owning the current mouse touch stream,
-     * kept separate from {@link #mMousePrimaryDetector}.
-     */
-    private int mActiveNonPrimaryMouseButton = NO_FORWARDED_MOUSE_BUTTON;
-    /** Last forwarded pointer position, used to release the button on cancel/detach. */
-    float mForwardedX, mForwardedY;
 
-    /** Whether the current gesture was a two-finger swipe, so it must not scale or count as a tap. */
-    boolean mGestureWasSwipe;
+    private int mScrollbarColor;
 
-    /** Detects a two-finger horizontal swipe for switching sessions (with pinch-zoom arbitration). */
-    final MultiFingerSwipeDetector mMultiFingerSwipeDetector;
-
-    /** Single-finger two-stage hold detector for selection and mouse right-click / drag. */
-    final SingleFingerHoldDetector mHoldDetector;
-    /** External mouse primary-button detector for drag/hold selection, Shift bypass and TUI clicks. */
-    final MousePrimaryGestureDetector mMousePrimaryDetector;
-    private static final long HOLD_STAGE_1_TIMEOUT_MS = 450L;
-    private static final long HOLD_STAGE_2_TIMEOUT_MS = 1200L;
-    private static final long DRAG_AUTO_SCROLL_INTERVAL_MS = 60L;
-
-    private int mLastHoverCol = -1, mLastHoverRow = -1;
-    private int mLastDragCol = -1, mLastDragRow = -1;
-
-    private final Runnable mHoldStage1Runnable = this::onHoldStage1Timeout;
-    private final Runnable mHoldStage2Runnable = this::onHoldStage2Timeout;
-    private final Runnable mMouseStage1Runnable = this::onMouseStage1Timeout;
-    private final Runnable mMouseStage2Runnable = this::onMouseStage2Timeout;
-    private final Runnable mUpdateTouchDrag, mUpdateMouseDrag;
-    /** A non-null owner means one tick is pending. Further MOVE events must not postpone it. */
-    private Runnable mDragAutoScrollTarget;
-    private int mDragAutoScrollDirection;
-    Runnable mFlingRunnable;
-    private final Runnable mDragAutoScrollRunnable = new Runnable() {
-        @Override
-        public void run() {
-            Runnable update = mDragAutoScrollTarget;
-            if (update == null || mEmulator == null || mEmulator.isAlternateBufferActive()) {
-                mDragAutoScrollTarget = null;
-                return;
-            }
-            int nextTopRow = mEmulator.getScreen().clampTopRow(mTopRow + mDragAutoScrollDirection);
-            if (nextTopRow != mTopRow) {
-                setTopRow(nextTopRow);
-                update.run();
-                if (!awakenScrollBars()) invalidate();
-            }
-            if (mDragAutoScrollTarget != update) return;
-            if (mTopRow != mEmulator.getScreen().clampTopRow(mTopRow + mDragAutoScrollDirection)) {
-                postDelayed(this, DRAG_AUTO_SCROLL_INTERVAL_MS);
-            } else {
-                mDragAutoScrollTarget = null;
-            }
-        }
-    };
+    /** Owns touch, external mouse, pinch-zoom, momentum fling, and selection edge auto-scroll. */
+    final TerminalTouchController mTouchController;
 
     /** If non-zero, this is the last unicode code point received if that was a combining character. */
     int mCombiningAccent;
@@ -210,101 +131,7 @@ public final class TerminalView extends View {
 
     public TerminalView(Context context, AttributeSet attributes) { // NO_UCD (unused code)
         super(context, attributes);
-        ViewConfiguration viewConfiguration = ViewConfiguration.get(context);
-        final int touchSlop = viewConfiguration.getScaledTouchSlop();
-        // A multi-finger tap allows modest touch slop across every finger, bounded to a short tap window.
-        mMultiFingerTapDetector = new MultiFingerTapDetector(touchSlop * 4, 600);
-        mMultiFingerSwipeDetector = new MultiFingerSwipeDetector(2, touchSlop * 3, touchSlop * 4,
-            MultiFingerSwipeDetector.DEFAULT_SCALE_SPAN_RATIO_THRESHOLD, touchSlop);
-        mHoldDetector = new SingleFingerHoldDetector(touchSlop, touchSlop * 1.25f);
-        mMousePrimaryDetector = new MousePrimaryGestureDetector(touchSlop, touchSlop * 1.25f);
-        mUpdateTouchDrag = () -> updateHoldDragSelection(mHoldDetector.getLastX(), mHoldDetector.getLastY());
-        mUpdateMouseDrag = () -> updateHoldDragSelection(mMousePrimaryDetector.getLastX(), mMousePrimaryDetector.getLastY());
-        mGestureRecognizer = new GestureAndScaleRecognizer(context, new GestureAndScaleRecognizer.Listener() {
-
-            @Override
-            public void onUp() {
-                mScrollingWithFinger = false;
-                mScrollDispatcher.reset();
-            }
-
-            @Override
-            public boolean onSingleTapUp(MotionEvent event) {
-                if (mEmulator == null || mHoldDetector.consumedCurrentGesture() || mScrollingWithFinger
-                    || mMultiFingerTapDetector.getMaxPointerCount() >= 2) {
-                    return true;
-                }
-                if (isSelectingText()) {
-                    stopTextSelectionMode();
-                    return true;
-                }
-                if (mClient.onModifiedSingleTap(event)) return true;
-                if (mEmulator.isMouseTrackingActive()) {
-                    sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, true);
-                    sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, false);
-                    return true;
-                }
-                requestFocus();
-                mClient.onSingleTapUp(event);
-                return true;
-            }
-
-            @Override
-            public boolean onScroll(MotionEvent e, float distanceX, float distanceY) {
-                if (mEmulator == null) return true;
-                if (mHoldDetector.consumedCurrentGesture()) return true;
-                if (e.getPointerCount() == 1 && mMultiFingerTapDetector.getMaxPointerCount() < 2) {
-                    // Immediate single-finger drag (< 0.45s) scrolls, in every mode.
-                    observeViewport(mEmulator);
-                    mScrollingWithFinger = true;
-                    mMultiFingerTapDetector.onCancel();
-                    mScrollDispatcher.drag(e.getX(), e.getY(), distanceY);
-                }
-                return true;
-            }
-
-            @Override
-            public boolean onScale(float focusX, float focusY, float scale) {
-                if (mEmulator == null || isSelectingText() || mMultiFingerSwipeDetector.isSwipeLocked()) return true;
-                // Keep ScaleGestureDetector's previous span anchored until pinch wins arbitration so
-                // gradual pinches do not lose their accumulated expansion before scale locks.
-                if (!mMultiFingerSwipeDetector.isScaleLocked()) return false;
-                mScaleFactor = mClient.onScale(mScaleFactor * scale);
-                return true;
-            }
-
-            @Override
-            public boolean onFling(final MotionEvent e2, float velocityX, float velocityY) {
-                cancelFling();
-                if (mEmulator == null || mRenderer == null) return true;
-                // A hold gesture or multi-finger gesture must not fling the view.
-                if (mHoldDetector.consumedCurrentGesture() || mMultiFingerTapDetector.getMaxPointerCount() >= 2) return true;
-                observeViewport(mEmulator);
-                final float flingX = e2.getX();
-                final float flingY = e2.getY();
-                mFlingRunnable = mScrollDispatcher.new Fling(flingX, flingY, velocityY);
-                postOnAnimation(mFlingRunnable);
-                return true;
-            }
-
-            @Override
-            public boolean onDown(float x, float y) {
-                cancelFling();
-                // Reset the accumulated pinch factor for each new gesture, otherwise small drifts
-                // across gestures add up and trigger an unwanted zoom.
-                mScaleFactor = 1.f;
-                mGestureWasScale = false;
-                mScrollingWithFinger = false;
-                // Why is true not returned here?
-                // https://developer.android.com/training/gestures/detector.html#detect-a-subset-of-supported-gestures
-                // Although setting this to true still does not solve the following errors when long pressing in terminal view text area
-                // ViewDragHelper: Ignoring pointerId=0 because ACTION_DOWN was not received for this pointer before ACTION_MOVE
-                // Commenting out the call to mGestureDetector.onTouchEvent(event) in GestureAndScaleRecognizer#onTouchEvent() removes
-                // the error logging, so issue is related to GestureDetector
-                return false;
-            }
-        });
-        mScroller = new Scroller(context);
+        mTouchController = new TerminalTouchController(this);
         AccessibilityManager am = (AccessibilityManager) context.getSystemService(Context.ACCESSIBILITY_SERVICE);
         mAccessibilityEnabled = am.isEnabled();
     }
@@ -336,38 +163,20 @@ public final class TerminalView extends View {
      * @param session The {@link TerminalSession} this view will be displaying.
      */
     public boolean attachSession(TerminalSession session) {
-        cancelFling();
-        mScrollingWithFinger = false;
+        mTouchController.stopScrollingAndFling();
         if (session == mTermSession) return false;
 
         final TerminalSession previousSession = mTermSession;
         final boolean shouldRestartInput = mImeBridge.onSessionReplacing(previousSession != null);
 
         observeViewport(null);
-        mMultiFingerTapDetector.onCancel();
-        mMultiFingerSwipeDetector.onCancel();
-        mGestureWasSwipe = false;
-        mGestureWasScale = false;
-        if (previousSession != null) {
-            mIgnoreCurrentTouchStream = true;
-            long now = SystemClock.uptimeMillis();
-            MotionEvent cancelEvent = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0);
-            try {
-                mGestureRecognizer.onTouchEvent(cancelEvent);
-            } finally {
-                cancelEvent.recycle();
-            }
-        }
-        cancelSingleFingerHold(true);
-        cancelMousePrimaryGesture();
-        cancelMouseNonPrimaryGesture();
+        mTouchController.onSessionReplacing(previousSession != null);
         discardSelection();
         if (mEmulator != null) {
             // updateSize() may be deferred while the new terminal has no layout yet.
             setTerminalCursorBlinkerState(false, false);
             mEmulator.reportFocusChange(false);
         }
-        resetMouseMotionState();
 
         mTermSession = session;
         mEmulator = null;
@@ -438,7 +247,7 @@ public final class TerminalView extends View {
         @Override
         public boolean isViewportHeld() {
             return mObservedEmulator == mEmulator && (hasSelection()
-                || ((mScrollingWithFinger || mFlingRunnable != null) && !mEmulator.isMouseTrackingActive()));
+                || (mTouchController.isScrollingOrFlinging() && !mEmulator.isMouseTrackingActive()));
         }
 
         @Override
@@ -465,8 +274,7 @@ public final class TerminalView extends View {
         @Override
         public void onScreenResized(int[] mappedSelectionRows, int[] selectionColumnOffsets) {
             if (mObservedEmulator != mEmulator) return;
-            cancelFling();
-            mScrollingWithFinger = false;
+            mTouchController.stopScrollingAndFling();
             if (hasSelection() && !mTextSelectionCursorController.onResize(mappedSelectionRows, selectionColumnOffsets)) {
                 discardSelection();
             }
@@ -476,14 +284,13 @@ public final class TerminalView extends View {
         @Override
         public void onUserInput() {
             if (mObservedEmulator != mEmulator) return;
-            cancelFling();
-            mScrollingWithFinger = false;
+            mTouchController.stopScrollingAndFling();
             setTopRow(mEmulator.getTopRow(), false);
         }
     };
 
     /** Also bind lazily for hosts that supply an emulator without a TerminalSession. */
-    private void observeViewport(TerminalEmulator emulator) {
+    void observeViewport(TerminalEmulator emulator) {
         if (mObservedEmulator == emulator) return;
         if (mObservedEmulator != null) mObservedEmulator.removeViewportListener(mViewportListener);
         mObservedEmulator = emulator;
@@ -556,532 +363,60 @@ public final class TerminalView extends View {
 
     /** Send a single mouse event code to the terminal. */
     void sendMouseEventCode(MotionEvent e, int button, boolean pressed) {
-        sendMouseEventCodeAt(button, e.getX(), e.getY(), pressed);
+        mTouchController.sendMouseEventCode(e, button, pressed);
     }
 
     /** Send a single mouse event at a view-relative pixel position. */
     void sendMouseEventCodeAt(int button, float x, float y, boolean pressed) {
-        dispatchMouseEventAtCell(button, pixelToCol(x) + 1, pixelToRow(y, false) + 1, pressed);
-    }
-
-    /** Like xterm, only report button drag motion when the pointer moves to a different cell. */
-    private void dispatchMouseEventAtCell(int button, int column, int row, boolean pressed) {
-        int clampedCol = Math.max(1, Math.min(mEmulator.mColumns, column));
-        int clampedRow = Math.max(1, Math.min(mEmulator.mRows, row));
-        if (button == TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED
-            || button == TerminalEmulator.MOUSE_MIDDLE_BUTTON_MOVED
-            || button == TerminalEmulator.MOUSE_RIGHT_BUTTON_MOVED) {
-            if (clampedCol == mLastDragCol && clampedRow == mLastDragRow) {
-                return;
-            }
-            mLastDragCol = clampedCol;
-            mLastDragRow = clampedRow;
-        } else if (button == TerminalEmulator.MOUSE_LEFT_BUTTON
-            || button == TerminalEmulator.MOUSE_MIDDLE_BUTTON
-            || button == TerminalEmulator.MOUSE_RIGHT_BUTTON) {
-            mLastDragCol = pressed ? clampedCol : -1;
-            mLastDragRow = pressed ? clampedRow : -1;
-        }
-        mEmulator.sendMouseEvent(button, clampedCol, clampedRow, pressed);
-    }
-
-    private void resetMouseMotionState() {
-        mLastHoverCol = -1;
-        mLastHoverRow = -1;
-        mLastDragCol = -1;
-        mLastDragRow = -1;
-    }
-
-    /**
-     * Feed the single-finger hold detector and multi-finger tap/swipe detectors.
-     *
-     * <ul>
-     *   <li>Single finger: ~0.45s hold selects text (or arms mouse right-click / left-drag in TUI
-     *       mouse mode, escalating to Termux selection at ~1.2s).</li>
-     *   <li>Two fingers: tap pastes, horizontal swipe switches sessions, pinch zooms font size.</li>
-     *   <li>Three fingers: tap opens the session drawer.</li>
-     * </ul>
-     */
-    private void updateTouchGestures(MotionEvent event) {
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return;
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                cancelMousePrimaryGesture();
-                cancelMouseNonPrimaryGesture();
-                mMultiFingerTapDetector.onDown(event.getEventTime(), event.getPointerId(0), event.getX(), event.getY());
-                mMultiFingerSwipeDetector.onDown();
-                mGestureWasSwipe = false;
-                stopHoldTimersAndAutoScroll();
-                if (isSelectingText()) {
-                    mMultiFingerTapDetector.onCancel();
-                    mHoldDetector.reset();
-                } else {
-                    mHoldDetector.onDown(event.getX(), event.getY(), mEmulator.isMouseTrackingActive());
-                    postDelayed(mHoldStage1Runnable, HOLD_STAGE_1_TIMEOUT_MS);
-                }
-                break;
-            case MotionEvent.ACTION_POINTER_DOWN:
-                // Keep the parent (the drawer layout) from cancelling a multi-finger gesture; on some
-                // ROMs its drag helper otherwise sends ACTION_CANCEL as soon as a second finger is
-                // down, which would drop the two/three-finger gesture before it can be recognised.
-                requestParentDisallowIntercept(true);
-                if (mHoldDetector.consumedCurrentGesture()) {
-                    // Single-finger hold already claimed ownership (selection or mouse hold/drag),
-                    // so a subsequent second finger must not convert it into a multi-finger tap.
-                    mMultiFingerTapDetector.onCancel();
-                }
-                cancelSingleFingerHold(true);
-                int pointerCount = event.getPointerCount();
-                int downIdx = event.getActionIndex();
-                mMultiFingerTapDetector.onPointerDown(
-                    event.getPointerId(downIdx), event.getX(downIdx), event.getY(downIdx), pointerCount);
-                mMultiFingerSwipeDetector.onPointerCount(pointerCount, centroidX(event), centroidY(event), fingerSpan(event));
-                if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "pointer down, count=" + pointerCount);
-                break;
-            case MotionEvent.ACTION_MOVE:
-                for (int i = 0, count = event.getPointerCount(); i < count; i++) {
-                    mMultiFingerTapDetector.onPointerMove(event.getPointerId(i), event.getX(i), event.getY(i));
-                }
-                if (event.getPointerCount() == 1 && mMultiFingerTapDetector.getMaxPointerCount() == 1) {
-                    handleHoldAction(mHoldDetector.onMove(event.getX(), event.getY()));
-                } else if (event.getPointerCount() == 2) {
-                    handleTwoFingerMotion(event);
-                }
-                break;
-            case MotionEvent.ACTION_POINTER_UP: {
-                int upIdx = event.getActionIndex();
-                int upPointerId = event.getPointerId(upIdx);
-                // The final two-pointer sample may be the first to cross swipe or span slop.
-                if (event.getPointerCount() == 2) {
-                    handleTwoFingerMotion(event);
-                }
-                for (int i = 0; i < event.getPointerCount(); i++) {
-                    mMultiFingerTapDetector.onPointerMove(event.getPointerId(i), event.getX(i), event.getY(i));
-                }
-                mMultiFingerTapDetector.onPointerUp(upPointerId);
-                if (mForwardedMouseButton != NO_FORWARDED_MOUSE_BUTTON) {
-                    releaseForwardedButton();
-                }
-                break;
-            }
-            case MotionEvent.ACTION_UP:
-                mMultiFingerTapDetector.onPointerMove(event.getPointerId(0), event.getX(), event.getY());
-                stopHoldTimersAndAutoScroll();
-                if (mMultiFingerTapDetector.getMaxPointerCount() == 1) {
-                    handleHoldAction(mHoldDetector.onUp(event.getX(), event.getY()));
-                    mMultiFingerTapDetector.onCancel();
-                } else {
-                    if (mForwardedMouseButton != NO_FORWARDED_MOUSE_BUTTON) releaseForwardedButton();
-                    int tap = mMultiFingerTapDetector.onUp(event.getEventTime());
-                    if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
-                        mClient.logInfo(LOG_TAG, "up: maxPointers=" + mMultiFingerTapDetector.getMaxPointerCount() + ", tap=" + tap);
-                    }
-                    if (tap != MultiFingerTapDetector.TAP_NONE && !isSelectingText() && !mGestureWasScale && !mGestureWasSwipe) {
-                        handleMultiFingerTap(tap);
-                    }
-                }
-                requestParentDisallowIntercept(false);
-                break;
-            case MotionEvent.ACTION_CANCEL:
-                if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "touch cancelled");
-                mScrollingWithFinger = false;
-                cancelFling();
-                mMultiFingerTapDetector.onCancel();
-                mMultiFingerSwipeDetector.onCancel();
-                cancelSingleFingerHold(true);
-                if (mForwardedMouseButton != NO_FORWARDED_MOUSE_BUTTON) releaseForwardedButton();
-                requestParentDisallowIntercept(false);
-                break;
-        }
-    }
-
-    private void handleTwoFingerMotion(MotionEvent event) {
-        float span = fingerSpan(event);
-        int swipe = mMultiFingerSwipeDetector.onMove(2, centroidX(event), centroidY(event), span);
-        mGestureWasScale = mMultiFingerSwipeDetector.isScaleLocked();
-        if (mGestureWasScale || mMultiFingerSwipeDetector.exceedsSpanSlop(span)) {
-            mMultiFingerTapDetector.onCancel();
-        }
-        if (swipe != MultiFingerSwipeDetector.SWIPE_NONE) {
-            mGestureWasSwipe = true;
-            mMultiFingerTapDetector.onCancel();
-            if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
-                mClient.logInfo(LOG_TAG, "two-finger swipe " + (swipe == MultiFingerSwipeDetector.SWIPE_RIGHT ? "right" : "left"));
-            }
-            mClient.onSessionSwipe(swipe == MultiFingerSwipeDetector.SWIPE_LEFT);
-        }
-    }
-
-    private void onHoldStage1Timeout() {
-        if (mEmulator == null) return;
-        handleHoldAction(mHoldDetector.onStage1Timeout());
-    }
-
-    private void onHoldStage2Timeout() {
-        if (mEmulator == null) return;
-        handleHoldAction(mHoldDetector.onStage2Timeout());
-    }
-
-    private void handleHoldAction(SingleFingerHoldDetector.Action action) {
-        if (mEmulator == null) return;
-        switch (action) {
-            case NONE:
-                break;
-            case ABORT_TO_SCROLL:
-                stopHoldTimersAndAutoScroll();
-                break;
-            case ARM_MOUSE_HOLD:
-                cancelFling();
-                mMultiFingerTapDetector.onCancel();
-                performLightHoldHaptic();
-                postDelayed(mHoldStage2Runnable, HOLD_STAGE_2_TIMEOUT_MS - HOLD_STAGE_1_TIMEOUT_MS);
-                break;
-            case START_TEXT_SELECTION:
-            case ESCALATE_TO_TEXT_SELECTION:
-                cancelFling();
-                mMultiFingerTapDetector.onCancel();
-                stopHoldTimersAndAutoScroll();
-                if (dispatchClientLongPress(mHoldDetector.getAnchorX(), mHoldDetector.getAnchorY())) {
-                    mHoldDetector.onCancel(false);
-                    break;
-                }
-                requestParentDisallowIntercept(true);
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                beginHoldDragSelection(mHoldDetector.getAnchorX(), mHoldDetector.getAnchorY());
-                break;
-            case START_MOUSE_DRAG:
-                mMultiFingerTapDetector.onCancel();
-                stopHoldTimersAndAutoScroll();
-                requestParentDisallowIntercept(true);
-                if (mEmulator.isMouseTrackingActive()) {
-                    mForwardedMouseButton = TerminalEmulator.MOUSE_LEFT_BUTTON;
-                    mForwardedX = mHoldDetector.getAnchorX();
-                    mForwardedY = mHoldDetector.getAnchorY();
-                    sendMouseEventCodeAt(TerminalEmulator.MOUSE_LEFT_BUTTON, mForwardedX, mForwardedY, true);
-                    mForwardedX = mHoldDetector.getLastX();
-                    mForwardedY = mHoldDetector.getLastY();
-                    sendMouseEventCodeAt(TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, mForwardedX, mForwardedY, true);
-                }
-                break;
-            case UPDATE_MOUSE_DRAG:
-                if (mForwardedMouseButton == TerminalEmulator.MOUSE_LEFT_BUTTON && mEmulator.isMouseTrackingActive()) {
-                    mForwardedX = mHoldDetector.getLastX();
-                    mForwardedY = mHoldDetector.getLastY();
-                    sendMouseEventCodeAt(TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, mForwardedX, mForwardedY, true);
-                }
-                break;
-            case FINISH_MOUSE_DRAG:
-            case CANCEL_MOUSE_DRAG:
-                releaseForwardedButton();
-                break;
-            case SEND_MOUSE_RIGHT_CLICK:
-                stopHoldTimersAndAutoScroll();
-                if (mEmulator.isMouseTrackingActive()) {
-                    float rx = mHoldDetector.getAnchorX();
-                    float ry = mHoldDetector.getAnchorY();
-                    sendMouseEventCodeAt(TerminalEmulator.MOUSE_RIGHT_BUTTON, rx, ry, true);
-                    sendMouseEventCodeAt(TerminalEmulator.MOUSE_RIGHT_BUTTON, rx, ry, false);
-                }
-                break;
-            case UPDATE_TEXT_SELECTION:
-                mUpdateTouchDrag.run();
-                updateDragAutoScroll(mHoldDetector.getLastY(), mUpdateTouchDrag);
-                break;
-            case FINISH_TEXT_SELECTION:
-                stopHoldTimersAndAutoScroll();
-                finishDragSelection();
-                break;
-            case CANCEL_TEXT_SELECTION:
-                stopHoldTimersAndAutoScroll();
-                if (mTextSelectionCursorController != null) {
-                    mTextSelectionCursorController.cancelDragSelection();
-                }
-                break;
-        }
-    }
-
-    private void cancelSingleFingerHold(boolean clearConsumedFlag) {
-        stopHoldTimersAndAutoScroll();
-        handleHoldAction(mHoldDetector.onCancel(clearConsumedFlag));
+        mTouchController.sendMouseEventCodeAt(button, x, y, pressed);
     }
 
     /** A disappearing handle must not stop the other handle's drag. */
     public void stopDragAutoScroll(Runnable owner) {
-        if (mDragAutoScrollTarget != owner) return;
-        mDragAutoScrollTarget = null;
-        removeCallbacks(mDragAutoScrollRunnable);
-    }
-
-    void cancelFling() {
-        if (mFlingRunnable != null) {
-            removeCallbacks(mFlingRunnable);
-            mFlingRunnable = null;
-        }
-        if (mScroller != null && !mScroller.isFinished()) {
-            mScroller.abortAnimation();
-        }
-        mScrollDispatcher.reset();
-    }
-
-    private void stopHoldTimersAndAutoScroll() {
-        removeCallbacks(mHoldStage1Runnable);
-        removeCallbacks(mHoldStage2Runnable);
-        stopDragAutoScroll(mUpdateTouchDrag);
-    }
-
-    private void onMouseStage1Timeout() {
-        if (mEmulator == null) return;
-        handleMousePrimaryAction(mMousePrimaryDetector.onStage1Timeout(), null);
-    }
-
-    private void onMouseStage2Timeout() {
-        if (mEmulator == null) return;
-        handleMousePrimaryAction(mMousePrimaryDetector.onStage2Timeout(), null);
-    }
-
-    private void stopMouseHoldTimersAndAutoScroll() {
-        removeCallbacks(mMouseStage1Runnable);
-        removeCallbacks(mMouseStage2Runnable);
-        stopDragAutoScroll(mUpdateMouseDrag);
-    }
-
-    private void cancelMousePrimaryGesture() {
-        stopMouseHoldTimersAndAutoScroll();
-        handleMousePrimaryAction(mMousePrimaryDetector.onCancel(), null);
-    }
-
-    private int pixelToCol(float x) {
-        return (int) (x / mRenderer.mFontWidth);
-    }
-
-    private int pixelToRow(float y) {
-        return pixelToRow(y, true);
-    }
-
-    private int pixelToRow(float y, boolean relativeToScroll) {
-        int row = (int) ((y - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
-        return relativeToScroll ? row + mTopRow : row;
-    }
-
-    private void beginMouseCharDragSelection(float x, float y) {
-        if (mEmulator == null || mRenderer == null) return;
-        getTextSelectionCursorController().beginCharDragSelection(pixelToCol(x), pixelToRow(y));
-    }
-
-    private void handleMousePrimaryAction(MousePrimaryGestureDetector.Action action, @Nullable MotionEvent event) {
-        if (mEmulator == null) return;
-        switch (action) {
-            case NONE:
-                break;
-            case STOP_TIMERS:
-                stopMouseHoldTimersAndAutoScroll();
-                break;
-            case SCHEDULE_HOLD_STAGE_1:
-                stopMouseHoldTimersAndAutoScroll();
-                postDelayed(mMouseStage1Runnable, HOLD_STAGE_1_TIMEOUT_MS);
-                break;
-            case SCHEDULE_HOLD_STAGE_2:
-                stopMouseHoldTimersAndAutoScroll();
-                postDelayed(mMouseStage2Runnable, HOLD_STAGE_2_TIMEOUT_MS);
-                break;
-            case PRESS_TUI_AND_SCHEDULE_ESCALATION:
-                stopMouseHoldTimersAndAutoScroll();
-                if (mEmulator.isMouseTrackingActive()) {
-                    mForwardedX = mMousePrimaryDetector.getAnchorX();
-                    mForwardedY = mMousePrimaryDetector.getAnchorY();
-                    sendMouseEventCodeAt(TerminalEmulator.MOUSE_LEFT_BUTTON, mForwardedX, mForwardedY, true);
-                    mForwardedMouseButton = TerminalEmulator.MOUSE_LEFT_BUTTON;
-                }
-                postDelayed(mMouseStage2Runnable, HOLD_STAGE_2_TIMEOUT_MS);
-                break;
-            case MOVE_TUI_AND_CANCEL_ESCALATION:
-                removeCallbacks(mMouseStage2Runnable);
-                // fall through
-            case MOVE_TUI:
-                if (mForwardedMouseButton == TerminalEmulator.MOUSE_LEFT_BUTTON && mEmulator.isMouseTrackingActive()) {
-                    mForwardedX = mMousePrimaryDetector.getLastX();
-                    mForwardedY = mMousePrimaryDetector.getLastY();
-                    sendMouseEventCodeAt(TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, mForwardedX, mForwardedY, true);
-                }
-                break;
-            case RELEASE_TUI:
-                stopMouseHoldTimersAndAutoScroll();
-                if (event != null) {
-                    mForwardedX = event.getX();
-                    mForwardedY = event.getY();
-                }
-                releaseForwardedButton();
-                break;
-            case START_CHAR_DRAG_SELECTION:
-                stopMouseHoldTimersAndAutoScroll();
-                if (isSelectingText()) stopTextSelectionMode();
-                if (mMousePrimaryDetector.usedShiftBypass()) mClient.readShiftKey();
-                requestParentDisallowIntercept(true);
-                beginMouseCharDragSelection(mMousePrimaryDetector.getAnchorX(), mMousePrimaryDetector.getAnchorY());
-                mUpdateMouseDrag.run();
-                updateDragAutoScroll(mMousePrimaryDetector.getLastY(), mUpdateMouseDrag);
-                break;
-            case ESCALATE_TUI_TO_WORD_SELECTION:
-                releaseForwardedButton();
-                // fall through
-            case START_WORD_SELECTION:
-                cancelFling();
-                stopMouseHoldTimersAndAutoScroll();
-                if (dispatchClientLongPress(mMousePrimaryDetector.getAnchorX(), mMousePrimaryDetector.getAnchorY())) {
-                    mMousePrimaryDetector.onCancel();
-                    break;
-                }
-                if (isSelectingText()) stopTextSelectionMode();
-                if (mMousePrimaryDetector.usedShiftBypass()) mClient.readShiftKey();
-                requestParentDisallowIntercept(true);
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                beginHoldDragSelection(mMousePrimaryDetector.getAnchorX(), mMousePrimaryDetector.getAnchorY());
-                break;
-            case UPDATE_TEXT_SELECTION:
-                mUpdateMouseDrag.run();
-                updateDragAutoScroll(mMousePrimaryDetector.getLastY(), mUpdateMouseDrag);
-                break;
-            case FINISH_TEXT_SELECTION:
-                stopMouseHoldTimersAndAutoScroll();
-                requestParentDisallowIntercept(false);
-                finishDragSelection();
-                break;
-            case CANCEL_TEXT_SELECTION:
-                stopMouseHoldTimersAndAutoScroll();
-                requestParentDisallowIntercept(false);
-                if (mTextSelectionCursorController != null) {
-                    mTextSelectionCursorController.cancelDragSelection();
-                }
-                break;
-            case DISMISS_SELECTION:
-                stopMouseHoldTimersAndAutoScroll();
-                stopTextSelectionMode();
-                break;
-            case PERFORM_MODIFIED_TAP:
-                stopMouseHoldTimersAndAutoScroll();
-                if (event != null) mClient.onModifiedSingleTap(event);
-                break;
-            case PERFORM_SINGLE_TAP:
-                stopMouseHoldTimersAndAutoScroll();
-                if (event != null) mClient.onSingleTapUp(event);
-                break;
-        }
-    }
-
-    private void performLightHoldHaptic() {
-        int constant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
-            ? HapticFeedbackConstants.CLOCK_TICK
-            : HapticFeedbackConstants.KEYBOARD_TAP;
-        performHapticFeedback(constant);
-    }
-
-    private boolean dispatchClientLongPress(float x, float y) {
-        long now = SystemClock.uptimeMillis();
-        MotionEvent synthetic = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
-        try {
-            return mClient.onLongPress(synthetic);
-        } finally {
-            synthetic.recycle();
-        }
-    }
-
-    private void beginHoldDragSelection(float x, float y) {
-        if (mEmulator == null || mRenderer == null) return;
-        getTextSelectionCursorController().beginDragSelection(pixelToCol(x), pixelToRow(y));
-    }
-
-    private void finishDragSelection() {
-        if (mTextSelectionCursorController != null) {
-            requestFocus();
-            mTextSelectionCursorController.finishDragSelection();
-            mClient.copyModeChanged(isSelectingText());
-        }
-    }
-
-    private void updateHoldDragSelection(float x, float y) {
-        if (mEmulator == null || mRenderer == null || mTextSelectionCursorController == null) return;
-        mTextSelectionCursorController.updateAnchoredDragSelection(pixelToCol(x), pixelToRow(y));
-    }
-
-    private int computeDragAutoScrollDirection(float y) {
-        if (mRenderer == null) return 0;
-        float edgeZone = mRenderer.mFontLineSpacing * 1.5f;
-        if (y < edgeZone) return -1;
-        if (y > getHeight() - edgeZone) return 1;
-        return 0;
+        mTouchController.stopDragAutoScroll(owner);
     }
 
     /** Shared timed edge scroll for touch, mouse and handles. Reproject the pointer after each row. */
     public void updateDragAutoScroll(float y, Runnable updateSelection) {
-        int dir = computeDragAutoScrollDirection(y);
-        if (dir == 0 || mEmulator == null || mEmulator.isAlternateBufferActive()) {
-            stopDragAutoScroll(updateSelection);
-            return;
-        }
-        if (mDragAutoScrollTarget == null) {
-            postDelayed(mDragAutoScrollRunnable, DRAG_AUTO_SCROLL_INTERVAL_MS);
-        }
-        mDragAutoScrollDirection = dir;
-        mDragAutoScrollTarget = updateSelection;
+        mTouchController.updateDragAutoScroll(y, updateSelection);
     }
 
-    private void requestParentDisallowIntercept(boolean disallow) {
-        ViewParent parent = getParent();
-        if (parent != null) parent.requestDisallowInterceptTouchEvent(disallow);
+    void cancelFling() {
+        mTouchController.cancelFling();
     }
 
-    private static float centroidX(MotionEvent event) {
-        float sum = 0f;
-        for (int i = 0; i < event.getPointerCount(); i++) sum += event.getX(i);
-        return sum / event.getPointerCount();
+    int pixelToCol(float x) {
+        return (int) (x / mRenderer.mFontWidth);
     }
 
-    private static float centroidY(MotionEvent event) {
-        float sum = 0f;
-        for (int i = 0; i < event.getPointerCount(); i++) sum += event.getY(i);
-        return sum / event.getPointerCount();
+    int pixelToRow(float y) {
+        return pixelToRow(y, true);
     }
 
-    private static float fingerSpan(MotionEvent event) {
-        if (event.getPointerCount() < 2) return 0f;
-        float dx = event.getX(1) - event.getX(0);
-        float dy = event.getY(1) - event.getY(0);
-        return (float) Math.hypot(dx, dy);
+    int pixelToRow(float y, boolean relativeToScroll) {
+        int row = (int) ((y - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
+        return relativeToScroll ? row + mTopRow : row;
+    }
+
+    boolean awakenTerminalScrollBars() {
+        return awakenScrollBars();
     }
 
     /**
-     * Release any forwarded mouse button press ({@code left}, {@code middle}, or {@code right}).
-     * If the program stopped accepting mouse events, sending a release would be typed into the
-     * shell as garbage, so it is skipped.
+     * Flush any active IME composition before non-IME input proceeds, returning {@code false} if
+     * flushing triggered a synchronous session switch or detach (advancing the IME session epoch).
      */
-    private void releaseForwardedButton() {
-        int button = mForwardedMouseButton;
-        if (button == NO_FORWARDED_MOUSE_BUTTON) return;
-        mForwardedMouseButton = NO_FORWARDED_MOUSE_BUTTON;
-        if (mEmulator != null && mEmulator.isMouseTrackingActive())
-            sendMouseEventCodeAt(button, mForwardedX, mForwardedY, false);
-    }
-
-    private void cancelMouseNonPrimaryGesture() {
-        if (mActiveNonPrimaryMouseButton != NO_FORWARDED_MOUSE_BUTTON) {
-            mActiveNonPrimaryMouseButton = NO_FORWARDED_MOUSE_BUTTON;
-            releaseForwardedButton();
+    private boolean flushComposingForBypassInput(long expectedEpoch, boolean flushComposing) {
+        if (flushComposing) {
+            mImeBridge.finalizeComposingIfActive();
         }
+        return expectedEpoch == mImeBridge.getSessionEpoch();
     }
 
-    private void beginMouseNonPrimaryForwarding(int button, float x, float y) {
-        mActiveNonPrimaryMouseButton = button;
-        mForwardedMouseButton = button;
-        mForwardedX = x;
-        mForwardedY = y;
-        sendMouseEventCodeAt(button, x, y, true);
-    }
-
-    private void pasteFromClipboard() {
+    void pasteFromClipboard() {
         cancelFling();
         final long inputEpoch = mImeBridge.getSessionEpoch();
-        mImeBridge.finalizeComposingIfActive();
-        if (inputEpoch != mImeBridge.getSessionEpoch() || mEmulator == null) return;
+        if (!flushComposingForBypassInput(inputEpoch, true) || mEmulator == null) return;
         ClipboardManager clipboardManager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
         ClipData clipData = clipboardManager != null ? clipboardManager.getPrimaryClip() : null;
         if (clipData != null && clipData.getItemCount() > 0) {
@@ -1093,17 +428,9 @@ public final class TerminalView extends View {
         }
     }
 
-    private void handleMultiFingerTap(int fingers) {
-        if (fingers == MultiFingerTapDetector.TAP_TWO_FINGERS) {
-            if (mTermSession != null) mTermSession.onPasteTextFromClipboard();
-        } else if (fingers == MultiFingerTapDetector.TAP_THREE_FINGERS) {
-            mClient.onThreeFingerTap();
-        }
-    }
-
     /** Perform a scroll, either from dragging the screen or by scrolling a mouse wheel. */
     void doScroll(MotionEvent event, int rowsDown) {
-        mScrollDispatcher.scroll(event.getX(), event.getY(), rowsDown);
+        mTouchController.doScroll(event, rowsDown);
     }
 
     /** Explicit local scrolling, including Shift+Page even when a program tracks the mouse. */
@@ -1116,187 +443,21 @@ public final class TerminalView extends View {
     @RequiresApi(api = Build.VERSION_CODES.N)
     @Override
     public PointerIcon onResolvePointerIcon(MotionEvent event, int pointerIndex) {
-        if (mEmulator != null && mClient != null
-            && event.isFromSource(InputDevice.SOURCE_MOUSE)
-            && mClient.isClickableUrlAt(event)) {
-            return PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_HAND);
-        }
-        return super.onResolvePointerIcon(event, pointerIndex);
+        PointerIcon icon = mTouchController.resolvePointerIcon(event);
+        return icon != null ? icon : super.onResolvePointerIcon(event, pointerIndex);
     }
 
     /** Overriding {@link View#onGenericMotionEvent(MotionEvent)}. */
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
-        if (mEmulator != null && event.getActionMasked() == MotionEvent.ACTION_SCROLL
-            && (event.isFromSource(InputDevice.SOURCE_CLASS_POINTER) || event.isFromSource(InputDevice.SOURCE_TOUCHPAD))) {
-            float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
-            if (vScroll == 0f || !Float.isFinite(vScroll)) return false;
-            if (mFlingRunnable != null) cancelFling();
-            observeViewport(mEmulator);
-            mScrollDispatcher.wheel(event.getX(), event.getY(), vScroll, event.getEventTime());
-            return true;
-        }
-        if (mEmulator != null && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
-            int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_HOVER_MOVE && mEmulator.isMouseTrackingAnyEvent()) {
-                // DECSET 1003: report hover motion, once per cell change.
-                int col = Math.max(1, Math.min(mEmulator.mColumns, pixelToCol(event.getX()) + 1));
-                int row = Math.max(1, Math.min(mEmulator.mRows, pixelToRow(event.getY(), false) + 1));
-                if (col != mLastHoverCol || row != mLastHoverRow) {
-                    mLastHoverCol = col;
-                    mLastHoverRow = row;
-                    mEmulator.sendMouseEvent(TerminalEmulator.MOUSE_MOTION_NO_BUTTON, col, row, true);
-                }
-                return true;
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && action == MotionEvent.ACTION_BUTTON_RELEASE) {
-                return handleMouseButtonReleaseEvent(event);
-            }
-        }
-        return false;
-    }
-
-    @RequiresApi(api = Build.VERSION_CODES.M)
-    private boolean handleMouseButtonReleaseEvent(MotionEvent event) {
-        int actionButton = event.getActionButton();
-        if (actionButton == MotionEvent.BUTTON_PRIMARY) {
-            if (mActiveNonPrimaryMouseButton == NO_FORWARDED_MOUSE_BUTTON && mMousePrimaryDetector.isActive()) {
-                handleMousePrimaryAction(mMousePrimaryDetector.onUp(event.getX(), event.getY()), event);
-                return true;
-            }
-            return false;
-        }
-        if (mActiveNonPrimaryMouseButton == NO_FORWARDED_MOUSE_BUTTON) return false;
-        boolean matches =
-            (actionButton == MotionEvent.BUTTON_SECONDARY && mActiveNonPrimaryMouseButton == TerminalEmulator.MOUSE_RIGHT_BUTTON) ||
-            (actionButton == MotionEvent.BUTTON_TERTIARY && mActiveNonPrimaryMouseButton == TerminalEmulator.MOUSE_MIDDLE_BUTTON);
-        if (!matches) return false;
-        mForwardedX = event.getX();
-        mForwardedY = event.getY();
-        releaseForwardedButton();
-        return true;
+        return mTouchController.onGenericMotionEvent(event);
     }
 
     @SuppressLint("ClickableViewAccessibility")
     @Override
     @TargetApi(23)
     public boolean onTouchEvent(MotionEvent event) {
-        if (mEmulator == null) return true;
-
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) {
-            return handleMouseTouchEvent(event);
-        }
-
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) {
-            mIgnoreCurrentTouchStream = false;
-        } else if (mIgnoreCurrentTouchStream) {
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                mIgnoreCurrentTouchStream = false;
-                requestParentDisallowIntercept(false);
-            }
-            return true;
-        }
-
-        updateTouchGestures(event);
-
-        if (isSelectingText()) {
-            updateFloatingToolbarVisibility(event);
-        }
-
-        mGestureRecognizer.onTouchEvent(event);
-        return true;
-    }
-
-    private boolean handleMouseTouchEvent(MotionEvent event) {
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                cancelFling();
-                cancelSingleFingerHold(true);
-                requestFocus();
-                if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) {
-                    cancelMousePrimaryGesture();
-                    cancelMouseNonPrimaryGesture();
-                    boolean shiftBypass = mClient != null && mClient.isShiftModifierActive(event);
-                    if (!mEmulator.isMouseTrackingActive() || shiftBypass || isSelectingText()) {
-                        if (shiftBypass) mClient.readShiftKey();
-                        if (isSelectingText()) {
-                            if (mTextSelectionCursorController != null) {
-                                mTextSelectionCursorController.storeSelectedText();
-                            }
-                            stopTextSelectionMode();
-                        }
-                        showContextMenu();
-                    } else {
-                        beginMouseNonPrimaryForwarding(TerminalEmulator.MOUSE_RIGHT_BUTTON, event.getX(), event.getY());
-                    }
-                } else if (event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) {
-                    cancelMousePrimaryGesture();
-                    cancelMouseNonPrimaryGesture();
-                    boolean shiftBypass = mClient != null && mClient.isShiftModifierActive(event);
-                    if (!mEmulator.isMouseTrackingActive() || shiftBypass || isSelectingText()) {
-                        if (shiftBypass) mClient.readShiftKey();
-                        if (isSelectingText()) {
-                            stopTextSelectionMode();
-                        }
-                        pasteFromClipboard();
-                    } else {
-                        beginMouseNonPrimaryForwarding(TerminalEmulator.MOUSE_MIDDLE_BUTTON, event.getX(), event.getY());
-                    }
-                } else if (event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)) {
-                    cancelMousePrimaryGesture();
-                    cancelMouseNonPrimaryGesture();
-                    boolean modifiedIntercept = mClient.shouldInterceptModifiedTap(event);
-                    boolean shiftBypass = !modifiedIntercept && mClient.isShiftModifierActive(event);
-                    handleMousePrimaryAction(mMousePrimaryDetector.onDown(
-                        event.getX(), event.getY(),
-                        mEmulator.isMouseTrackingActive(),
-                        modifiedIntercept, shiftBypass, isSelectingText()), event);
-                }
-                break;
-            case MotionEvent.ACTION_MOVE:
-                if (mActiveNonPrimaryMouseButton != NO_FORWARDED_MOUSE_BUTTON) {
-                    int expectedMask = (mActiveNonPrimaryMouseButton == TerminalEmulator.MOUSE_RIGHT_BUTTON)
-                        ? MotionEvent.BUTTON_SECONDARY : MotionEvent.BUTTON_TERTIARY;
-                    int buttonState = event.getButtonState();
-                    if (buttonState != 0 && (buttonState & expectedMask) == 0) {
-                        // Released mid-stream while another button remained held.
-                        mForwardedX = event.getX();
-                        mForwardedY = event.getY();
-                        releaseForwardedButton();
-                    } else if (mForwardedMouseButton == mActiveNonPrimaryMouseButton && mEmulator.isMouseTrackingActive()) {
-                        mForwardedX = event.getX();
-                        mForwardedY = event.getY();
-                        int movedButton = (mActiveNonPrimaryMouseButton == TerminalEmulator.MOUSE_RIGHT_BUTTON)
-                            ? TerminalEmulator.MOUSE_RIGHT_BUTTON_MOVED
-                            : TerminalEmulator.MOUSE_MIDDLE_BUTTON_MOVED;
-                        sendMouseEventCodeAt(movedButton, mForwardedX, mForwardedY, true);
-                    }
-                } else if (mMousePrimaryDetector.isActive()) {
-                    int buttonState = event.getButtonState();
-                    if (buttonState != 0 && (buttonState & MotionEvent.BUTTON_PRIMARY) == 0) {
-                        // Primary button released while another mouse button remained held.
-                        handleMousePrimaryAction(mMousePrimaryDetector.onUp(event.getX(), event.getY()), event);
-                    } else {
-                        handleMousePrimaryAction(mMousePrimaryDetector.onMove(event.getX(), event.getY()), event);
-                    }
-                }
-                break;
-            case MotionEvent.ACTION_UP:
-                if (mActiveNonPrimaryMouseButton != NO_FORWARDED_MOUSE_BUTTON) {
-                    mForwardedX = event.getX();
-                    mForwardedY = event.getY();
-                    mActiveNonPrimaryMouseButton = NO_FORWARDED_MOUSE_BUTTON;
-                    releaseForwardedButton();
-                } else {
-                    handleMousePrimaryAction(mMousePrimaryDetector.onUp(event.getX(), event.getY()), event);
-                }
-                break;
-            case MotionEvent.ACTION_CANCEL:
-                cancelMousePrimaryGesture();
-                cancelMouseNonPrimaryGesture();
-                break;
-        }
-        return true;
+        return mTouchController.onTouchEvent(event);
     }
 
     @Override
@@ -1449,8 +610,7 @@ public final class TerminalView extends View {
         // Input from a hardware keyboard or the extra keys bar bypasses the IME, so commit an
         // in-progress composition first. Modifier keys must not, or pressing shift to compose a CJK
         // double consonant would commit the syllable in progress.
-        if (!KeyEvent.isModifierKey(keyCode)) mImeBridge.finalizeComposingIfActive();
-        if (inputEpoch != mImeBridge.getSessionEpoch()) return true;
+        if (!flushComposingForBypassInput(inputEpoch, !KeyEvent.isModifierKey(keyCode))) return true;
 
         if (mClient.onKeyDown(keyCode, event, mTermSession) || inputEpoch != mImeBridge.getSessionEpoch()) {
             invalidate();
@@ -1577,8 +737,7 @@ public final class TerminalView extends View {
         }
 
         // Same as onKeyDown(), for input that does not go through a key event, like the extra keys bar.
-        mImeBridge.finalizeComposingIfActive();
-        if (inputEpoch != mImeBridge.getSessionEpoch()) return;
+        if (!flushComposingForBypassInput(inputEpoch, true)) return;
 
         // Ensure cursor is shown when a key is pressed down like long hold on (arrow) keys
         if (mEmulator != null)
@@ -1732,8 +891,7 @@ public final class TerminalView extends View {
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
         if (!hasWindowFocus) {
-            cancelFling();
-            mScrollingWithFinger = false;
+            mTouchController.stopScrollingAndFling();
         }
         if (mEmulator != null) {
             mEmulator.reportFocusChange(hasWindowFocus);
@@ -2115,6 +1273,11 @@ public final class TerminalView extends View {
     /**
      * Define functions required for text selection and its handles.
      */
+    @Nullable
+    TextSelectionCursorController peekTextSelectionCursorController() {
+        return mTextSelectionCursorController;
+    }
+
     TextSelectionCursorController getTextSelectionCursorController() {
         if (mTextSelectionCursorController == null) {
             mTextSelectionCursorController = new TextSelectionCursorController(this);
@@ -2221,8 +1384,7 @@ public final class TerminalView extends View {
     }
 
     private void discardSelection() {
-        if (mHoldDetector.isDraggingTextSelection()) cancelSingleFingerHold(false);
-        if (mMousePrimaryDetector.isDraggingTextSelection()) cancelMousePrimaryGesture();
+        mTouchController.cancelActiveSelectionDrags();
         if (!hasSelection()) return;
         if (mTextSelectionCursorController.hide()) {
             mClient.copyModeChanged(false);
@@ -2247,19 +1409,10 @@ public final class TerminalView extends View {
         super.onDetachedFromWindow();
 
         stopTerminalCursorBlinker();
-        cancelFling();
-        mScrollingWithFinger = false;
+        mTouchController.stopScrollingAndFling();
         observeViewport(null);
         mImeBridge.onDetached();
-        cancelSingleFingerHold(true);
-        cancelMousePrimaryGesture();
-        cancelMouseNonPrimaryGesture();
-        stopDragAutoScroll(mDragAutoScrollTarget);
-        resetMouseMotionState();
-        releaseForwardedButton();
-        mMultiFingerTapDetector.onCancel();
-        mMultiFingerSwipeDetector.onCancel();
-        mGestureWasSwipe = false;
+        mTouchController.onDetached();
 
         if (mTextSelectionCursorController != null) {
             // Might solve the following exception

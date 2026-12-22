@@ -170,27 +170,27 @@ public class MouseButtonForwardingTest {
         // Right button click + move (under 1000, move must not emit 34) + UP with buttonState=0.
         dispatchTouch(100, 100, MotionEvent.ACTION_DOWN, 25f, 44f, MotionEvent.BUTTON_SECONDARY, 0);
         assertEquals("\033[<2;3;3M", output.drain());
-        assertEquals(TerminalEmulator.MOUSE_RIGHT_BUTTON, view.mForwardedMouseButton);
+        assertEquals(TerminalEmulator.MOUSE_RIGHT_BUTTON, view.mTouchController.mForwardedMouseButton);
 
         dispatchTouch(100, 120, MotionEvent.ACTION_MOVE, 55f, 64f, MotionEvent.BUTTON_SECONDARY, 0);
         assertEquals("DECSET 1000 must not emit right-button drag motion", "", output.drain());
 
         dispatchTouch(100, 140, MotionEvent.ACTION_UP, 55f, 64f, 0, 0);
         assertEquals("\033[<2;6;4m", output.drain());
-        assertEquals(TerminalView.NO_FORWARDED_MOUSE_BUTTON, view.mForwardedMouseButton);
+        assertEquals(TerminalView.NO_FORWARDED_MOUSE_BUTTON, view.mTouchController.mForwardedMouseButton);
         assertEquals(0, contextMenuCalls);
 
         // Middle button click + move + UP with buttonState=0.
         dispatchTouch(200, 200, MotionEvent.ACTION_DOWN, 25f, 44f, MotionEvent.BUTTON_TERTIARY, 0);
         assertEquals("\033[<1;3;3M", output.drain());
-        assertEquals(TerminalEmulator.MOUSE_MIDDLE_BUTTON, view.mForwardedMouseButton);
+        assertEquals(TerminalEmulator.MOUSE_MIDDLE_BUTTON, view.mTouchController.mForwardedMouseButton);
 
         dispatchTouch(200, 220, MotionEvent.ACTION_MOVE, 55f, 64f, MotionEvent.BUTTON_TERTIARY, 0);
         assertEquals("DECSET 1000 must not emit middle-button drag motion", "", output.drain());
 
         dispatchTouch(200, 240, MotionEvent.ACTION_UP, 55f, 64f, 0, 0);
         assertEquals("\033[<1;6;4m", output.drain());
-        assertEquals(TerminalView.NO_FORWARDED_MOUSE_BUTTON, view.mForwardedMouseButton);
+        assertEquals(TerminalView.NO_FORWARDED_MOUSE_BUTTON, view.mTouchController.mForwardedMouseButton);
     }
 
     @Test
@@ -273,7 +273,7 @@ public class MouseButtonForwardingTest {
         assertEquals("\033[<34;6;4M", output.drain());
         dispatchTouch(100, 140, MotionEvent.ACTION_CANCEL, 55f, 64f, 0, 0);
         assertEquals("\033[<2;6;4m", output.drain());
-        assertEquals(TerminalView.NO_FORWARDED_MOUSE_BUTTON, view.mForwardedMouseButton);
+        assertEquals(TerminalView.NO_FORWARDED_MOUSE_BUTTON, view.mTouchController.mForwardedMouseButton);
 
         // If TUI disables mouse tracking mid-press, ACTION_UP must reset state without typing garbage.
         dispatchTouch(200, 200, MotionEvent.ACTION_DOWN, 25f, 44f, MotionEvent.BUTTON_TERTIARY, 0);
@@ -283,7 +283,7 @@ public class MouseButtonForwardingTest {
         dispatchTouch(200, 220, MotionEvent.ACTION_MOVE, 55f, 64f, MotionEvent.BUTTON_TERTIARY, 0);
         dispatchTouch(200, 240, MotionEvent.ACTION_UP, 55f, 64f, 0, 0);
         assertEquals("Disabled tracking must suppress stale release frames", "", output.drain());
-        assertEquals(TerminalView.NO_FORWARDED_MOUSE_BUTTON, view.mForwardedMouseButton);
+        assertEquals(TerminalView.NO_FORWARDED_MOUSE_BUTTON, view.mTouchController.mForwardedMouseButton);
     }
 
     @Test
@@ -307,7 +307,7 @@ public class MouseButtonForwardingTest {
         // Subsequent ACTION_UP must not emit a duplicate release.
         dispatchTouch(100, 125, MotionEvent.ACTION_UP, 25f, 44f, 0, 0);
         assertEquals("", output.drain());
-        assertEquals(TerminalView.NO_FORWARDED_MOUSE_BUTTON, view.mForwardedMouseButton);
+        assertEquals(TerminalView.NO_FORWARDED_MOUSE_BUTTON, view.mTouchController.mForwardedMouseButton);
     }
 
     @Test

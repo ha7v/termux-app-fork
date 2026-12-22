@@ -315,7 +315,7 @@ public class TerminalViewMotionTest {
         view.setTerminalViewClient(client);
         twoFingerGesture(view, new float[][]{{80, 100}, {320, 100}},
             new float[][]{{60, 100}, {340, 100}}, new float[][]{{110, 100}, {390, 100}});
-        assertTrue(view.mMultiFingerSwipeDetector.isScaleLocked());
+        assertTrue(view.mTouchController.mMultiFingerSwipeDetector.isScaleLocked());
         assertTrue(client.scales > 0);
         assertEquals(0, client.swipes);
         int scales = client.scales;
@@ -402,9 +402,9 @@ public class TerminalViewMotionTest {
         sendMultiTouch(view, t0, t0, MotionEvent.ACTION_DOWN, new int[] {0}, new float[][] {{20, 10}});
         // Advance past stage-1 hold timeout (450ms) so single-finger hold claims gesture ownership.
         ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
-        assertTrue(view.mHoldDetector.consumedCurrentGesture());
-        assertTrue(view.mHoldDetector.isDraggingTextSelection());
-        assertTrue(!view.mMultiFingerTapDetector.isTracking());
+        assertTrue(view.mTouchController.mHoldDetector.consumedCurrentGesture());
+        assertTrue(view.mTouchController.mHoldDetector.isDraggingTextSelection());
+        assertTrue(!view.mTouchController.mMultiFingerTapDetector.isTracking());
 
         int[] both = {0, 1};
         float[][] pos = {{20, 10}, {300, 10}};
@@ -515,7 +515,7 @@ public class TerminalViewMotionTest {
         sendMultiTouch(view, now, now + 240, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{100, 100}});
         ShadowLooper.idleMainLooper();
 
-        assertTrue(view.mMultiFingerSwipeDetector.isScaleLocked());
+        assertTrue(view.mTouchController.mMultiFingerSwipeDetector.isScaleLocked());
         assertTrue("Gradual anchored vertical pinch must deliver accumulated scale > 1.15, got " + client.maxScale,
             client.maxScale > 1.15f);
         assertEquals(0, client.swipes);
