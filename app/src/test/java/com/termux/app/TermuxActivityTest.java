@@ -1,14 +1,74 @@
 package com.termux.app;
 
+import android.app.Application;
+import android.os.SystemClock;
+import android.view.MotionEvent;
+import android.view.View;
+
+import com.google.android.material.button.MaterialButton;
+import com.termux.R;
 import com.termux.shared.termux.data.TermuxUrlUtils;
+import com.termux.shared.termux.extrakeys.ExtraKeyButton;
+import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
+import com.termux.shared.termux.extrakeys.ExtraKeysInfo;
+import com.termux.shared.termux.extrakeys.ExtraKeysView;
+import com.termux.shared.termux.extrakeys.SpecialButton;
 
 import org.junit.Assert;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
 
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
+@RunWith(RobolectricTestRunner.class)
+@Config(application = Application.class, sdk = 33)
 public class TermuxActivityTest {
+
+    @Test
+    public void losingTopResumedStopsExtraKeyRepeatsWithoutClearingExplicitLocks() throws Exception {
+        TermuxActivity activity = Robolectric.buildActivity(TermuxActivity.class).get();
+        activity.setTheme(R.style.Theme_TermuxActivity_DayNight_NoActionBar);
+        ExtraKeysView keys = new ExtraKeysView(activity, null);
+        activity.setExtraKeysView(keys);
+        keys.reload(new ExtraKeysInfo("[['LEFT','CTRL']]", "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES), 64);
+        keys.getSpecialButtons().get(SpecialButton.CTRL).setIsLocked(true);
+        AtomicInteger repeats = new AtomicInteger();
+        keys.setExtraKeysViewClient(new ExtraKeysView.IExtraKeysView() {
+            @Override public void onExtraKeyButtonClick(View view, ExtraKeyButton key, MaterialButton button) {
+                repeats.incrementAndGet();
+            }
+
+            @Override public boolean performExtraKeyButtonHapticFeedback(View view, ExtraKeyButton key, MaterialButton button) {
+                return true;
+            }
+        });
+
+        View left = keys.getChildAt(0);
+        long now = SystemClock.uptimeMillis();
+        MotionEvent touch = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 10, 10, 0);
+        try {
+            Assert.assertTrue(left.dispatchTouchEvent(touch));
+            activity.onTopResumedActivityChanged(true);
+            ShadowLooper.idleMainLooper(keys.getLongPressTimeout() + keys.getLongPressRepeatDelay(), TimeUnit.MILLISECONDS);
+            Assert.assertEquals(2, repeats.get());
+            activity.onTopResumedActivityChanged(false);
+            ShadowLooper.idleMainLooper(600, TimeUnit.MILLISECONDS);
+            touch.setAction(MotionEvent.ACTION_UP);
+            left.dispatchTouchEvent(touch);
+            Assert.assertEquals(2, repeats.get());
+            Assert.assertEquals(Boolean.TRUE, keys.readSpecialButton(SpecialButton.CTRL, true));
+            Assert.assertEquals(Boolean.TRUE, keys.readSpecialButton(SpecialButton.CTRL, true));
+        } finally {
+            touch.recycle();
+        }
+    }
 
     private void assertUrlsAre(String text, String... urls) {
         LinkedHashSet<String> expected = new LinkedHashSet<>();

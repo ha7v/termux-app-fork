@@ -8,6 +8,7 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.viewpager.widget.PagerAdapter;
 import androidx.viewpager.widget.ViewPager;
 
@@ -18,6 +19,7 @@ import com.termux.shared.termux.extrakeys.ExtraKeysView;
 import com.termux.shared.view.KeyboardUtils;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
+import com.termux.view.TerminalView;
 
 /**
  * Adapter and page-selection focus handoff for the two-page terminal toolbar
@@ -31,6 +33,13 @@ class ToolbarPageAdapter extends PagerAdapter {
     ToolbarPageAdapter(TermuxActivity activity, String savedTextInput) {
         this.mActivity = activity;
         this.mSavedTextInput = savedTextInput;
+    }
+
+    /** A hidden pager may be saved again before it ever creates the text page. */
+    @Nullable
+    public String snapshotDraft(@Nullable ViewPager pager) {
+        EditText input = pager == null ? null : pager.findViewById(R.id.terminal_toolbar_text_input);
+        return input != null ? input.getText().toString() : mSavedTextInput;
     }
 
     @Override
@@ -80,35 +89,52 @@ class ToolbarPageAdapter extends PagerAdapter {
                     && actionId != EditorInfo.IME_NULL) {
                     return true;
                 }
-                TerminalSession session = mActivity.getCurrentSession();
-                if (session != null) {
-                    if (session.hasChildProcess()) {
-                        String textToSend = editText.getText().toString();
-                        if (textToSend.length() == 0) {
-                            // The empty input is the enter key.
-                            session.write("\r");
-                        } else {
-                            // Send the text as a paste like the other paste paths do, so that
-                            // programs that enabled bracketed paste mode receive it in one go.
-                            TerminalEmulator emulator = session.getEmulator();
-                            if (emulator != null) {
-                                emulator.paste(textToSend);
-                            } else {
-                                session.write(textToSend);
-                            }
-                        }
-                    } else if (session.hasExited()) {
-                        mActivity.getTermuxTerminalSessionClient().removeFinishedSession(session);
-                    } else {
-                        return true; // Keep the draft while the session waits for its first layout.
-                    }
-                    editText.setText("");
-                }
+                submitDraft(editText);
                 return true;
             });
         }
         collection.addView(layout);
+        // Restoring the selected page can notify the listener before ViewPager populates it.
+        if (position == 1 && collection instanceof ViewPager && ((ViewPager) collection).getCurrentItem() == 1) {
+            focusTextInput(mActivity, (ViewPager) collection);
+        }
         return layout;
+    }
+
+    private void submitDraft(EditText editText) {
+        TerminalSession session = mActivity.getCurrentSession();
+        if (session == null) return;
+
+        TerminalView terminalView = mActivity.getTerminalView();
+        if (terminalView != null) {
+            // Cancel any fling. A shortcut triggered by the IME flush can also switch sessions.
+            terminalView.flushComposingText();
+            if (mActivity.getCurrentSession() != session) return;
+        }
+
+        if (session.hasExited()) {
+            mActivity.getTermuxTerminalSessionClient().removeFinishedSession(session);
+            return; // Keep any draft for the next session.
+        }
+        if (!session.hasChildProcess()) return; // Still waiting for the first layout.
+
+        String text = editText.getText().toString();
+        if (text.isEmpty()) {
+            session.tryWrite("\r");
+            return;
+        }
+        TerminalEmulator emulator = session.getEmulator();
+        boolean accepted = emulator != null ? emulator.tryPaste(text) : session.tryWrite(text);
+        if (accepted) editText.setText("");
+    }
+
+    private static void focusTextInput(TermuxActivity activity, ViewPager pager) {
+        if (pager.getVisibility() != View.VISIBLE) return;
+        EditText input = pager.findViewById(R.id.terminal_toolbar_text_input);
+        if (input == null) return;
+        // The terminal page may have disabled IME focus for the whole window.
+        KeyboardUtils.clearDisableSoftKeyboardFlags(activity);
+        input.requestFocus();
     }
 
     @Override
@@ -140,11 +166,7 @@ class ToolbarPageAdapter extends PagerAdapter {
                 if (extraKeysView != null) extraKeysView.cancelActiveTouches();
                 TermuxTerminalViewClient client = mActivity.getTermuxTerminalViewClient();
                 if (client != null) client.cancelPendingShowSoftKeyboard();
-                // The flags that disable the soft keyboard may be set for the terminal view, but the
-                // text input view can only be typed into if the window is IME focusable.
-                KeyboardUtils.clearDisableSoftKeyboardFlags(mActivity);
-                final EditText editText = mTerminalToolbarViewPager.findViewById(R.id.terminal_toolbar_text_input);
-                if (editText != null) editText.requestFocus();
+                focusTextInput(mActivity, mTerminalToolbarViewPager);
             }
         }
     }

@@ -969,25 +969,71 @@ public class TerminalToolbarViewPagerMotionTest {
 
     @Test
     public void holdingCtrlThenHoldingRepeatingKeyCancelsCtrlLockTimer() {
-        long t0 = SystemClock.uptimeMillis();
+        assertRepeatingCtrlLeft(CTRL_CENTER_X, LEFT_CENTER_X);
+    }
+
+    @Test
+    public void holdingLeftThenHoldingCtrlNeverArmsCtrlLockTimer() {
+        assertRepeatingCtrlLeft(LEFT_CENTER_X, CTRL_CENTER_X);
+    }
+
+    private void assertRepeatingCtrlLeft(float first, float second) {
+        long down = SystemClock.uptimeMillis();
+        int secondIndex = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
         int[] both = {0, 1};
-        int secondDown = MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
-        int secondUp = MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
-        float[][] chordPos = {{CTRL_CENTER_X, BAR_CENTER_Y}, {LEFT_CENTER_X, BAR_CENTER_Y}};
+        float[][] positions = {{first, BAR_CENTER_Y}, {second, BAR_CENTER_Y}};
+        dispatchTouch(down, down, MotionEvent.ACTION_DOWN, first, BAR_CENTER_Y);
+        ShadowLooper.idleMainLooper(20, TimeUnit.MILLISECONDS);
+        dispatchMultiTouch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_POINTER_DOWN | secondIndex, both, positions);
+        ShadowLooper.idleMainLooper(560, TimeUnit.MILLISECONDS);
+        assertFalse("LEFT should repeat before either finger lifts", mFiredKeys.isEmpty());
+        dispatchMultiTouch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_POINTER_UP | secondIndex, both, positions);
+        dispatchTouch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, first, BAR_CENTER_Y);
 
-        // Hold CTRL, then immediately press and hold LEFT before CTRL's 220ms lock timeout.
-        dispatchMultiTouch(t0, t0, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{CTRL_CENTER_X, BAR_CENTER_Y}});
-        dispatchMultiTouch(t0, t0 + 30, secondDown, both, chordPos);
-        // Advance past CTRL lock timeout (220ms) and LEFT long-press repeat timeout (400ms).
-        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
-        dispatchMultiTouch(t0, t0 + 530, secondUp, both, chordPos);
-        dispatchMultiTouch(t0, t0 + 550, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{CTRL_CENTER_X, BAR_CENTER_Y}});
+        for (String key : mFiredKeys) assertEquals("LEFT", key);
+        for (Boolean ctrl : mCtrlAtClick) assertTrue("Every LEFT repeat should be modified", ctrl);
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+        tapKey(LEFT_CENTER_X);
+        assertFalse(mCtrlAtClick.get(mCtrlAtClick.size() - 1));
+    }
 
-        assertFalse("LEFT repeating chord should have fired", mFiredKeys.isEmpty());
-        for (Boolean ctrl : mCtrlAtClick) {
-            assertTrue("Every repeated LEFT click during chord must see Ctrl active", ctrl);
-        }
-        assertFalse("Ctrl must NOT be left locked after releasing repeating chord",
-            Boolean.TRUE.equals(mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false)));
+    @Test
+    public void fingerInUnmappedDirectionDoesNotBlockStandaloneCtrlLock() {
+        long down = SystemClock.uptimeMillis();
+        int secondIndex = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        int[] both = {0, 1};
+        float[][] positions = {{LEFT_CENTER_X, BAR_CENTER_Y + 30}, {CTRL_CENTER_X, BAR_CENTER_Y}};
+        dispatchTouch(down, down, MotionEvent.ACTION_DOWN, LEFT_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(down, down + 10, MotionEvent.ACTION_MOVE, LEFT_CENTER_X, BAR_CENTER_Y + 30);
+        dispatchMultiTouch(down, down + 20, MotionEvent.ACTION_POINTER_DOWN | secondIndex, both, positions);
+        ShadowLooper.idleMainLooper(250, TimeUnit.MILLISECONDS);
+        dispatchMultiTouch(down, down + 250, MotionEvent.ACTION_POINTER_UP | secondIndex, both, positions);
+        dispatchTouch(down, down + 260, MotionEvent.ACTION_UP, LEFT_CENTER_X, BAR_CENTER_Y + 30);
+        assertTrue(mFiredKeys.isEmpty());
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, true));
+        assertEquals(Boolean.TRUE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, true));
+    }
+
+    @Test
+    public void returningCtrlToCenterWhileAnotherFingerTargetsASwipeDoesNotRearmLock() {
+        long down = SystemClock.uptimeMillis();
+        int[] both = {0, 1};
+        int secondIndex = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        float[][] positions = {{CTRL_CENTER_X, BAR_CENTER_Y - 30}, {BKSP_CENTER_X, BAR_CENTER_Y}};
+        dispatchTouch(down, down, MotionEvent.ACTION_DOWN, CTRL_CENTER_X, BAR_CENTER_Y);
+        dispatchTouch(down, down + 10, MotionEvent.ACTION_MOVE, CTRL_CENTER_X, BAR_CENTER_Y - 30);
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
+        dispatchMultiTouch(down, down + 20, MotionEvent.ACTION_POINTER_DOWN | secondIndex, both, positions);
+        positions[1][1] -= 30; // Aim at DEL rather than the center BKSP.
+        dispatchMultiTouch(down, down + 30, MotionEvent.ACTION_MOVE, both, positions);
+        positions[0][1] = BAR_CENTER_Y;
+        dispatchMultiTouch(down, down + 40, MotionEvent.ACTION_MOVE, both, positions);
+        ShadowLooper.idleMainLooper(560, TimeUnit.MILLISECONDS);
+        dispatchMultiTouch(down, down + 560, MotionEvent.ACTION_POINTER_UP | secondIndex, both, positions);
+        dispatchTouch(down, down + 570, MotionEvent.ACTION_UP, CTRL_CENTER_X, BAR_CENTER_Y);
+        assertFalse(mFiredKeys.isEmpty());
+        for (String key : mFiredKeys) assertEquals("DEL", key);
+        for (Boolean ctrl : mCtrlAtClick) assertTrue(ctrl);
+        assertEquals(Boolean.FALSE, mExtraKeysView.readSpecialButton(SpecialButton.CTRL, false));
     }
 }

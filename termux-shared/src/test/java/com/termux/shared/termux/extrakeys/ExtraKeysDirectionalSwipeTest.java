@@ -278,6 +278,25 @@ public class ExtraKeysDirectionalSwipeTest {
     }
 
     @Test
+    public void committingModifierAtCenterAfterSwipePreventsLatchButResetsForNextPress() throws JSONException {
+        ExtraKeyButton ctrl = new ExtraKeysInfo("[[{key:'CTRL', up:'ALT'}]]", "default",
+            ExtraKeysConstants.CONTROL_CHARS_ALIASES).getMatrix()[0][0];
+        ExtraKeySwipeTracker tracker = new ExtraKeySwipeTracker(16f, 10f);
+        tracker.onDown(50f, 50f);
+        assertEquals(ExtraKeyDirection.UP, tracker.onMove(50f, 20f, ctrl).activeDirection);
+        assertTrue(tracker.onMove(50f, 50f, ctrl, false).inCenter);
+        // Joining an already-held key commits CTRL. Drift on lift must not tap CTRL or ALT.
+        tracker.lockCurrentTarget();
+        assertTrue(tracker.onMove(50f, 20f, ctrl, false).inCenter);
+        ExtraKeySwipeTracker.ReleaseResult release = tracker.finish();
+        assertFalse(release.firePrimaryClick);
+        assertNull(release.swipeDirection);
+
+        tracker.onDown(50f, 50f);
+        assertTrue(tracker.finish().firePrimaryClick);
+    }
+
+    @Test
     public void getJsonKeysReturnsDefensiveCopy() {
         String[] keys = ExtraKeyDirection.NORTH_WEST.getJsonKeys();
         String original = keys[0];

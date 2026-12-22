@@ -417,7 +417,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         Logger.logVerbose(LOG_TAG, "onPause");
 
-        if (mExtraKeysView != null) mExtraKeysView.cancelActiveTouches();
+        cancelExtraKeysActiveTouches();
         if (mIsInvalidState) return;
 
         mIsResumed = false;
@@ -431,6 +431,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     public void onTopResumedActivityChanged(boolean isTopResumedActivity) {
         super.onTopResumedActivityChanged(isTopResumedActivity);
 
+        if (!isTopResumedActivity) cancelExtraKeysActiveTouches();
         if (mIsInvalidState) return;
 
         mHasTopResumedState = true;
@@ -445,7 +446,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         Logger.logDebug(LOG_TAG, "onStop");
 
-        if (mExtraKeysView != null) mExtraKeysView.cancelActiveTouches();
+        cancelExtraKeysActiveTouches();
         if (mIsInvalidState) return;
 
         mIsVisible = false;
@@ -585,6 +586,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             if (ownsServiceSessionClient()) BellHandler.cancelPendingBell();
         }
         updateTerminalNotificationWindowState();
+    }
+
+    private void cancelExtraKeysActiveTouches() {
+        if (mExtraKeysView != null) mExtraKeysView.cancelActiveTouches();
     }
 
     private boolean ownsServiceSessionClient() {
@@ -768,11 +773,16 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private void saveTerminalToolbarTextInput(Bundle savedInstanceState) {
         if (savedInstanceState == null) return;
 
-        final EditText textInputView = findViewById(R.id.terminal_toolbar_text_input);
-        if (textInputView != null) {
-            String textInput = textInputView.getText().toString();
-            if (!textInput.isEmpty()) savedInstanceState.putString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT, textInput);
+        TerminalToolbarViewPager pager = getTerminalToolbarViewPager();
+        String textInput;
+        if (pager != null && pager.getAdapter() instanceof TerminalToolbarViewPager.PageAdapter) {
+            textInput = ((TerminalToolbarViewPager.PageAdapter) pager.getAdapter()).snapshotDraft(pager);
+        } else {
+            EditText input = findViewById(R.id.terminal_toolbar_text_input);
+            textInput = input != null ? input.getText().toString() : null;
         }
+        if (textInput != null && !textInput.isEmpty())
+            savedInstanceState.putString(ARG_TERMINAL_TOOLBAR_TEXT_INPUT, textInput);
     }
 
 

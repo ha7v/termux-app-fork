@@ -960,7 +960,9 @@ public final class ExtraKeysView extends GridLayout {
             heldSpecial = getSpecialButtonStateByName(targetInfo.getKey());
             if (heldSpecial != null) {
                 heldSpecial.beginHold();
-                if (heldSpecial.usedWhileHeld) {
+                // The other finger may already be holding a key when we land on this
+                // modifier (including a swipe target or a return to center).
+                if (heldSpecial.usedWhileHeld || hasActiveNonModifierTarget()) {
                     commitTarget();
                     return;
                 }
@@ -1148,6 +1150,15 @@ public final class ExtraKeysView extends GridLayout {
     }
 
 
+
+    private boolean hasActiveNonModifierTarget() {
+        for (ButtonPressSession session : mButtonSessions) {
+            if (session.activePointerId == MotionEvent.INVALID_POINTER_ID || session.heldSpecial != null) continue;
+            // A finger in an unmapped direction or the pager corridor has no key target.
+            if (session.centerHighlighted || session.swipeTracker.getActiveDirection() != null) return true;
+        }
+        return false;
+    }
 
     private void cancelPendingSpecialButtonLocks() {
         if (mButtonSessions == null) return;

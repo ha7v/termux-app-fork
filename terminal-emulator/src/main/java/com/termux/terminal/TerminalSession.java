@@ -203,7 +203,20 @@ public final class TerminalSession extends TerminalOutput {
     /** Input from the host (including direct writes from virtual keys). */
     @Override
     public void write(byte[] data, int offset, int count) {
-        if (writeRaw(data, offset, count) && mEmulator != null) mEmulator.onUserInput();
+        tryWrite(data, offset, count);
+    }
+
+    /** Return whether the entire UTF-8 user input was accepted by the PTY writer queue. */
+    public boolean tryWrite(String data) {
+        if (data == null) return false;
+        byte[] bytes = data.getBytes(StandardCharsets.UTF_8);
+        return tryWrite(bytes, 0, bytes.length);
+    }
+
+    public boolean tryWrite(byte[] data, int offset, int count) {
+        if (!writeRaw(data, offset, count)) return false;
+        if (mEmulator != null) mEmulator.onUserInput();
+        return true;
     }
 
     /** Write an asynchronous protocol reply (e.g. OSC 99 activation report) without snapping scrollback. */
