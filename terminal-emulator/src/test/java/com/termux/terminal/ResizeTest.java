@@ -251,8 +251,10 @@ public class ResizeTest extends TerminalTestCase {
 
 	public void testResizeWithLineWrappingContinuing() {
 		withTerminalSized(5, 3).enterString("\r\nAB DE").assertLinesAre("     ", "AB DE", "     ");
-		resize(4, 3).assertLinesAre("AB D", "E   ", "    ");
-		resize(3, 3).assertLinesAre("AB ", "DE ", "   ");
+		// Trailing unused rows must not push the leading blank into history when the text fits.
+		resize(4, 3).assertLinesAre("    ", "AB D", "E   ");
+		resize(3, 3).assertLinesAre("   ", "AB ", "DE ");
+		assertEquals(0, mTerminal.getScreen().getActiveTranscriptRows());
 		// At exactly five columns, the insertion boundary stays after E on the same row.
 		resize(5, 3).assertLinesAre("     ", "AB DE", "     ").assertCursorAt(1, 4);
 		enterString("\u0301F");

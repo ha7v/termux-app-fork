@@ -35,6 +35,7 @@ import androidx.annotation.RequiresApi;
 
 import com.termux.terminal.KeyHandler;
 import com.termux.terminal.KeyboardProtocol;
+import com.termux.terminal.TerminalBuffer.ResizeAnchor;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TextStyle;
@@ -264,20 +265,20 @@ public final class TerminalView extends View {
         public void onScreenChanged() {
             if (mObservedEmulator != mEmulator) return;
             discardSelection();
-            onScreenResized(null, null);
+            onScreenResized(null);
         }
 
         @Override
-        public int[] getSelectionRowsForResize() {
+        public ResizeAnchor[] getSelectionAnchorsForResize(int newColumns) {
             if (mObservedEmulator != mEmulator || !hasSelection()) return null;
-            return mTextSelectionCursorController.getSelectionRowsForResize();
+            return mTextSelectionCursorController.getSelectionAnchorsForResize(newColumns);
         }
 
         @Override
-        public void onScreenResized(int[] mappedSelectionRows, int[] selectionColumnOffsets) {
+        public void onScreenResized(ResizeAnchor[] selectionAnchors) {
             if (mObservedEmulator != mEmulator) return;
             mTouchController.stopScrollingAndFling();
-            if (hasSelection() && !mTextSelectionCursorController.onResize(mappedSelectionRows, selectionColumnOffsets)) {
+            if (hasSelection() && !mTextSelectionCursorController.onResize(selectionAnchors)) {
                 discardSelection();
             }
             setTopRow(mEmulator.getTopRow(), false);

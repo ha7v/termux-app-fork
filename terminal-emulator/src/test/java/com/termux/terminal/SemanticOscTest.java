@@ -287,6 +287,33 @@ public class SemanticOscTest extends TerminalTestCase {
         assertNull(mTerminal.getWorkingDirectory());
     }
 
+    public void testRisClearsVisibleCommandMarkersAndHyperlinkTableButDecstrDoesNot() {
+        withTerminalSized(8, 3).enterString("\033]133;C\007\033]8;;https://example.org/result\007old\033]133;D\007");
+        TerminalBuffer screen = mTerminal.getScreen();
+        int oldLinkId = screen.getRow(0).getHyperlinkId(0);
+        assertTrue(oldLinkId > 0);
+        enterString("\033[!p");
+        assertTrue(screen.hasSemanticCommandOutput());
+        assertEquals("old", screen.getLastCommandOutput());
+        assertEquals("https://example.org/result", screen.getHyperlinkAt(0, 0));
+
+        enterString("\033cXYZ");
+        assertFalse(screen.hasSemanticCommandOutput());
+        assertNull(screen.getLastCommandOutput());
+        assertNull(screen.getRow(0).mSemanticMarkers);
+        assertNull(screen.getRow(0).mHyperlinkIds);
+        assertEquals(0, screen.getActiveHyperlinkId());
+        // A stale cell ID cannot resolve a URI after RIS, even on a formerly visible row.
+        screen.getRow(0).setHyperlinkId(0, oldLinkId);
+        assertNull(screen.getHyperlinkAt(0, 0));
+    }
+
+    public void testEraseDisplayDoesNotResetCommandMarkers() {
+        withTerminalSized(8, 3).enterString("\033]133;C\007old\033]133;D\007\033[2J\033[HXYZ");
+        assertTrue(mTerminal.getScreen().hasSemanticCommandOutput());
+        assertEquals("XYZ", mTerminal.getScreen().getLastCommandOutput());
+    }
+
     public void testOsc133PromptNavigationAndCommandOutputExtraction() {
         withTerminalSized(10, 4);
         // Command 1 (will scroll into transcript):

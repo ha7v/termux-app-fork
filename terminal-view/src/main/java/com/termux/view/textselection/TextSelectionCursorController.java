@@ -13,6 +13,7 @@ import android.view.View;
 import androidx.annotation.Nullable;
 
 import com.termux.terminal.TerminalBuffer;
+import com.termux.terminal.TerminalBuffer.ResizeAnchor;
 import com.termux.view.R;
 import com.termux.view.TerminalView;
 
@@ -318,44 +319,53 @@ public class TextSelectionCursorController implements CursorController {
         return mSelX1 >= 0;
     }
 
-    /** Rows to track across resize/reflow: [selY1, selY2] plus optional drag anchor rows. */
-    public int[] getSelectionRowsForResize() {
+    /** Selection endpoints, optional drag endpoints and a fallback for a clipped leading blank. */
+    public ResizeAnchor[] getSelectionAnchorsForResize(int newColumns) {
         if (!hasSelection()) return null;
-        if (mDragAnchorX1 >= 0) return new int[]{mSelY1, mSelY2, mDragAnchorY1, mDragAnchorY2};
-        return new int[]{mSelY1, mSelY2};
+        boolean singleRow = mSelY1 == mSelY2;
+        // A single-row range is clipped horizontally before reflow, as with the selection handles.
+        if (singleRow && mSelX1 >= newColumns) return null;
+        int endColumn = singleRow ? Math.min(mSelX2, newColumns - 1) : mSelX2;
+        int count = mDragAnchorX1 >= 0 ? 4 : 2;
+        ResizeAnchor[] anchors = new ResizeAnchor[singleRow ? count : count + 1];
+        anchors[0] = new ResizeAnchor(mSelY1, mSelX1);
+        anchors[1] = new ResizeAnchor(mSelY2, endColumn);
+        if (mDragAnchorX1 >= 0) {
+            anchors[2] = new ResizeAnchor(mDragAnchorY1, mDragAnchorX1);
+            anchors[3] = new ResizeAnchor(mDragAnchorY2, mDragAnchorX2);
+        }
+        // The next selected source row may itself split or merge. Never guess its output row.
+        if (!singleRow) anchors[count] = new ResizeAnchor(mSelY1 + 1, 0);
+        return anchors;
     }
 
     /** Intersect the selection with the resized screen and history, including an unfinished drag. */
-    public boolean onResize(int[] mappedRows, int[] colOffsets) {
-        if (mappedRows != null && mappedRows.length >= 2) {
-            mSelY1 = mappedRows[0];
-            mSelY2 = mappedRows[1];
-            if (colOffsets != null && colOffsets.length >= 2) {
-                mSelX1 += colOffsets[0];
-                mSelX2 += colOffsets[1];
-            }
-            if (mDragAnchorX1 >= 0 && mappedRows.length >= 4) {
-                mDragAnchorY1 = mappedRows[2];
-                mDragAnchorY2 = mappedRows[3];
-                if (colOffsets != null && colOffsets.length >= 4) {
-                    mDragAnchorX1 += colOffsets[2];
-                    mDragAnchorX2 += colOffsets[3];
-                }
-            }
+    public boolean onResize(ResizeAnchor[] anchors) {
+        if (anchors == null) return false;
+        ResizeAnchor start = anchors[0];
+        if (!start.hasCell()) {
+            if (mSelY1 == mSelY2) return false;
+            start = anchors[anchors.length - 1];
+            if (!start.hasCell()) return false;
+        }
+        mSelY1 = start.getRow();
+        mSelX1 = start.getColumn();
+        mSelY2 = anchors[1].getRow();
+        mSelX2 = anchors[1].getColumn();
+        if (mDragAnchorX1 >= 0) {
+            mDragAnchorY1 = anchors[2].getRow();
+            mDragAnchorX1 = anchors[2].getColumn();
+            mDragAnchorY2 = anchors[3].getRow();
+            mDragAnchorX2 = anchors[3].getColumn();
         }
         TerminalBuffer screen = terminalView.mEmulator.getScreen();
         final int minY = -screen.getActiveTranscriptRows();
         final int maxY = terminalView.mEmulator.mRows - 1;
         final int maxX = terminalView.mEmulator.mColumns - 1;
-        if (mSelY1 > mSelY2 || mSelY2 < minY || mSelY1 > maxY) return false;
+        if (mSelY1 > mSelY2 || (mSelY1 == mSelY2 && mSelX1 > mSelX2) || mSelY2 < minY || mSelY1 > maxY) return false;
 
         if (mSelY1 < minY) {
             mSelY1 = minY;
-            mSelX1 = 0;
-        } else if (mSelX1 > maxX) {
-            // No part of the first row survived. Do not select its new last cell.
-            if (mSelY1 == mSelY2 || mSelY1 == maxY) return false;
-            mSelY1++;
             mSelX1 = 0;
         }
         if (mSelY2 > maxY) {

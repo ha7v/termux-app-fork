@@ -261,6 +261,49 @@ public class TerminalBitmapTest extends TerminalTestCase {
         assertEquals(0, mainBuf.getTerminalBitmapsCount());
     }
 
+    public void testReflowKeepsSplitBitmapUntilAllSurvivingSlicesHaveBeenCopied() {
+        withTerminalSized(6, 3);
+        mTerminal.resize(6, 3, 10, 10);
+        enterString("\033[?1049h\033[?8452h\033Pq!10~-!10~-!10~-!10~-!10~\033\\");
+        TerminalBuffer screen = mTerminal.getScreen();
+        long lastSlice = screen.getStyleAt(2, 0);
+        assertEquals(2, TextStyle.getTerminalBitmapY(lastSlice));
+        TerminalBitmap bitmap = screen.getTerminalBitmap(lastSlice);
+        assertNotNull(bitmap);
+        assertSame(bitmap, screen.getTerminalBitmap(screen.getStyleAt(0, 0)));
+        enterString("\033[2;1HMIDDLE");
+        // The first slice scrolls out before the last slice is copied from the old ring.
+        resize(3, 3).assertLinesAre("MID", "DLE", "+  ");
+        assertEquals(lastSlice, screen.getStyleAt(2, 0));
+        assertSame(bitmap, screen.getTerminalBitmap(lastSlice));
+        assertEquals(1, screen.getTerminalBitmapsCount());
+        assertEquals(1200L, screen.getTerminalBitmapsBytes());
+    }
+
+    public void testResizeReclaimsBitmapsWhenLastSliceFallsOffAlternateScreen() {
+        for (int newColumns : new int[]{6, 3}) {
+            withTerminalSized(6, 3);
+            mTerminal.resize(6, 3, 10, 10);
+            enterString("\033[?1049h\033[?8452h\033Pq!10~\033\\\r\nMIDDLE\r\nEND");
+            TerminalBuffer screen = mTerminal.getScreen();
+            assertEquals(240L, screen.getTerminalBitmapsBytes());
+            resize(newColumns, 2);
+            assertEquals(0, screen.getTerminalBitmapsCount());
+            assertEquals(0L, screen.getTerminalBitmapsBytes());
+        }
+    }
+
+    public void testResizeReclaimsOverwrittenBitmapWithoutScrolling() {
+        withTerminalSized(6, 3);
+        mTerminal.resize(6, 3, 10, 10);
+        enterString("\033[?8452h\033Pq!10~\033\\\rX");
+        TerminalBuffer screen = mTerminal.getScreen();
+        assertEquals(240L, screen.getTerminalBitmapsBytes());
+        resize(8, 3);
+        assertEquals(0, screen.getTerminalBitmapsCount());
+        assertEquals(0L, screen.getTerminalBitmapsBytes());
+    }
+
     public void testDeccaraAndWideCharacterInteractionsWithBitmaps() {
         withTerminalSized(10, 4);
         mTerminal.resize(10, 4, 10, 10);

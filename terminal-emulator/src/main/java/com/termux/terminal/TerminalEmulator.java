@@ -474,8 +474,9 @@ public final class TerminalEmulator {
         boolean isViewportHeld();
         void onScroll(int topMargin, int bottomMargin);
         void onScreenChanged();
-        default int[] getSelectionRowsForResize() { return null; }
-        default void onScreenResized(int[] mappedSelectionRows, int[] selectionColumnOffsets) { onScreenChanged(); }
+        /** The same single-use anchors are returned to onScreenResized after reflow. */
+        default TerminalBuffer.ResizeAnchor[] getSelectionAnchorsForResize(int newColumns) { return null; }
+        default void onScreenResized(TerminalBuffer.ResizeAnchor[] selectionAnchors) { onScreenChanged(); }
         void onUserInput();
     }
 
@@ -665,28 +666,10 @@ public final class TerminalEmulator {
             mRightMargin = mColumns;
         }
 
-        int[] selectionRows = mViewportListener != null ? mViewportListener.getSelectionRowsForResize() : null;
-        TerminalBuffer.ResizeAnchor[] selectionAnchors = null;
-        if (selectionRows != null && selectionRows.length > 0) {
-            selectionAnchors = new TerminalBuffer.ResizeAnchor[selectionRows.length];
-            for (int i = 0; i < selectionRows.length; i++) {
-                selectionAnchors[i] = new TerminalBuffer.ResizeAnchor(selectionRows[i]);
-            }
-        }
+        TerminalBuffer.ResizeAnchor[] selectionAnchors = mViewportListener != null
+            ? mViewportListener.getSelectionAnchorsForResize(columns) : null;
         resizeScreen(selectionAnchors);
-        if (mViewportListener != null) {
-            int[] mappedRows = null;
-            int[] colOffsets = null;
-            if (selectionAnchors != null) {
-                mappedRows = new int[selectionAnchors.length];
-                colOffsets = new int[selectionAnchors.length];
-                for (int i = 0; i < selectionAnchors.length; i++) {
-                    mappedRows[i] = selectionAnchors[i].row;
-                    colOffsets[i] = selectionAnchors[i].columnOffset;
-                }
-            }
-            mViewportListener.onScreenResized(mappedRows, colOffsets);
-        }
+        if (mViewportListener != null) mViewportListener.onScreenResized(selectionAnchors);
     }
 
     private void resizeScreen() {
@@ -2321,7 +2304,8 @@ public final class TerminalEmulator {
                 mMainBuffer.sixelClear();
                 mAltBuffer.clearTerminalBitmaps();
                 mAltBuffer.sixelClear();
-                blockClear(0, 0, mColumns, mRows);
+                mMainBuffer.clearScreenAndMetadata(getStyle());
+                mMainBuffer.clearHyperlinks();
                 setCursorPosition(0, 0);
                 break;
             case 'D': // INDEX
@@ -2399,7 +2383,7 @@ public final class TerminalEmulator {
     private void restoreCursor() {
         SavedScreenState state = (mScreen == mMainBuffer) ? mSavedStateMain : mSavedStateAlt;
         setCursorRowCol(state.mSavedCursorRow, state.mSavedCursorCol);
-        mAboutToAutoWrap = state.mSavedPendingWrap && state.mSavedCursorCol == mRightMargin - 1;
+        mAboutToAutoWrap = state.mSavedPendingWrap && state.mSavedCursorCol == effectiveRightMargin() - 1;
         mEffect = state.mSavedEffect;
         mForeColor = state.mSavedForeColor;
         mBackColor = state.mSavedBackColor;
@@ -2510,21 +2494,13 @@ public final class TerminalEmulator {
                 break;
             case 'L': // "${CSI}{N}L" - insert ${N} lines (IL).
             {
-                int linesAfterCursor = mBottomMargin - mCursorRow;
-                int linesToInsert = Math.min(getArg0(1), linesAfterCursor);
-                int linesToMove = linesAfterCursor - linesToInsert;
-                mScreen.blockCopy(0, mCursorRow, mColumns, linesToMove, 0, mCursorRow + linesToInsert);
-                blockClear(0, mCursorRow, mColumns, linesToInsert);
+                mScreen.shiftFullLines(mCursorRow, mBottomMargin, getArg0(1), getStyle());
             }
             break;
             case 'M': // "${CSI}${N}M" - delete N lines (DL).
             {
                 mAboutToAutoWrap = false;
-                int linesAfterCursor = mBottomMargin - mCursorRow;
-                int linesToDelete = Math.min(getArg0(1), linesAfterCursor);
-                int linesToMove = linesAfterCursor - linesToDelete;
-                mScreen.blockCopy(0, mCursorRow + linesToDelete, mColumns, linesToMove, 0, mCursorRow);
-                blockClear(0, mCursorRow + linesToMove, mColumns, linesToDelete);
+                mScreen.shiftFullLines(mCursorRow, mBottomMargin, -getArg0(1), getStyle());
             }
             break;
             case 'P': // "${CSI}{N}P" - delete ${N} characters (DCH).
@@ -2557,11 +2533,14 @@ public final class TerminalEmulator {
                     // http://vt100.net/docs/vt510-rm/SD: "N is the number of lines to move the user window up in page
                     // memory. N new lines appear at the top of the display. N old lines disappear at the bottom of the
                     // display. You cannot pan past the top margin of the current page".
-                    final int linesToScrollArg = getArg0(1);
-                    final int linesBetweenTopAndBottomMargins = mBottomMargin - mTopMargin;
-                    final int linesToScroll = Math.min(linesBetweenTopAndBottomMargins, linesToScrollArg);
-                    mScreen.blockCopy(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin, linesBetweenTopAndBottomMargins - linesToScroll, mLeftMargin, mTopMargin + linesToScroll);
-                    blockClear(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin, linesToScroll);
+                    if (mLeftMargin == 0 && mRightMargin == mColumns) {
+                        mScreen.shiftFullLines(mTopMargin, mBottomMargin, getArg0(1), getStyle());
+                    } else {
+                        int height = mBottomMargin - mTopMargin;
+                        int linesToScroll = Math.min(height, getArg0(1));
+                        mScreen.blockCopy(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin, height - linesToScroll, mLeftMargin, mTopMargin + linesToScroll);
+                        blockClear(mLeftMargin, mTopMargin, mRightMargin - mLeftMargin, linesToScroll);
+                    }
                 } else {
                     // "${CSI}${func};${startx};${starty};${firstrow};${lastrow}T" - initiate highlight mouse tracking.
                     unimplementedSequence(b);
@@ -3209,7 +3188,7 @@ public final class TerminalEmulator {
                 break;
             case 133: // FinalTerm / semantic shell integration: OSC 133 ; A/B/C/D [; params]
                 if (!textParameter.isEmpty()) {
-                    int semanticCol = mAboutToAutoWrap ? mRightMargin : mCursorCol;
+                    int semanticCol = mAboutToAutoWrap ? effectiveRightMargin() : mCursorCol;
                     switch (textParameter.charAt(0)) {
                         case 'A':
                             mScreen.addSemanticFlag(mCursorRow, semanticCol, TerminalRow.SEMANTIC_PROMPT_START);
@@ -3654,6 +3633,11 @@ public final class TerminalEmulator {
         mEscapeState = ESC_NONE;
     }
 
+    /** With DECOM off, CUP can position the cursor beyond the horizontal scrolling region. */
+    private int effectiveRightMargin() {
+        return mCursorCol < mRightMargin ? mRightMargin : mColumns;
+    }
+
     /**
      * Send a Unicode code point to the screen.
      *
@@ -3768,7 +3752,8 @@ public final class TerminalEmulator {
 
         final boolean autoWrap = isDecsetInternalBitSet(DECSET_BIT_AUTOWRAP);
         final int displayWidth = WcWidth.width(codePoint);
-        final boolean cursorInLastColumn = mCursorCol == mRightMargin - 1;
+        final int rightMargin = effectiveRightMargin();
+        final boolean cursorInLastColumn = mCursorCol == rightMargin - 1;
 
         if (autoWrap) {
             if (cursorInLastColumn && ((mAboutToAutoWrap && displayWidth == 1) || displayWidth == 2)) {
@@ -3791,8 +3776,8 @@ public final class TerminalEmulator {
         if (mInsertMode && displayWidth > 0) {
             // Move character to right one space.
             int destCol = mCursorCol + displayWidth;
-            if (destCol < mRightMargin)
-                mScreen.blockCopy(mCursorCol, mCursorRow, mRightMargin - destCol, 1, destCol, mCursorRow);
+            if (destCol < rightMargin)
+                mScreen.blockCopy(mCursorCol, mCursorRow, rightMargin - destCol, 1, destCol, mCursorRow);
         }
 
         int offsetDueToCombiningChar = ((displayWidth <= 0 && mCursorCol > 0 && !mAboutToAutoWrap) ? 1 : 0);
@@ -3806,9 +3791,9 @@ public final class TerminalEmulator {
         mScreen.setChar(column, mCursorRow, codePoint, getStyle(), mScreen.getActiveHyperlinkId());
 
         if (autoWrap && displayWidth > 0)
-            mAboutToAutoWrap = (mCursorCol == mRightMargin - displayWidth);
+            mAboutToAutoWrap = (mCursorCol == rightMargin - displayWidth);
 
-        mCursorCol = Math.min(mCursorCol + displayWidth, mRightMargin - 1);
+        mCursorCol = Math.min(mCursorCol + displayWidth, rightMargin - 1);
     }
 
     private void setCursorRow(int row) {

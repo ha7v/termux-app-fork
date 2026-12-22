@@ -47,6 +47,8 @@ public final class TerminalRow {
     private int mWrittenColumns;
     /** Style of unused cells, kept separately from explicit cell attributes during reflow. */
     private long mBlankStyle;
+    /** An explicit erase to the margin can select NORMAL even when the active SGR later changes. */
+    boolean mHasExplicitBlankStyle;
     private enum Wrap { NONE, SOFT, WIDE_PADDING }
     /** WIDE_PADDING ends in one unwritten space: the next wide glyph did not fit. */
     private Wrap mWrap;
@@ -168,16 +170,17 @@ public final class TerminalRow {
 
     /** NOTE: The sourceX2 is exclusive. */
     public void copyInterval(TerminalRow line, int sourceX1, int sourceX2, int destinationX) {
-        // As in findStartOfColumn(), a right edge inside a wide glyph excludes that glyph.
-        sourceX2 = line.glyphStartAt(sourceX2);
         final int length = sourceX2 - sourceX1;
         if (length <= 0) return;
+        // A clipped wide glyph still replaces its destination cell, but not with written text.
+        final int clippedSourceX2 = line.glyphStartAt(sourceX2);
         int destinationEnd = destinationX + length;
-        int written = Math.min(sourceX2, line.mWrittenColumns) - sourceX1;
+        int written = Math.min(clippedSourceX2, line.mWrittenColumns) - sourceX1;
         replaceWrittenColumns(glyphStartAt(destinationX), glyphEndBefore(destinationEnd),
             written > 0 ? destinationX + written : 0);
         if (sourceX1 == 0 && sourceX2 == line.mColumns && destinationX == 0 && destinationEnd == mColumns) {
             mBlankStyle = line.mBlankStyle;
+            mHasExplicitBlankStyle = line.mHasExplicitBlankStyle;
         }
         if (this == line && !mHasNonOneWidthOrSurrogateChars && !mHasTerminalBitmap) {
             // Each cell is exactly one UTF-16 unit. arraycopy preserves overlapping source cells.
@@ -191,7 +194,7 @@ public final class TerminalRow {
         mHasNonOneWidthOrSurrogateChars |= line.mHasNonOneWidthOrSurrogateChars;
         boolean startsInsideWideGlyph = line.glyphStartAt(sourceX1) != sourceX1;
         final int x1 = line.findStartOfColumn(sourceX1 + (startsInsideWideGlyph ? 1 : 0));
-        final int x2 = line.findStartOfColumn(sourceX2);
+        final int x2 = line.findStartOfColumn(clippedSourceX2);
         final char[] sourceChars = (this == line) ? Arrays.copyOf(line.mText, line.mText.length) : line.mText;
         final long[] sourceStyles = (this == line) ? Arrays.copyOf(line.mStyle, line.mStyle.length) : line.mStyle;
         final int[] sourceLinks = (line.mHyperlinkIds == null) ? null :
@@ -213,6 +216,9 @@ public final class TerminalRow {
             }
             int linkId = (sourceLinks != null) ? sourceLinks[sourceX1] : 0;
             setChar(destinationX, codePoint, sourceStyles[sourceX1], linkId, false);
+        }
+        if (clippedSourceX2 < sourceX2) {
+            setChar(destinationEnd - 1, ' ', sourceStyles[clippedSourceX2], 0, false);
         }
     }
 
@@ -259,6 +265,7 @@ public final class TerminalRow {
 
     void copyBlankStyleFrom(TerminalRow source, int startColumn) {
         mBlankStyle = source.mBlankStyle;
+        mHasExplicitBlankStyle = source.mHasExplicitBlankStyle;
         Arrays.fill(mStyle, startColumn, mColumns, mBlankStyle);
     }
 
@@ -300,6 +307,7 @@ public final class TerminalRow {
         }
         replaceWrittenColumns(start, end, keptWrittenEnd);
         if (uniformClear) mBlankStyle = style;
+        if (endColumn == mColumns) mHasExplicitBlankStyle = true;
     }
 
     private int glyphStartAt(int column) {
@@ -433,6 +441,7 @@ public final class TerminalRow {
         mSpaceUsed = mColumns;
         mWrittenColumns = 0;
         mBlankStyle = style;
+        mHasExplicitBlankStyle = false;
         mHasNonOneWidthOrSurrogateChars = false;
         mHasTerminalBitmap = false;
         clearLineWrap();
@@ -460,6 +469,8 @@ public final class TerminalRow {
             throw new IllegalArgumentException("TerminalRow.setChar(): columnToSet=" + columnToSet + ", codePoint=" + codePoint + ", style=" + style);
 
         final int newCodePointDisplayWidth = WcWidth.width(codePoint);
+        if (newCodePointDisplayWidth == 2 && columnToSet == mColumns - 1)
+            throw new IllegalArgumentException("Cannot put wide character in last column");
         if (newCodePointDisplayWidth <= 0 && TextStyle.isTerminalBitmap(mStyle[columnToSet])) {
             return;
         }
@@ -586,11 +597,7 @@ public final class TerminalRow {
 
             ++mSpaceUsed;
         } else if (oldCodePointDisplayWidth == 1 && newCodePointDisplayWidth == 2) {
-            if (columnToSet == mColumns - 1) {
-                mCachedColumn = 0;
-                mCachedCharIndex = 0;
-                throw new IllegalArgumentException("Cannot put wide character in last column");
-            } else if (columnToSet == mColumns - 2) {
+            if (columnToSet == mColumns - 2) {
                 // Truncate the line to the second part of this wide char:
                 mSpaceUsed = newNextColumnIndex;
             } else {

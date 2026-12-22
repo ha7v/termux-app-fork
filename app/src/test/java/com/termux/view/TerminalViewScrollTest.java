@@ -364,6 +364,60 @@ public class TerminalViewScrollTest {
         assertEquals("efgh", view.getSelectedText());
     }
 
+    @Test public void wideningPartiallyMergesWrappedRowWithoutLosingSelectedTail() {
+        view.layout(0, 0, 40, 84); // 4x4
+        emit("abcdefgh");
+        TextSelectionCursorController selection = view.getTextSelectionCursorController();
+        selection.setDragSelection(2, 1, 3, 1);
+        selection.finishDragSelection();
+        assertEquals("gh", view.getSelectedText());
+        view.layout(0, 0, 60, 84); // abcdef / gh
+        assertTrue(view.isSelectingText());
+        int[] selectors = new int[4];
+        selection.getSelectors(selectors);
+        assertArrayEquals(new int[]{1, 1, 0, 1}, selectors);
+        assertEquals("gh", view.getSelectedText());
+    }
+
+    @Test public void narrowingMapsCrossRowSelectionAndDragToExactWrappedCells() {
+        view.layout(0, 0, 80, 124); // 8x6
+        emit("abcdefgh\r\nGOOD");
+        TextSelectionCursorController selection = view.getTextSelectionCursorController();
+        selection.beginCharDragSelection(6, 0);
+        selection.updateAnchoredDragSelection(1, 1);
+        assertEquals("gh\nGO", selection.getSelectedText());
+        view.layout(0, 0, 40, 124); // abcd / efgh / GOOD
+        int[] selectors = new int[4];
+        selection.getSelectors(selectors);
+        assertArrayEquals(new int[]{1, 2, 2, 1}, selectors);
+        assertEquals("gh\nGO", selection.getSelectedText());
+        selection.updateAnchoredDragSelection(1, 1);
+        assertEquals("fg", selection.getSelectedText());
+        selection.updateAnchoredDragSelection(1, 2);
+        selection.finishDragSelection();
+        assertEquals("gh\nGO", view.getSelectedText());
+    }
+
+    @Test public void narrowingClipsEvictedHistoryWithoutLosingTheSurvivingEndpoint() {
+        view.layout(0, 0, 80, 124);
+        StringBuilder text = new StringBuilder();
+        for (int row = 0; row < 100; row++) {
+            if (row > 0) text.append("\r\n");
+            text.append(row == 50 ? "SURVIVES" : "abcdefgh");
+        }
+        emit(text.toString());
+        // The 100-row ring will retain only old rows 50..99 after every line splits in two.
+        TextSelectionCursorController selection = view.getTextSelectionCursorController();
+        selection.setDragSelection(6, -45, 5, -44);
+        assertEquals("gh\nSURVIV", selection.getSelectedText());
+        view.layout(0, 0, 40, 124);
+        assertTrue(selection.hasSelection());
+        assertEquals("SURVIV", selection.getSelectedText());
+        int[] selectors = new int[4];
+        selection.getSelectors(selectors);
+        assertArrayEquals(new int[]{-94, -93, 0, 1}, selectors);
+    }
+
     @Test public void shiftAndCtrlHomeEndJumpToHistoryEdgesOnMainEvenWhenScrollLockedAndReachAltTui() {
         history(30); // 30 lines on 6-row screen -> activeTranscriptRows = 24
         assertEquals(0, view.getTopRow());

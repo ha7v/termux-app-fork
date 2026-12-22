@@ -2,6 +2,112 @@ package com.termux.terminal;
 
 /** Reflow must distinguish an insertion boundary, a written blank and unused wrap padding. */
 public class ReflowBoundaryTest extends TerminalTestCase {
+    public void testWideGlyphOutsideHorizontalMarginsUsesPhysicalRightEdge() {
+        String lastCell = "\033[?69h\033[2;4s\033[1;8H";
+        withTerminalSized(8, 3).enterString(lastCell + "界").assertCursorAt(1, 3);
+        assertLinesAre("        ", " 界     ", "        ").assertLineWraps(true, false, false);
+
+        withTerminalSized(8, 3).enterString("\033[?7l" + lastCell + "界").assertCursorAt(0, 7);
+        assertLinesAre("        ", "        ", "        ").assertLineWraps(false, false, false);
+
+        // IRM shifts to the physical edge, and a delayed wrap there still starts at the left margin.
+        withTerminalSized(8, 3).enterString("\033[?69h\033[2;4s\033[1;5Habcd\033[1;5H\033[4h界");
+        assertLineIs(0, "    界ab");
+        enterString("XY!").assertCursorAt(1, 2);
+        assertLineIs(0, "    界XY");
+        assertLineIs(1, " !      ");
+    }
+
+    public void testSavedWrapAndSemanticBoundaryOutsideHorizontalMarginsUsePhysicalEdge() {
+        withTerminalSized(8, 3).enterString("\033[?69h\033[2;4s\033[1;5H\033]133;C\007ab界\033]133;D\007");
+        assertEquals("ab界", mTerminal.getScreen().getLastCommandOutput());
+        enterString("\0337\033[H\0338!").assertCursorAt(1, 2);
+        assertLinesAre("    ab界", " !      ", "        ");
+    }
+
+    public void testRejectedWideGlyphDoesNotMutateRow() {
+        TerminalRow row = new TerminalRow(4, TextStyle.NORMAL);
+        row.setChar(0, 'a', TextStyle.NORMAL);
+        org.junit.Assert.assertThrows(IllegalArgumentException.class,
+            () -> row.setChar(3, '界', TextStyle.encode(1, 2, 0), 99));
+        assertFalse(row.mHasNonOneWidthOrSurrogateChars);
+        assertEquals("a   ", new String(row.mText, 0, row.getSpaceUsed()));
+        assertEquals(1, row.reflowEndIndex());
+        assertEquals(TextStyle.NORMAL, row.getStyle(3));
+        assertEquals(0, row.getHyperlinkId(3));
+    }
+
+    public void testTrailingBlankDoesNotScrollExactlyFittingAlternateScreenText() {
+        withTerminalSized(6, 2).enterString("\033[?1049habcdef");
+        resize(3, 2).assertLinesAre("abc", "def").assertCursorAt(1, 2).assertLineWraps(true, false);
+        assertEquals("abcdef", mTerminal.getScreen().getTranscriptText());
+    }
+
+    public void testCellAnchorsTrackWideGlyphHalvesInteriorBlanksAndTrailingSpace() {
+        withTerminalSized(8, 6).enterString("abc界\u0301d\r\n\r\nok");
+        TerminalBuffer screen = mTerminal.getScreen();
+        TerminalBuffer.ResizeAnchor[] anchors = {
+            new TerminalBuffer.ResizeAnchor(0, 3), new TerminalBuffer.ResizeAnchor(0, 4),
+            new TerminalBuffer.ResizeAnchor(0, 6), new TerminalBuffer.ResizeAnchor(0, 7),
+            new TerminalBuffer.ResizeAnchor(1, 2), new TerminalBuffer.ResizeAnchor(3, 1),
+            new TerminalBuffer.ResizeAnchor(5, 0)
+        };
+        screen.resize(4, 6, screen.mTotalRows, new int[]{2, 2}, TextStyle.NORMAL, false, true, false, null, anchors);
+        // abc / 界́d / [interior blank] / ok / [two trailing blanks]
+        int[][] expected = {{1, 0}, {1, 1}, {1, 3}, {1, 3}, {2, 2}, {4, 1}};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i][0], anchors[i].getRow());
+            assertEquals(expected[i][1], anchors[i].getColumn());
+            assertEquals(i != 3, anchors[i].hasCell()); // The fourth anchor clips at the new right edge.
+        }
+        assertFalse(anchors[6].placed); // No room for the final trailing blank; do not scroll to fit it.
+    }
+
+    public void testExplicitDefaultTrailingBackgroundSurvivesActiveGreenSgr() {
+        for (String erase : new String[]{"\033[2K", "\033[2J"}) {
+            withTerminalSized(6, 3).enterString("\033[2;1H\033[0m" + erase + "\033[HA\033[42m");
+            for (int columns : new int[]{8, 4}) {
+                resize(columns, 3);
+                for (int col = 0; col < columns; col++) {
+                    assertEquals(TextStyle.NORMAL, getStyleAt(1, col));
+                    if (erase.equals("\033[2K")) assertBackgroundColorAt(2, col, 2);
+                    else assertEquals(TextStyle.NORMAL, getStyleAt(2, col));
+                }
+            }
+        }
+    }
+
+    public void testLineMovesCarryWrapAndSemanticMarkersAndClearVacatedRows() {
+        String output = "$\033]133;C\007abcdef\033]133;D\007!";
+        for (String move : new String[]{"\033[L", "\033[T"}) {
+            withTerminalSized(5, 4).enterString(output + "\033[H" + move);
+            assertLinesAre("     ", "$abcd", "ef!  ", "     ").assertLineWraps(false, true, false, false);
+            TerminalBuffer screen = mTerminal.getScreen();
+            assertEquals(0, screen.getSemanticFlags(0));
+            assertNull(screen.getRow(0).mSemanticMarkers);
+            assertEquals(TerminalRow.SEMANTIC_OUTPUT_START, screen.getSemanticFlags(1));
+            assertEquals(TerminalRow.SEMANTIC_COMMAND_FINISHED, screen.getSemanticFlags(2));
+            assertEquals("abcdef", screen.getLastCommandOutput());
+            resize(8, 4).assertLineIs(1, "$abcdef!");
+            assertEquals("abcdef", screen.getLastCommandOutput());
+        }
+
+        withTerminalSized(5, 4).enterString("\033[3;1H" + output + "\033[H\033[M");
+        assertLinesAre("     ", "$abcd", "ef!  ", "     ").assertLineWraps(false, true, false, false);
+        TerminalBuffer screen = mTerminal.getScreen();
+        assertEquals(0, screen.getSemanticFlags(3));
+        assertNull(screen.getRow(3).mSemanticMarkers);
+        assertEquals("abcdef", screen.getLastCommandOutput());
+    }
+
+    public void testRectangularCopyLeavesWrapAndSemanticMarkersOnTheirOwnRows() {
+        withTerminalSized(5, 4).enterString("\033]133;C\007abcdef\033]133;D\007\033[1;1;1;5;1;3;1;1$v");
+        assertLineIs(2, "abcde");
+        assertLineWraps(true, false, false, false);
+        assertEquals(0, mTerminal.getScreen().getSemanticFlags(2));
+        assertEquals("abcdef", mTerminal.getScreen().getLastCommandOutput());
+    }
+
     public void testMainScreenPendingWriteSurvivesResizeInsideFullScreenProgram() {
         for (int columns : new int[] {3, 5, 8}) {
             withTerminalSized(5, 4).enterString("abc中\033[?1049h\033[Heditor");

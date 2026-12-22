@@ -1,9 +1,7 @@
 package com.termux.terminal;
 
-import junit.framework.TestCase;
-
 /** Compare overlapping self-copies with the existing cross-row writer and an isolated source. */
-public class TerminalRowCopyTest extends TestCase {
+public class TerminalRowCopyTest extends TerminalTestCase {
     private static final int COLUMNS = 8;
 
     private TerminalRow fixture(int kind, boolean links, int wrap) {
@@ -92,6 +90,22 @@ public class TerminalRowCopyTest extends TestCase {
         assertEquals("aa ", new String(row.mText, 0, row.reflowEndIndex()));
         row.copyInterval(row, 7, 8, 2);
         assertEquals("aa", new String(row.mText, 0, row.reflowEndIndex()));
+    }
+
+    public void testInsertBlanksClearsFirstHalfOfClippedWideGlyph() {
+        withTerminalSized(4, 2).enterString("a界Z\033[H\033[2@").assertLineIs(0, "  a ");
+        assertFalse(mTerminal.getScreen().getRow(0).isColumnWritten(3));
+
+        // Even if the clipped half is the only source cell, replace the old destination and its link.
+        TerminalRow row = new TerminalRow(4, TextStyle.NORMAL);
+        long style = TextStyle.encode(1, 2, 0);
+        row.setChar(1, '界', style, 42);
+        row.setChar(3, 'Z', TextStyle.NORMAL, 7);
+        row.copyInterval(row, 1, 2, 3);
+        assertEquals(" 界 ", new String(row.mText, 0, row.getSpaceUsed()));
+        assertEquals(style, row.getStyle(3));
+        assertEquals(0, row.getHyperlinkId(3));
+        assertFalse(row.isColumnWritten(3));
     }
 
     public void testClippedSecondHalfOfWideGlyphDoesNotCopyItsCombiningMark() {
