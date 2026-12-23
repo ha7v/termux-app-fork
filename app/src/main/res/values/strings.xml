@@ -270,6 +270,6 @@
     <string name="terminal_notification_channel_description">Reminders sent by programs running in terminal sessions.</string>
     <string name="terminal_notification_session_closed">The notification’s terminal session is no longer available.</string>
     <string name="msg_terminal_autoscroll_locked">Auto-scroll locked</string>
-    <string name="msg_terminal_autoscroll_resumed">Auto-scroll resumed</string>
+    <string name="msg_terminal_autoscroll_resumed">Scroll lock disabled</string>
 
 </resources>
