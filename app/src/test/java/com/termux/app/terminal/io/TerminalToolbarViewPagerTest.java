@@ -503,18 +503,18 @@ public class TerminalToolbarViewPagerTest {
         move(page1, 130L, 300f, 20f);
         assertEquals(ReleaseAction.SPRING_BACK, page1.onUp(0, 300f, 20f, 800f, TOOLBAR_WIDTH));
 
-        // Resting Page 0 on an ineligible upper row -> stays tracked+blocked, never captures or opens Page 1
-        ToolbarPageZeroSwipeController upperRow = controller();
-        upperRow.onDown(true, false, 0, 100L, 360f, 20f);
-        assertTrue(upperRow.isTrackingPageZero());
-        assertTrue(upperRow.isBlocked());
-        assertEquals(MoveEvent.NONE, move(upperRow, 130L, 100f, 20f));
-        assertEquals(0f, upperRow.computeEdgePullFraction(), 0f);
-        assertEquals(ReleaseAction.SPRING_BACK, upperRow.onUp(0, 100f, 20f, -1000f, TOOLBAR_WIDTH));
-        // Subsequent gesture on eligible bottom row works cleanly
-        upperRow.onDown(true, true, 0, 300L, 360f, 110f);
-        move(upperRow, 320L, 290f, 110f);
-        assertEquals(ReleaseAction.SWITCH_NEXT_SESSION, upperRow.onUp(0, 290f, 110f, -600f, TOOLBAR_WIDTH));
+        // Resting Page 0 on an ineligible lower row -> stays tracked+blocked, never captures or opens Page 1
+        ToolbarPageZeroSwipeController lowerRow = controller();
+        lowerRow.onDown(true, false, 0, 100L, 360f, 110f);
+        assertTrue(lowerRow.isTrackingPageZero());
+        assertTrue(lowerRow.isBlocked());
+        assertEquals(MoveEvent.NONE, move(lowerRow, 130L, 100f, 110f));
+        assertEquals(0f, lowerRow.computeEdgePullFraction(), 0f);
+        assertEquals(ReleaseAction.SPRING_BACK, lowerRow.onUp(0, 100f, 110f, -1000f, TOOLBAR_WIDTH));
+        // Subsequent gesture on eligible top row works cleanly
+        lowerRow.onDown(true, true, 0, 300L, 360f, 20f);
+        move(lowerRow, 320L, 290f, 20f);
+        assertEquals(ReleaseAction.SWITCH_NEXT_SESSION, lowerRow.onUp(0, 290f, 20f, -600f, TOOLBAR_WIDTH));
     }
 
     @Test

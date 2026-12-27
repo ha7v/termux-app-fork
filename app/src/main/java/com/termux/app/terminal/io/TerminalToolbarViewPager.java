@@ -74,7 +74,7 @@ public class TerminalToolbarViewPager extends ViewPager {
         if (child instanceof ExtraKeysView) {
             ExtraKeysView extraKeysView = (ExtraKeysView) child;
             mExtraKeysView = extraKeysView;
-            extraKeysView.setHorizontalSwipeBottomRowOnly(true);
+            extraKeysView.setHorizontalSwipeTopRowOnly(true);
             extraKeysView.setHorizontalSwipeCorridorRatio(ToolbarPageZeroSwipeController.HORIZONTAL_AXIS_RATIO);
         }
     }
@@ -84,7 +84,7 @@ public class TerminalToolbarViewPager extends ViewPager {
         if (child instanceof ExtraKeysView) {
             ExtraKeysView extraKeysView = (ExtraKeysView) child;
             extraKeysView.setHorizontalSwipeCorridorRatio(0f);
-            extraKeysView.setHorizontalSwipeBottomRowOnly(false);
+            extraKeysView.setHorizontalSwipeTopRowOnly(false);
             if (mExtraKeysView == extraKeysView) {
                 mExtraKeysView = null;
             }

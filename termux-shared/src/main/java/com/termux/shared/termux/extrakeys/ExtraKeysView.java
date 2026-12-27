@@ -198,11 +198,11 @@ public final class ExtraKeysView extends GridLayout {
     protected float mHorizontalSwipeCorridorRatio = 0f;
 
     /**
-     * When {@code true} and the matrix has multiple rows, only the bottom row yields the
-     * horizontal corridor to the hosting toolbar pager; upper rows keep full 360° directional
+     * When {@code true} and the matrix has multiple rows, only the top row yields the
+     * horizontal corridor to the hosting toolbar pager; lower rows keep full 360° directional
      * snapping without a horizontal dead corridor.
      */
-    protected boolean mHorizontalSwipeBottomRowOnly = false;
+    protected boolean mHorizontalSwipeTopRowOnly = false;
 
     private int mMatrixRowCount = 0;
 
@@ -432,14 +432,14 @@ public final class ExtraKeysView extends GridLayout {
     }
 
     /**
-     * Restrict horizontal pager swipe yielding to the bottom row when multiple rows are present.
+     * Restrict horizontal pager swipe yielding to the top row when multiple rows are present.
      * Single-row and empty matrices remain fully eligible.
      */
-    public void setHorizontalSwipeBottomRowOnly(boolean bottomRowOnly) {
-        if (mHorizontalSwipeBottomRowOnly == bottomRowOnly) {
+    public void setHorizontalSwipeTopRowOnly(boolean topRowOnly) {
+        if (mHorizontalSwipeTopRowOnly == topRowOnly) {
             return;
         }
-        mHorizontalSwipeBottomRowOnly = bottomRowOnly;
+        mHorizontalSwipeTopRowOnly = topRowOnly;
         syncHorizontalSwipeCorridors();
     }
 
@@ -448,10 +448,10 @@ public final class ExtraKeysView extends GridLayout {
      * row eligible for horizontal toolbar pager swipes.
      */
     public boolean isHorizontalSwipeEligibleAt(float x, float y) {
-        if (!mHorizontalSwipeBottomRowOnly || mMatrixRowCount <= 1 || mButtonSessions.isEmpty()) {
+        if (!mHorizontalSwipeTopRowOnly || mMatrixRowCount <= 1 || mButtonSessions.isEmpty()) {
             return true;
         }
-        int bottomRowTop = Integer.MAX_VALUE;
+        int topRowBottom = Integer.MIN_VALUE;
         for (int i = 0; i < mButtonSessions.size(); i++) {
             ButtonPressSession session = mButtonSessions.get(i);
             ExtraKeyButtonView button = session.buttonView;
@@ -460,29 +460,29 @@ public final class ExtraKeysView extends GridLayout {
             int right = button.getRight();
             int bottom = button.getBottom();
             if (right > left && bottom > top) {
-                if (session.rowIndex == mMatrixRowCount - 1 && top < bottomRowTop) {
-                    bottomRowTop = top;
+                if (session.rowIndex == 0 && bottom > topRowBottom) {
+                    topRowBottom = bottom;
                 }
                 if (x >= left && x < right && y >= top && y < bottom) {
                     return isRowEligibleForHorizontalSwipe(session.rowIndex);
                 }
             }
         }
-        if (bottomRowTop != Integer.MAX_VALUE) {
-            return y >= bottomRowTop;
+        if (topRowBottom != Integer.MIN_VALUE) {
+            return y < topRowBottom;
         }
         int height = getHeight();
         if (height <= 0) {
             return true;
         }
-        return y >= height * (mMatrixRowCount - 1f) / mMatrixRowCount;
+        return y < height / (float) mMatrixRowCount;
     }
 
     private boolean isRowEligibleForHorizontalSwipe(int rowIndex) {
-        if (!mHorizontalSwipeBottomRowOnly || mMatrixRowCount <= 1) {
+        if (!mHorizontalSwipeTopRowOnly || mMatrixRowCount <= 1) {
             return true;
         }
-        return rowIndex == mMatrixRowCount - 1;
+        return rowIndex == 0;
     }
 
     private float getHorizontalCorridorRatioForRow(int rowIndex) {

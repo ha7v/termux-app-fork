@@ -836,10 +836,10 @@ public class TerminalToolbarViewPagerMotionTest {
     }
 
     @Test
-    public void multiRowToolbarKeepsUpperRowsFreeOfHorizontalCorridorAndBlocksPagerSwipes() throws Exception {
+    public void multiRowToolbarKeepsLowerRowsFreeOfHorizontalCorridorAndBlocksPagerSwipes() throws Exception {
         reloadThreeRowMatrix();
-        final float row0Y = 22f;
         final float row1Y = 66f;
+        final float row2Y = 110f;
         final float leftKeyX = 150f;
         final float rightKeyX = 350f;
 
@@ -854,7 +854,7 @@ public class TerminalToolbarViewPagerMotionTest {
         assertEquals(0, mPrevSessionCount.get());
         assertEquals(0, mPager.getCurrentItem());
 
-        // 2) Row 1 RIGHT: deep shallow leftward/rightward swipe (> 55% width on row 1) never switches session or opens Page 1
+        // 2) Row 1 RIGHT: shallow rightward swipe never switches session or opens Page 1
         mFiredKeys.clear();
         long t1 = t0 + 300;
         dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, rightKeyX, row1Y);
@@ -867,89 +867,103 @@ public class TerminalToolbarViewPagerMotionTest {
         assertEquals(0, mNextSessionCount.get());
         assertEquals(0, mPrevSessionCount.get());
 
-        // 3) Row 1 LEFT: deep leftward pull past 55% of toolbar width stays owned by C-← and never opens Page 1
+        // 3) Row 1 RIGHT: deep leftward pull past 55% of toolbar width never switches session or opens Page 1
         mFiredKeys.clear();
         long t2 = t1 + 300;
         dispatchTouch(t2, t2, MotionEvent.ACTION_DOWN, rightKeyX, row1Y);
         dispatchTouch(t2, t2 + 16, MotionEvent.ACTION_MOVE, rightKeyX - 240f, row1Y);
         dispatchTouch(t2, t2 + 32, MotionEvent.ACTION_UP, rightKeyX - 240f, row1Y);
         ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
-        assertEquals("Upper row left drag must never open Page 1", 0, mPager.getCurrentItem());
+        assertEquals("Lower row left drag must never open Page 1", 0, mPager.getCurrentItem());
         assertEquals(0, mNextSessionCount.get());
         assertEquals(0, mPrevSessionCount.get());
         assertEquals(0f, mPager.getLastEndPull(), 0f);
         assertTrue(mPager.hapticEvents.isEmpty());
 
-        // 4) Row 0 BKSP: shallow horizontal right drag (+80px) triggers END corner instead of switching session
+        // 4) Row 2 '~': shallow horizontal right drag (+80px) triggers '@' corner instead of switching session
         mFiredKeys.clear();
         long t3 = t2 + 300;
-        dispatchTouch(t3, t3, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, row0Y);
-        dispatchTouch(t3, t3 + 16, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 20f, row0Y - 2f);
-        assertEquals("END", getShowingPopupText());
-        dispatchTouch(t3, t3 + 32, MotionEvent.ACTION_MOVE, BKSP_CENTER_X + 80f, row0Y - 4f);
+        dispatchTouch(t3, t3, MotionEvent.ACTION_DOWN, leftKeyX, row2Y);
+        dispatchTouch(t3, t3 + 16, MotionEvent.ACTION_MOVE, leftKeyX + 20f, row2Y - 2f);
+        assertEquals("@", getShowingPopupText());
+        dispatchTouch(t3, t3 + 32, MotionEvent.ACTION_MOVE, leftKeyX + 80f, row2Y - 4f);
         assertEquals(0f, mPager.getLastStartPull(), 0f);
-        dispatchTouch(t3, t3 + 48, MotionEvent.ACTION_UP, BKSP_CENTER_X + 80f, row0Y - 4f);
-        assertEquals(Arrays.asList("END"), mFiredKeys);
+        dispatchTouch(t3, t3 + 48, MotionEvent.ACTION_UP, leftKeyX + 80f, row2Y - 4f);
+        assertEquals(Arrays.asList("@"), mFiredKeys);
         assertEquals(0, mNextSessionCount.get());
         assertEquals(0, mPrevSessionCount.get());
+
+        // 5) Row 2 '=': deep leftward pull past 55% of toolbar width stays owned by '[' and never opens Page 1
+        mFiredKeys.clear();
+        long t4 = t3 + 300;
+        dispatchTouch(t4, t4, MotionEvent.ACTION_DOWN, rightKeyX, row2Y);
+        dispatchTouch(t4, t4 + 16, MotionEvent.ACTION_MOVE, rightKeyX - 240f, row2Y - 2f);
+        dispatchTouch(t4, t4 + 32, MotionEvent.ACTION_UP, rightKeyX - 240f, row2Y - 2f);
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertEquals("Bottom row left drag must never open Page 1", 0, mPager.getCurrentItem());
+        assertEquals(Arrays.asList("["), mFiredKeys);
+        assertEquals(0, mNextSessionCount.get());
+        assertEquals(0, mPrevSessionCount.get());
+        assertEquals(0f, mPager.getLastEndPull(), 0f);
+        assertTrue(mPager.hapticEvents.isEmpty());
     }
 
     @Test
-    public void multiRowToolbarRestrictsSessionAndTextInputSwipesToBottomRowAndPreservesReloadTransitions() throws Exception {
+    public void multiRowToolbarRestrictsSessionAndTextInputSwipesToTopRowAndPreservesReloadTransitions() throws Exception {
         reloadThreeRowMatrix();
-        final float row2Y = 110f;
         final float row0Y = 22f;
+        final float row2Y = 110f;
 
-        // 1) Bottom row short left swipe -> next session + CLOCK_TICK, no popup flash or key misfire
+        // 1) Top row short left swipe -> next session + CLOCK_TICK, no popup flash or key misfire
         long t0 = SystemClock.uptimeMillis();
-        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, 350f, row2Y);
-        dispatchTouch(t0, t0 + 20, MotionEvent.ACTION_MOVE, 330f, row2Y);
+        dispatchTouch(t0, t0, MotionEvent.ACTION_DOWN, 350f, row0Y);
+        dispatchTouch(t0, t0 + 20, MotionEvent.ACTION_MOVE, 330f, row0Y);
         assertFalse(isAnyPopupShowing());
         assertEquals(0, mKeyHapticCount.get());
-        dispatchTouch(t0, t0 + 60, MotionEvent.ACTION_MOVE, 286f, row2Y);
+        dispatchTouch(t0, t0 + 60, MotionEvent.ACTION_MOVE, 286f, row0Y);
         assertEquals(Arrays.asList(HapticFeedbackConstants.CLOCK_TICK), mPager.hapticEvents);
-        dispatchTouch(t0, t0 + 120, MotionEvent.ACTION_UP, 286f, row2Y);
+        dispatchTouch(t0, t0 + 120, MotionEvent.ACTION_UP, 286f, row0Y);
         assertEquals(1, mNextSessionCount.get());
         assertEquals(0, mPrevSessionCount.get());
         assertTrue(mFiredKeys.isEmpty());
 
-        // 2) Bottom row short right swipe -> previous session
+        // 2) Top row short right swipe -> previous session
         mPager.hapticEvents.clear();
         long t1 = t0 + 400;
-        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, 50f, row2Y);
-        dispatchTouch(t1, t1 + 60, MotionEvent.ACTION_MOVE, 114f, row2Y);
-        dispatchTouch(t1, t1 + 120, MotionEvent.ACTION_UP, 114f, row2Y);
+        dispatchTouch(t1, t1, MotionEvent.ACTION_DOWN, 50f, row0Y);
+        dispatchTouch(t1, t1 + 60, MotionEvent.ACTION_MOVE, 114f, row0Y);
+        dispatchTouch(t1, t1 + 120, MotionEvent.ACTION_UP, 114f, row0Y);
         assertEquals(1, mNextSessionCount.get());
         assertEquals(1, mPrevSessionCount.get());
         assertTrue(mFiredKeys.isEmpty());
 
-        // 3) Bottom row diagonal corner swipe on '~' still fires '!' cleanly
+        // 3) Top row diagonal corner swipe on BKSP still fires HOME cleanly
         long t2 = t1 + 400;
-        dispatchTouch(t2, t2, MotionEvent.ACTION_DOWN, 150f, row2Y);
-        dispatchTouch(t2, t2 + 16, MotionEvent.ACTION_MOVE, 134f, row2Y - 16f);
-        assertEquals("!", getShowingPopupText());
-        dispatchTouch(t2, t2 + 32, MotionEvent.ACTION_UP, 134f, row2Y - 16f);
-        assertEquals(Arrays.asList("!"), mFiredKeys);
+        dispatchTouch(t2, t2, MotionEvent.ACTION_DOWN, BKSP_CENTER_X, row0Y);
+        dispatchTouch(t2, t2 + 16, MotionEvent.ACTION_MOVE, BKSP_CENTER_X - 16f, row0Y - 16f);
+        assertEquals("HOME", getShowingPopupText());
+        dispatchTouch(t2, t2 + 32, MotionEvent.ACTION_UP, BKSP_CENTER_X - 16f, row0Y - 16f);
+        assertEquals(Arrays.asList("HOME"), mFiredKeys);
 
-        // 4) Bottom row deep left pull (> 55%) opens Page 1; right swipe from anywhere on Page 1 returns cleanly
+        // 4) Top row deep left pull (> 55%) opens Page 1; right swipe from anywhere on Page 1 returns cleanly
         mFiredKeys.clear();
         long t3 = t2 + 400;
-        dispatchTouch(t3, t3, MotionEvent.ACTION_DOWN, 360f, row2Y);
-        dispatchTouch(t3, t3 + 16, MotionEvent.ACTION_MOVE, 320f, row2Y);
-        dispatchTouch(t3, t3 + 32, MotionEvent.ACTION_MOVE, 120f, row2Y);
-        dispatchTouch(t3, t3 + 64, MotionEvent.ACTION_UP, 120f, row2Y);
+        dispatchTouch(t3, t3, MotionEvent.ACTION_DOWN, 360f, row0Y);
+        dispatchTouch(t3, t3 + 16, MotionEvent.ACTION_MOVE, 320f, row0Y);
+        dispatchTouch(t3, t3 + 32, MotionEvent.ACTION_MOVE, 120f, row0Y);
+        dispatchTouch(t3, t3 + 64, MotionEvent.ACTION_UP, 120f, row0Y);
         ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
         assertEquals(1, mPager.getCurrentItem());
 
         long t4 = t3 + 500;
-        dispatchTouch(t4, t4, MotionEvent.ACTION_DOWN, 180f, row0Y);
-        dispatchTouch(t4, t4 + 16, MotionEvent.ACTION_MOVE, 340f, row0Y);
-        dispatchTouch(t4, t4 + 32, MotionEvent.ACTION_UP, 340f, row0Y);
+        dispatchTouch(t4, t4, MotionEvent.ACTION_DOWN, 180f, row2Y);
+        dispatchTouch(t4, t4 + 16, MotionEvent.ACTION_MOVE, 340f, row2Y);
+        dispatchTouch(t4, t4 + 32, MotionEvent.ACTION_UP, 340f, row2Y);
         ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
         assertEquals(0, mPager.getCurrentItem());
         assertEquals(1, mPrevSessionCount.get());
 
-        // 5) Reload back to single-row matrix -> upper y (row0Y) becomes eligible for horizontal swipes again
+        // 5) Reload back to single-row matrix -> lower y (row2Y) becomes eligible for horizontal swipes again
         ExtraKeysInfo singleRow = new ExtraKeysInfo(
             "[[{key: 'BKSP', nw: 'HOME', up: 'DEL', ne: 'END', sw: 'PGUP', se: 'PGDN'}, 'CTRL', 'LEFT', 'TAB']]",
             "default", ExtraKeysConstants.CONTROL_CHARS_ALIASES);
@@ -960,9 +974,9 @@ public class TerminalToolbarViewPagerMotionTest {
         mPager.layout(0, 0, TOOLBAR_WIDTH, TOOLBAR_HEIGHT);
 
         long t5 = t4 + 500;
-        dispatchTouch(t5, t5, MotionEvent.ACTION_DOWN, 50f, row0Y);
-        dispatchTouch(t5, t5 + 60, MotionEvent.ACTION_MOVE, 114f, row0Y);
-        dispatchTouch(t5, t5 + 120, MotionEvent.ACTION_UP, 114f, row0Y);
+        dispatchTouch(t5, t5, MotionEvent.ACTION_DOWN, 50f, row2Y);
+        dispatchTouch(t5, t5 + 60, MotionEvent.ACTION_MOVE, 114f, row2Y);
+        dispatchTouch(t5, t5 + 120, MotionEvent.ACTION_UP, 114f, row2Y);
         assertEquals(2, mPrevSessionCount.get());
         assertTrue(mFiredKeys.isEmpty());
     }
