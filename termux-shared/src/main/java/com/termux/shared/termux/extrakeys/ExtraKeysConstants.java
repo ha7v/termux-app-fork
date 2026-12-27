@@ -92,7 +92,6 @@ public class ExtraKeysConstants {
             put("DEL", "⌦"); // U+2326 ⌦ ERASE TO THE RIGHT not well known but easy to understand
             put("DRAWER", "☰"); // U+2630 ☰ TRIGRAM FOR HEAVEN not well known but easy to understand
             put("KEYBOARD", "⌨"); // U+2328 ⌨ KEYBOARD not well known but easy to understand
-            put("TEXT_INPUT", "✎"); // U+270E LOWER RIGHT PENCIL
             put("PASTE", "⎘"); // U+2398
             put("SCROLL", "⇳"); // U+21F3
             put("SCROLL_TOP", "⤒"); // U+2912 UPWARDS ARROW TO BAR

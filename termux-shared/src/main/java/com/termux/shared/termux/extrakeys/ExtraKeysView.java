@@ -192,6 +192,22 @@ public final class ExtraKeysView extends GridLayout {
     protected ExtraKeySubLabelLayout.Spec mSubLabelLayoutSpec = ExtraKeySubLabelLayout.Spec.DEFAULT;
 
     /**
+     * Horizontal {@code |dx| / |dy|} corridor ratio yielded to a hosting toolbar pager before
+     * activating directional corner swipes ({@code <= 0} disables yielding).
+     */
+    protected float mHorizontalSwipeCorridorRatio = 0f;
+
+    /**
+     * When {@code true} and the matrix has multiple rows, only the bottom row yields the
+     * horizontal corridor to the hosting toolbar pager; upper rows keep full 360° directional
+     * snapping without a horizontal dead corridor.
+     */
+    protected boolean mHorizontalSwipeBottomRowOnly = false;
+
+    private int mMatrixRowCount = 0;
+
+
+    /**
      * Defines the duration in milliseconds before a press turns into a long press. The default
      * duration used is the one returned by a call to {@link ViewConfiguration#getLongPressTimeout()}
      * which will return the system defined duration which can be changed in accessibility settings.
@@ -236,6 +252,7 @@ public final class ExtraKeysView extends GridLayout {
     protected int mLongPressCount;
 
     private final List<ButtonPressSession> mButtonSessions = new ArrayList<>();
+    private boolean mMultiTouchObserved;
 
     @Nullable
     private String mDangerKey;
@@ -405,6 +422,81 @@ public final class ExtraKeysView extends GridLayout {
         }
     }
 
+    /**
+     * Configure the pure-horizontal {@code |dx| / |dy|} corridor ratio reserved for a hosting
+     * toolbar pager (e.g. {@code 3.0f} = ±18.4°). Pass {@code <= 0} to disable yielding.
+     */
+    public void setHorizontalSwipeCorridorRatio(float ratio) {
+        mHorizontalSwipeCorridorRatio = (Float.isFinite(ratio) && ratio > 0f) ? ratio : 0f;
+        syncHorizontalSwipeCorridors();
+    }
+
+    /**
+     * Restrict horizontal pager swipe yielding to the bottom row when multiple rows are present.
+     * Single-row and empty matrices remain fully eligible.
+     */
+    public void setHorizontalSwipeBottomRowOnly(boolean bottomRowOnly) {
+        if (mHorizontalSwipeBottomRowOnly == bottomRowOnly) {
+            return;
+        }
+        mHorizontalSwipeBottomRowOnly = bottomRowOnly;
+        syncHorizontalSwipeCorridors();
+    }
+
+    /**
+     * Determine whether a touch starting at view-local coordinates {@code (x, y)} belongs to a
+     * row eligible for horizontal toolbar pager swipes.
+     */
+    public boolean isHorizontalSwipeEligibleAt(float x, float y) {
+        if (!mHorizontalSwipeBottomRowOnly || mMatrixRowCount <= 1 || mButtonSessions.isEmpty()) {
+            return true;
+        }
+        int bottomRowTop = Integer.MAX_VALUE;
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            ButtonPressSession session = mButtonSessions.get(i);
+            ExtraKeyButtonView button = session.buttonView;
+            int left = button.getLeft();
+            int top = button.getTop();
+            int right = button.getRight();
+            int bottom = button.getBottom();
+            if (right > left && bottom > top) {
+                if (session.rowIndex == mMatrixRowCount - 1 && top < bottomRowTop) {
+                    bottomRowTop = top;
+                }
+                if (x >= left && x < right && y >= top && y < bottom) {
+                    return isRowEligibleForHorizontalSwipe(session.rowIndex);
+                }
+            }
+        }
+        if (bottomRowTop != Integer.MAX_VALUE) {
+            return y >= bottomRowTop;
+        }
+        int height = getHeight();
+        if (height <= 0) {
+            return true;
+        }
+        return y >= height * (mMatrixRowCount - 1f) / mMatrixRowCount;
+    }
+
+    private boolean isRowEligibleForHorizontalSwipe(int rowIndex) {
+        if (!mHorizontalSwipeBottomRowOnly || mMatrixRowCount <= 1) {
+            return true;
+        }
+        return rowIndex == mMatrixRowCount - 1;
+    }
+
+    private float getHorizontalCorridorRatioForRow(int rowIndex) {
+        return isRowEligibleForHorizontalSwipe(rowIndex) ? mHorizontalSwipeCorridorRatio : 0f;
+    }
+
+    private void syncHorizontalSwipeCorridors() {
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            ButtonPressSession session = mButtonSessions.get(i);
+            session.swipeTracker.setHorizontalCorridorRatio(getHorizontalCorridorRatioForRow(session.rowIndex));
+        }
+    }
+
+
     /** Get {@link #mLongPressTimeout}. */
     public int getLongPressTimeout() {
         return mLongPressTimeout;
@@ -485,6 +577,7 @@ public final class ExtraKeysView extends GridLayout {
         removeAllViews();
 
         ExtraKeyButton[][] buttons = extraKeysInfo.getMatrix();
+        mMatrixRowCount = buttons.length;
 
         setRowCount(buttons.length);
         setColumnCount(maximumLength(buttons));
@@ -532,7 +625,8 @@ public final class ExtraKeysView extends GridLayout {
                 });
 
                 final ButtonPressSession session = new ButtonPressSession(
-                    button, buttonInfo, new ExtraKeySwipeTracker(swipeEnterPx, swipeExitPx));
+                    button, buttonInfo, row,
+                    new ExtraKeySwipeTracker(swipeEnterPx, swipeExitPx, getHorizontalCorridorRatioForRow(row)));
                 mButtonSessions.add(session);
 
                 button.setOnTouchListener((view, event) -> handleButtonTouch(session, event));
@@ -612,12 +706,23 @@ public final class ExtraKeysView extends GridLayout {
         }
     }
 
+    private int countActiveButtonSessions() {
+        int active = 0;
+        for (int i = 0; i < mButtonSessions.size(); i++) {
+            if (mButtonSessions.get(i).activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                active++;
+            }
+        }
+        return active;
+    }
+
     private boolean handleButtonTouch(@NonNull ButtonPressSession session, @NonNull MotionEvent event) {
         int action = event.getActionMasked();
         switch (action) {
             case MotionEvent.ACTION_DOWN:
                 if (session.activePointerId != MotionEvent.INVALID_POINTER_ID) session.releaseTouchState();
                 session.activePointerId = event.getPointerId(0);
+                if (countActiveButtonSessions() > 1) mMultiTouchObserved = true;
                 session.setCenterHighlighted(true);
                 session.buttonView.setActiveSwipeDirection(null);
                 dismissPopupIfAnchoredTo(session.buttonView);
@@ -646,12 +751,14 @@ public final class ExtraKeysView extends GridLayout {
 
     private void updateButtonTouch(ButtonPressSession session, float x, float y, boolean releasing) {
         ExtraKeyButtonView button = session.buttonView;
-        ExtraKeySwipeTracker.MoveResult move = session.swipeTracker.onMove(x, y, session.primaryButtonInfo);
+        boolean allowHorizontalYield = !mMultiTouchObserved && countActiveButtonSessions() <= 1;
+        ExtraKeySwipeTracker.MoveResult move = session.swipeTracker.onMove(
+            x, y, session.primaryButtonInfo, allowHorizontalYield);
         if (!releasing && move.lockParentIntercept && !session.disallowingParentIntercept) {
             session.disallowingParentIntercept = true;
             syncParentDisallowIntercept();
         }
-        // An unmapped direction leaves center but has a null target.
+        // An unmapped direction or horizontal yield also leaves center, but has a null direction.
         if (!move.directionChanged && move.inCenter == session.centerHighlighted) return;
         if (releasing) {
             if (move.directionChanged && move.activeDirection != null) {
@@ -811,6 +918,7 @@ public final class ExtraKeysView extends GridLayout {
     private final class ButtonPressSession {
         final ExtraKeyButtonView buttonView;
         final ExtraKeyButton primaryButtonInfo;
+        final int rowIndex;
         final ExtraKeySwipeTracker swipeTracker;
 
         int activePointerId = MotionEvent.INVALID_POINTER_ID;
@@ -824,9 +932,11 @@ public final class ExtraKeysView extends GridLayout {
 
         ButtonPressSession(@NonNull ExtraKeyButtonView buttonView,
                            @NonNull ExtraKeyButton primaryButtonInfo,
+                           int rowIndex,
                            @NonNull ExtraKeySwipeTracker swipeTracker) {
             this.buttonView = buttonView;
             this.primaryButtonInfo = primaryButtonInfo;
+            this.rowIndex = rowIndex;
             this.swipeTracker = swipeTracker;
         }
 
@@ -911,6 +1021,9 @@ public final class ExtraKeysView extends GridLayout {
 
         void releaseTouchState() {
             activePointerId = MotionEvent.INVALID_POINTER_ID;
+            if (countActiveButtonSessions() == 0) {
+                mMultiTouchObserved = false;
+            }
             longPressCount = 0;
             releaseTarget();
             swipeTracker.reset();
@@ -1041,7 +1154,7 @@ public final class ExtraKeysView extends GridLayout {
     private boolean hasActiveNonModifierTarget() {
         for (ButtonPressSession session : mButtonSessions) {
             if (session.activePointerId == MotionEvent.INVALID_POINTER_ID || session.heldSpecial != null) continue;
-            // A finger in an unmapped direction has no key target.
+            // A finger in an unmapped direction or the pager corridor has no key target.
             if (session.centerHighlighted || session.swipeTracker.getActiveDirection() != null) return true;
         }
         return false;

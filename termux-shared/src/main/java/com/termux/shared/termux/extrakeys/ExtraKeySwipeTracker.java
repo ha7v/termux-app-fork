@@ -8,7 +8,8 @@ import java.util.Collection;
 /**
  * Pure-Java gesture state machine for a single extra-key button supporting tap + 5 directional
  * swipes (NW, UP, NE, SW, SE) with Manhattan-distance deadzone, return-to-center hysteresis,
- * and nearest-direction snapping around the full circle.
+ * nearest-direction snapping, and an optional pure-horizontal corridor that yields cleanly to a
+ * hosting toolbar pager without flashing sub-key popups or misfiring primary clicks.
  */
 public final class ExtraKeySwipeTracker {
 
@@ -16,6 +17,7 @@ public final class ExtraKeySwipeTracker {
     public enum State {
         IDLE,
         CENTER,
+        HORIZONTAL_YIELD,
         KEY_SWIPE,
         LOCKED_CENTER,
         LOCKED_DIRECTION
@@ -64,6 +66,7 @@ public final class ExtraKeySwipeTracker {
 
     private final float mEnterDistPx;
     private final float mExitDistPx;
+    private float mHorizontalCorridorRatio;
 
     private State mState = State.IDLE;
     private float mDownX;
@@ -77,8 +80,33 @@ public final class ExtraKeySwipeTracker {
      * @param exitDistPx  Manhattan distance below which a gesture returns to center (hysteresis).
      */
     public ExtraKeySwipeTracker(float enterDistPx, float exitDistPx) {
+        this(enterDistPx, exitDistPx, 0f);
+    }
+
+    /**
+     * @param enterDistPx             Manhattan distance ({@code |dx| + |dy|}) required to leave center.
+     * @param exitDistPx              Manhattan distance below which a gesture returns to center.
+     * @param horizontalCorridorRatio {@code |dx| / |dy|} threshold above which leaving center yields
+     *                                to a horizontal toolbar swipe (e.g. {@code 3.0f} = ±18.4°);
+     *                                {@code <= 0} disables the corridor.
+     */
+    public ExtraKeySwipeTracker(float enterDistPx, float exitDistPx, float horizontalCorridorRatio) {
         mEnterDistPx = Math.max(1f, enterDistPx);
         mExitDistPx = Math.max(0f, Math.min(exitDistPx, mEnterDistPx));
+        mHorizontalCorridorRatio = sanitizeCorridorRatio(horizontalCorridorRatio);
+    }
+
+    /** Update the horizontal yield corridor ratio ({@code <= 0} disables yielding). */
+    public void setHorizontalCorridorRatio(float horizontalCorridorRatio) {
+        mHorizontalCorridorRatio = sanitizeCorridorRatio(horizontalCorridorRatio);
+    }
+
+    public float getHorizontalCorridorRatio() {
+        return mHorizontalCorridorRatio;
+    }
+
+    private static float sanitizeCorridorRatio(float ratio) {
+        return (Float.isFinite(ratio) && ratio > 0f) ? ratio : 0f;
     }
 
     /** Begin tracking a press at button-local coordinates {@code (x, y)}. */
@@ -133,6 +161,17 @@ public final class ExtraKeySwipeTracker {
     /** Process a move event at button-local coordinates {@code (x, y)}. */
     @NonNull
     public MoveResult onMove(float x, float y, @NonNull ExtraKeyButton buttonInfo) {
+        return onMove(x, y, buttonInfo, true);
+    }
+
+    /**
+     * Process a move event at button-local coordinates {@code (x, y)}.
+     *
+     * @param allowHorizontalYield {@code true} for single-finger touches when horizontal bar swipes
+     *                             are permitted; {@code false} during multi-touch chording.
+     */
+    @NonNull
+    public MoveResult onMove(float x, float y, @NonNull ExtraKeyButton buttonInfo, boolean allowHorizontalYield) {
         if (mState == State.IDLE || mState == State.LOCKED_CENTER) {
             return new MoveResult(null, false, false, mCommittedToKey, mState == State.LOCKED_CENTER);
         }
@@ -146,14 +185,56 @@ public final class ExtraKeySwipeTracker {
 
         float dx = x - mDownX;
         float dy = y - mDownY;
-        float distance = Math.abs(dx) + Math.abs(dy);
-        float threshold = mState == State.CENTER ? mEnterDistPx : mExitDistPx;
-        boolean inCenter = distance < threshold;
-        ExtraKeyDirection previous = mActiveDirection;
-        mState = inCenter ? State.CENTER : State.KEY_SWIPE;
-        if (!inCenter) mCommittedToKey = true;
-        mActiveDirection = inCenter ? null : resolveDirection(dx, dy, buttonInfo);
+        float absDx = Math.abs(dx);
+        float absDy = Math.abs(dy);
+        float dist = absDx + absDy;
 
+        boolean inHorizontalCorridor = allowHorizontalYield
+            && !mCommittedToKey
+            && mHorizontalCorridorRatio > 0f
+            && absDx > absDy * mHorizontalCorridorRatio;
+
+        ExtraKeyDirection previous = mActiveDirection;
+
+        switch (mState) {
+            case CENTER:
+                if (dist >= mEnterDistPx) {
+                    if (inHorizontalCorridor) {
+                        mState = State.HORIZONTAL_YIELD;
+                        mActiveDirection = null;
+                    } else {
+                        mState = State.KEY_SWIPE;
+                        mCommittedToKey = true;
+                        mActiveDirection = resolveDirection(dx, dy, buttonInfo);
+                    }
+                }
+                break;
+
+            case HORIZONTAL_YIELD:
+                if (!(dist >= mExitDistPx)) {
+                    mState = State.CENTER;
+                    mActiveDirection = null;
+                } else if (!inHorizontalCorridor) {
+                    mState = State.KEY_SWIPE;
+                    mCommittedToKey = true;
+                    mActiveDirection = resolveDirection(dx, dy, buttonInfo);
+                }
+                break;
+
+            case KEY_SWIPE:
+                if (!(dist >= mExitDistPx)) {
+                    mState = State.CENTER;
+                    mActiveDirection = null;
+                } else {
+                    mActiveDirection = resolveDirection(dx, dy, buttonInfo);
+                }
+                break;
+
+            default:
+                break;
+        }
+
+        boolean inCenter = mState == State.CENTER;
         return new MoveResult(
             mActiveDirection,
             mActiveDirection != previous,
@@ -173,7 +254,7 @@ public final class ExtraKeySwipeTracker {
 
     /**
      * Finish tracking on pointer up and return the release outcome (primary click, directional
-     * swipe, or silent cancel if released in an unmapped direction).
+     * swipe, or silent cancel if released in the horizontal corridor or an unmapped direction).
      */
     @NonNull
     public ReleaseResult finish() {
@@ -187,6 +268,7 @@ public final class ExtraKeySwipeTracker {
                 result = new ReleaseResult(false, mActiveDirection);
                 break;
             case IDLE:
+            case HORIZONTAL_YIELD:
             case LOCKED_CENTER:
             default:
                 result = new ReleaseResult(false, null);

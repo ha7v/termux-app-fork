@@ -147,9 +147,7 @@ public interface TerminalViewClient {
     }
 
     /**
-     * Called on release of a single-finger horizontal session swipe, or when a two-finger
-     * horizontal swipe wins arbitration against pinch zoom. Left requests the next session
-     * and right requests the previous session, before any client-side reversal preference.
+     * Called on a two-finger horizontal swipe.
      *
      * @param forward {@code true} to switch to the next session, {@code false} for the previous one.
      */

@@ -1,14 +1,12 @@
 package com.termux.view;
 
 import android.content.Context;
-import android.graphics.Canvas;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.PointerIcon;
-import android.view.VelocityTracker;
 import android.view.ViewConfiguration;
 import android.view.ViewParent;
 import android.widget.Scroller;
@@ -39,13 +37,6 @@ final class TerminalTouchController {
 
     /** Detects a two-finger horizontal swipe for switching sessions (with pinch-zoom arbitration). */
     final MultiFingerSwipeDetector mMultiFingerSwipeDetector;
-
-    final SingleFingerSessionSwipeDetector mSessionSwipeDetector;
-    private final SessionSwipeFeedbackController mSessionSwipeFeedback;
-    private final float mLeftDrawerEdgeGutterPx;
-    private final int mMinFlingVelocity;
-    private final int mMaxFlingVelocity;
-    @Nullable private VelocityTracker mSessionVelocityTracker;
 
     /** Single-finger two-stage hold detector for selection and mouse right-click / drag. */
     final SingleFingerHoldDetector mHoldDetector;
@@ -119,12 +110,6 @@ final class TerminalTouchController {
         Context context = view.getContext();
         ViewConfiguration viewConfiguration = ViewConfiguration.get(context);
         final int touchSlop = viewConfiguration.getScaledTouchSlop();
-        float density = view.getResources().getDisplayMetrics().density;
-        mLeftDrawerEdgeGutterPx = SingleFingerSessionSwipeDetector.LEFT_DRAWER_EDGE_GUTTER_DP * density;
-        mMinFlingVelocity = viewConfiguration.getScaledMinimumFlingVelocity();
-        mMaxFlingVelocity = viewConfiguration.getScaledMaximumFlingVelocity();
-        mSessionSwipeDetector = SingleFingerSessionSwipeDetector.fromDisplayMetrics(density, touchSlop, HOLD_STAGE_1_TIMEOUT_MS);
-        mSessionSwipeFeedback = new SessionSwipeFeedbackController(view);
         // A multi-finger tap allows modest touch slop across every finger, bounded to a short tap window.
         mMultiFingerTapDetector = new MultiFingerTapDetector(touchSlop * 4, 600);
         mMultiFingerSwipeDetector = new MultiFingerSwipeDetector(2, touchSlop * 3, touchSlop * 4,
@@ -144,8 +129,7 @@ final class TerminalTouchController {
 
             @Override
             public boolean onSingleTapUp(MotionEvent event) {
-                if (mView.mEmulator == null || mSessionSwipeDetector.consumedCurrentGesture()
-                    || mHoldDetector.consumedCurrentGesture() || mScrollingWithFinger
+                if (mView.mEmulator == null || mHoldDetector.consumedCurrentGesture() || mScrollingWithFinger
                     || mMultiFingerTapDetector.getMaxPointerCount() >= 2) {
                     return true;
                 }
@@ -167,9 +151,9 @@ final class TerminalTouchController {
             @Override
             public boolean onScroll(MotionEvent e, float distanceX, float distanceY) {
                 if (mView.mEmulator == null) return true;
-                if (mSessionSwipeDetector.shouldSuppressVerticalScroll() || mHoldDetector.consumedCurrentGesture()) return true;
+                if (mHoldDetector.consumedCurrentGesture()) return true;
                 if (e.getPointerCount() == 1 && mMultiFingerTapDetector.getMaxPointerCount() < 2) {
-                    // Immediate vertical drags scroll in every mode.
+                    // Immediate single-finger drag (< 0.45s) scrolls, in every mode.
                     mView.observeViewport(mView.mEmulator);
                     mScrollingWithFinger = true;
                     mMultiFingerTapDetector.onCancel();
@@ -190,11 +174,8 @@ final class TerminalTouchController {
 
             @Override
             public boolean onFling(final MotionEvent e2, float velocityX, float velocityY) {
-                if (mSessionSwipeDetector.consumedCurrentGesture()) return true;
                 cancelFling();
                 if (mView.mEmulator == null || mView.mRenderer == null) return true;
-                // GestureDetector can qualify on X alone; only Y should start vertical inertia.
-                if (Math.abs(velocityY) < mMinFlingVelocity) return true;
                 // A hold gesture or multi-finger gesture must not fling the view.
                 if (mHoldDetector.consumedCurrentGesture() || mMultiFingerTapDetector.getMaxPointerCount() >= 2) return true;
                 mView.observeViewport(mView.mEmulator);
@@ -270,11 +251,9 @@ final class TerminalTouchController {
 
     void onDetached() {
         cancelActiveInteractions(false, false);
-        mSessionSwipeFeedback.onDetachedFromWindow();
     }
 
     private void cancelActiveInteractions(boolean ignoreRemainingTouchStream, boolean sendSyntheticCancel) {
-        resetSessionSwipe();
         mMultiFingerTapDetector.onCancel();
         mMultiFingerSwipeDetector.onCancel();
         mGestureWasSwipe = false;
@@ -340,11 +319,10 @@ final class TerminalTouchController {
     }
 
     /**
-     * Resolve touch ownership before the platform recognizer sees each sample.
+     * Feed the single-finger hold detector and multi-finger tap/swipe detectors.
      *
      * <ul>
-     *   <li>Single finger: swipe horizontally to switch sessions, drag vertically to scroll.
-     *       A ~0.45s hold selects text (or arms mouse right-click / left-drag in TUI
+     *   <li>Single finger: ~0.45s hold selects text (or arms mouse right-click / left-drag in TUI
      *       mouse mode, escalating to Termux selection at ~1.2s).</li>
      *   <li>Two fingers: tap pastes, horizontal swipe switches sessions, pinch zooms font size.</li>
      *   <li>Three fingers: tap opens the session drawer.</li>
@@ -356,7 +334,6 @@ final class TerminalTouchController {
             case MotionEvent.ACTION_DOWN:
                 cancelMousePrimaryGesture();
                 cancelMouseNonPrimaryGesture();
-                beginSessionSwipe(event);
                 mMultiFingerTapDetector.onDown(event.getEventTime(), event.getPointerId(0), event.getX(), event.getY());
                 mMultiFingerSwipeDetector.onDown();
                 mGestureWasSwipe = false;
@@ -370,10 +347,6 @@ final class TerminalTouchController {
                 }
                 break;
             case MotionEvent.ACTION_POINTER_DOWN:
-                boolean wasCaptured = mSessionSwipeDetector.isCaptured();
-                mSessionSwipeDetector.onSecondaryPointerDown();
-                releaseSessionSwipe();
-                if (wasCaptured) mMultiFingerSwipeDetector.onCancel();
                 // Keep the parent (the drawer layout) from cancelling a multi-finger gesture; on some
                 // ROMs its drag helper otherwise sends ACTION_CANCEL as soon as a second finger is
                 // down, which would drop the two/three-finger gesture before it can be recognised.
@@ -398,10 +371,7 @@ final class TerminalTouchController {
                     mMultiFingerTapDetector.onPointerMove(event.getPointerId(i), event.getX(i), event.getY(i));
                 }
                 if (event.getPointerCount() == 1 && mMultiFingerTapDetector.getMaxPointerCount() == 1) {
-                    if (!mHoldDetector.consumedCurrentGesture()) updateSessionSwipe(event);
-                    if (!mSessionSwipeDetector.consumedCurrentGesture()) {
-                        handleHoldAction(mHoldDetector.onMove(event.getX(), event.getY()));
-                    }
+                    handleHoldAction(mHoldDetector.onMove(event.getX(), event.getY()));
                 } else if (event.getPointerCount() == 2) {
                     handleTwoFingerMotion(event);
                 }
@@ -425,7 +395,6 @@ final class TerminalTouchController {
             case MotionEvent.ACTION_UP:
                 mMultiFingerTapDetector.onPointerMove(event.getPointerId(0), event.getX(), event.getY());
                 stopHoldTimersAndAutoScroll();
-                if (finishSessionSwipe(event)) break;
                 if (mMultiFingerTapDetector.getMaxPointerCount() == 1) {
                     handleHoldAction(mHoldDetector.onUp(event.getX(), event.getY()));
                     mMultiFingerTapDetector.onCancel();
@@ -446,8 +415,8 @@ final class TerminalTouchController {
                 if (TerminalView.TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mView.mClient.logInfo(TerminalView.LOG_TAG, "touch cancelled");
                 }
-                stopScrollingAndFling();
-                resetSessionSwipe();
+                mScrollingWithFinger = false;
+                cancelFling();
                 mMultiFingerTapDetector.onCancel();
                 mMultiFingerSwipeDetector.onCancel();
                 cancelSingleFingerHold(true);
@@ -455,89 +424,6 @@ final class TerminalTouchController {
                 requestParentDisallowIntercept(false);
                 break;
         }
-    }
-
-    private void beginSessionSwipe(MotionEvent event) {
-        releaseSessionSwipe();
-        // Leave the drawer's edge alone, even when the first move is a large horizontal jump.
-        boolean allowSwipe = !mView.isSelectingText() && event.getX() >= mLeftDrawerEdgeGutterPx;
-        mSessionSwipeDetector.onDown(allowSwipe, event.getPointerId(0), event.getEventTime(), event.getX(), event.getY());
-        if (mSessionSwipeDetector.isActive()) {
-            mSessionVelocityTracker = VelocityTracker.obtain();
-            mSessionVelocityTracker.addMovement(event);
-        }
-    }
-
-    private void updateSessionSwipe(MotionEvent event) {
-        if (!mSessionSwipeDetector.isActive()) return;
-        if (mSessionVelocityTracker != null) mSessionVelocityTracker.addMovement(event);
-        int id = event.getPointerId(0);
-        float x = event.getX(), y = event.getY();
-        boolean wasCaptured = mSessionSwipeDetector.isCaptured();
-        SingleFingerSessionSwipeDetector.MoveEvent move = wasCaptured
-            ? mSessionSwipeDetector.onCapturedMove(id, x, y, mView.getWidth())
-            : mSessionSwipeDetector.onPendingMove(id, event.getEventTime(), x, y, mView.getWidth());
-        if (!mSessionSwipeDetector.isActive()) {
-            releaseSessionSwipe();
-            return;
-        }
-        if (!mSessionSwipeDetector.isCaptured()) return;
-        if (!wasCaptured) {
-            stopScrollingAndFling();
-            cancelSingleFingerHold(true);
-            mMultiFingerTapDetector.onCancel();
-            requestParentDisallowIntercept(true);
-        }
-        mSessionSwipeFeedback.onMove(move, mSessionSwipeDetector.computeEdgePullFraction(), y);
-    }
-
-    /** Return ownership even on spring-back or when the callback synchronously replaces the session. */
-    private boolean finishSessionSwipe(MotionEvent event) {
-        boolean wasCaptured = mSessionSwipeDetector.isCaptured();
-        float velocityX = 0f;
-        if (mSessionSwipeDetector.isActive() && mSessionVelocityTracker != null) {
-            mSessionVelocityTracker.addMovement(event);
-            mSessionVelocityTracker.computeCurrentVelocity(1000, mMaxFlingVelocity);
-            velocityX = mSessionVelocityTracker.getXVelocity(mSessionSwipeDetector.getActivePointerId());
-            // VelocityTracker ignores UP coordinates. A DOWN-to-UP flick has no MOVE to measure.
-            if (!wasCaptured && velocityX == 0f) {
-                velocityX = mSessionSwipeDetector.averageVelocityX(event.getEventTime(), event.getX());
-            }
-        }
-        releaseSessionSwipe();
-        SingleFingerSessionSwipeDetector.ReleaseAction action = mSessionSwipeDetector.onUp(
-            event.getPointerId(0), event.getEventTime(), event.getX(), event.getY(), velocityX, mView.getWidth());
-        boolean consumed = mSessionSwipeDetector.consumedCurrentGesture();
-        if (wasCaptured || consumed) requestParentDisallowIntercept(false);
-        if (action != SingleFingerSessionSwipeDetector.ReleaseAction.SPRING_BACK) {
-            mView.mClient.onSessionSwipe(action == SingleFingerSessionSwipeDetector.ReleaseAction.SWITCH_NEXT_SESSION);
-        }
-        return consumed;
-    }
-
-    private void releaseSessionSwipe() {
-        mSessionSwipeFeedback.releaseStretchEdges();
-        if (mSessionVelocityTracker != null) {
-            mSessionVelocityTracker.recycle();
-            mSessionVelocityTracker = null;
-        }
-    }
-
-    private void resetSessionSwipe() {
-        mSessionSwipeDetector.reset();
-        releaseSessionSwipe();
-    }
-
-    void drawEdgeEffects(Canvas canvas) {
-        mSessionSwipeFeedback.drawStretchEdges(canvas);
-    }
-
-    float getLastStartEdgePull() {
-        return mSessionSwipeFeedback.getLastStartPull();
-    }
-
-    float getLastEndEdgePull() {
-        return mSessionSwipeFeedback.getLastEndPull();
     }
 
     private void handleTwoFingerMotion(MotionEvent event) {
@@ -561,12 +447,7 @@ final class TerminalTouchController {
 
     private void onHoldStage1Timeout() {
         if (mView.mEmulator == null) return;
-        SingleFingerHoldDetector.Action action = mHoldDetector.onStage1Timeout();
-        if (action != SingleFingerHoldDetector.Action.NONE) {
-            mSessionSwipeDetector.onHoldTriggered();
-            releaseSessionSwipe();
-        }
-        handleHoldAction(action);
+        handleHoldAction(mHoldDetector.onStage1Timeout());
     }
 
     private void onHoldStage2Timeout() {
@@ -1024,14 +905,6 @@ final class TerminalTouchController {
         }
 
         updateTouchGestures(event);
-        // A session swipe can synchronously attach a different session and send synthetic CANCEL.
-        if (mIgnoreCurrentTouchStream) {
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                mIgnoreCurrentTouchStream = false;
-                requestParentDisallowIntercept(false);
-            }
-            return true;
-        }
 
         if (mView.isSelectingText()) {
             mView.updateFloatingToolbarVisibility(event);
