@@ -728,9 +728,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         terminalToolbarViewPager.setAdapter(new TerminalToolbarViewPager.PageAdapter(this, savedTextInput));
         terminalToolbarViewPager.addOnPageChangeListener(new TerminalToolbarViewPager.OnPageChangeListener(this, terminalToolbarViewPager));
-        if (mTermuxTerminalViewClient != null) {
-            terminalToolbarViewPager.setOnSessionSwipeListener(mTermuxTerminalViewClient::onSessionSwipe);
-        }
     }
 
     private void setTerminalToolbarHeight() {
@@ -753,21 +750,40 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         terminalToolbarViewPager.setVisibility(showNow ? View.VISIBLE : View.GONE);
         if (terminalToolbarViewPager.getCurrentItem() == 1) {
             if (showNow) {
-                // Ensure the text input view can accept the IME and receives focus when revealed.
-                KeyboardUtils.clearDisableSoftKeyboardFlags(this);
-                if (mTermuxTerminalViewClient != null) {
-                    mTermuxTerminalViewClient.cancelPendingShowSoftKeyboard();
-                }
-                View textInput = findViewById(R.id.terminal_toolbar_text_input);
-                if (textInput != null) {
-                    textInput.requestFocus();
-                }
+                focusTerminalToolbarTextInput(terminalToolbarViewPager);
             } else if (mTermuxTerminalViewClient != null) {
                 // Hiding page 1 returns focus to the terminal view; re-apply soft-keyboard disable flags if configured.
                 mTermuxTerminalViewClient.onTerminalViewSelected();
             }
         }
         updateEdgeGestureExclusion();
+    }
+
+    /** Switch between extra keys and the draft, revealing a hidden toolbar directly on the draft. */
+    public boolean toggleTerminalToolbarTextInput() {
+        TerminalToolbarViewPager pager = getTerminalToolbarViewPager();
+        if (pager == null || pager.getAdapter() == null) return false;
+        if (pager.getVisibility() == View.VISIBLE) {
+            pager.setCurrentItem(pager.getCurrentItem() == 0 ? 1 : 0, true);
+        } else {
+            if (!mPreferences.shouldShowTerminalToolbar()) mPreferences.setShowTerminalToolbar(true);
+            pager.setVisibility(View.VISIBLE);
+            if (pager.getCurrentItem() != 1) {
+                pager.setCurrentItem(1, false);
+            } else {
+                // No page change callback when revealing an already selected draft.
+                focusTerminalToolbarTextInput(pager);
+            }
+            updateEdgeGestureExclusion();
+        }
+        return true;
+    }
+
+    private void focusTerminalToolbarTextInput(TerminalToolbarViewPager pager) {
+        KeyboardUtils.clearDisableSoftKeyboardFlags(this);
+        if (mTermuxTerminalViewClient != null) mTermuxTerminalViewClient.cancelPendingShowSoftKeyboard();
+        View textInput = pager.findViewById(R.id.terminal_toolbar_text_input);
+        if (textInput != null) textInput.requestFocus();
     }
 
     private void saveTerminalToolbarTextInput(Bundle savedInstanceState) {
@@ -864,7 +880,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getAction() == KeyEvent.ACTION_DOWN) dismissSessionToast();
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            dismissSessionToast();
+            View focus = getCurrentFocus();
+            if (focus != null && focus.getId() == R.id.terminal_toolbar_text_input && isTerminalToolbarTextInputViewSelected()
+                && mTermuxTerminalViewClient != null && mTermuxTerminalViewClient.onToolbarTextInputKeyDown(event)) {
+                return true;
+            }
+        }
         return super.dispatchKeyEvent(event);
     }
 

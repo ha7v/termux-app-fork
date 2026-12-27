@@ -135,6 +135,8 @@ public class TermuxTerminalExtraKeys extends TerminalExtraKeys {
         switch (key) {
             case "KEYBOARD":
                 return TermuxPropertyConstants.ACTION_SHORTCUT_TOGGLE_KEYBOARD;
+            case "TEXT_INPUT":
+                return TermuxPropertyConstants.ACTION_SHORTCUT_TOGGLE_TEXT_INPUT;
             case "DRAWER":
                 return TermuxPropertyConstants.ACTION_SHORTCUT_TOGGLE_DRAWER;
             case "PASTE":

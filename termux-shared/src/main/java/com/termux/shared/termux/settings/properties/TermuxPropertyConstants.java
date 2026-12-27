@@ -312,6 +312,7 @@ public final class TermuxPropertyConstants {
     public static final String KEY_SHORTCUT_CONTEXT_MENU = "shortcut.context-menu";
     public static final String KEY_SHORTCUT_SCROLL_TOP = "shortcut.scroll-top";
     public static final String KEY_SHORTCUT_SCROLL_BOTTOM = "shortcut.scroll-bottom";
+    public static final String KEY_SHORTCUT_TOGGLE_TEXT_INPUT = "shortcut.toggle-text-input";
 
     public static final int ACTION_SHORTCUT_CREATE_SESSION = 1;
     public static final int ACTION_SHORTCUT_NEXT_SESSION = 2;
@@ -337,6 +338,7 @@ public final class TermuxPropertyConstants {
     public static final int ACTION_SHORTCUT_CONTEXT_MENU = 22;
     public static final int ACTION_SHORTCUT_SCROLL_TOP = 23;
     public static final int ACTION_SHORTCUT_SCROLL_BOTTOM = 24;
+    public static final int ACTION_SHORTCUT_TOGGLE_TEXT_INPUT = 25;
 
     /** Defines the bidirectional map for shortcut property keys and their internal actions */
     public static final ImmutableBiMap<String, Integer> MAP_SESSION_SHORTCUTS =
@@ -365,6 +367,7 @@ public final class TermuxPropertyConstants {
             .put(KEY_SHORTCUT_CONTEXT_MENU, ACTION_SHORTCUT_CONTEXT_MENU)
             .put(KEY_SHORTCUT_SCROLL_TOP, ACTION_SHORTCUT_SCROLL_TOP)
             .put(KEY_SHORTCUT_SCROLL_BOTTOM, ACTION_SHORTCUT_SCROLL_BOTTOM)
+            .put(KEY_SHORTCUT_TOGGLE_TEXT_INPUT, ACTION_SHORTCUT_TOGGLE_TEXT_INPUT)
             .build();
 
 
@@ -516,6 +519,7 @@ public final class TermuxPropertyConstants {
         KEY_SHORTCUT_CONTEXT_MENU,
         KEY_SHORTCUT_SCROLL_TOP,
         KEY_SHORTCUT_SCROLL_BOTTOM,
+        KEY_SHORTCUT_TOGGLE_TEXT_INPUT,
 
         /* String */
         KEY_BACK_KEY_BEHAVIOUR,

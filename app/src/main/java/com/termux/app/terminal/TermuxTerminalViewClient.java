@@ -32,6 +32,7 @@ import com.termux.shared.activities.ReportActivity;
 import com.termux.shared.models.ReportInfo;
 import com.termux.app.models.UserAction;
 import com.termux.app.terminal.io.KeyboardShortcut;
+import com.termux.app.terminal.io.TerminalToolbarViewPager;
 import com.termux.shared.termux.settings.properties.ShortcutKeySpec;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.shared.termux.settings.preferences.TermuxAppSharedPreferences;
@@ -457,6 +458,12 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
             KeyboardShortcut matched = findMatchingShortcutForKeyEvent(keyCode, e, effCtrl, effAlt, effShift);
             if (matched != null) {
+                if (matched.shortcutAction == TermuxPropertyConstants.ACTION_SHORTCUT_TOGGLE_TEXT_INPUT
+                    && e.getRepeatCount() != 0) {
+                    // The initial press may have returned focus here from the draft.
+                    TerminalToolbarViewPager pager = mActivity.getTerminalToolbarViewPager();
+                    return pager != null && pager.getAdapter() != null;
+                }
                 if (performShortcutAction(matched.shortcutAction, currentSession)) {
                     consumeExtraKeysModifiersIfNeeded(eventCtrl, eventAlt, eventShift, effCtrl, effAlt, effShift);
                     return true;
@@ -825,6 +832,14 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         }
     }
 
+    /** The focused draft bypasses TerminalView. Only its own toggle may preempt EditText. */
+    public boolean onToolbarTextInputKeyDown(KeyEvent event) {
+        KeyboardShortcut matched = findMatchingShortcutForKeyEvent(event.getKeyCode(), event,
+            event.isCtrlPressed(), event.isAltPressed(), event.isShiftPressed());
+        return matched != null && matched.shortcutAction == TermuxPropertyConstants.ACTION_SHORTCUT_TOGGLE_TEXT_INPUT
+            && (event.getRepeatCount() != 0 || performShortcutAction(matched.shortcutAction, null));
+    }
+
     @Nullable
     private KeyboardShortcut findMatchingShortcutForKeyEvent(int keyCode, KeyEvent e,
                                                              boolean ctrl, boolean alt, boolean shift) {
@@ -919,6 +934,8 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             case TermuxPropertyConstants.ACTION_SHORTCUT_TOGGLE_KEYBOARD:
                 onToggleSoftKeyboardRequest();
                 return true;
+            case TermuxPropertyConstants.ACTION_SHORTCUT_TOGGLE_TEXT_INPUT:
+                return mActivity.toggleTerminalToolbarTextInput();
             case TermuxPropertyConstants.ACTION_SHORTCUT_TOGGLE_DRAWER: {
                 DrawerLayout drawer = mActivity.getDrawer();
                 if (drawer != null) {

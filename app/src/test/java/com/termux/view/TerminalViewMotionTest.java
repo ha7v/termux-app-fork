@@ -2,19 +2,25 @@ package com.termux.view;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.app.Application;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.SystemClock;
+import android.provider.Settings;
+import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 
 import com.termux.shared.termux.extrakeys.ExtraKeyButtonView;
 import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
@@ -33,10 +39,17 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowView;
 
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 @RunWith(RobolectricTestRunner.class)
@@ -172,7 +185,8 @@ public class TerminalViewMotionTest {
     }
 
     private static final class GestureClient extends TermuxTerminalViewClientBase {
-        int taps, modifiedChecks, swipes, scales;
+        int taps, modifiedChecks, swipes, scales, drawerTaps;
+        boolean lastForward;
         boolean consumeModified;
 
         @Override public void onSingleTapUp(MotionEvent event) {
@@ -186,7 +200,13 @@ public class TerminalViewMotionTest {
         }
 
         @Override public boolean onSessionSwipe(boolean forward) {
+            lastForward = forward;
             swipes++;
+            return true;
+        }
+
+        @Override public boolean onThreeFingerTap() {
+            drawerTaps++;
             return true;
         }
 
@@ -196,6 +216,33 @@ public class TerminalViewMotionTest {
             scales++;
             if (scale > maxScale) maxScale = scale;
             return scale;
+        }
+    }
+
+    @Implements(View.class)
+    public static class RecordingHaptics extends ShadowView {
+        final List<Integer> haptics = new ArrayList<>();
+        boolean acceptsTick = true;
+
+        @Implementation
+        @Override protected boolean performHapticFeedback(int feedbackConstant) {
+            haptics.add(feedbackConstant);
+            return acceptsTick || feedbackConstant != HapticFeedbackConstants.CLOCK_TICK;
+        }
+    }
+
+    private static final class TouchParent extends FrameLayout {
+        int interceptLocks;
+        boolean disallowed;
+
+        TouchParent(Activity activity) {
+            super(activity);
+        }
+
+        @Override public void requestDisallowInterceptTouchEvent(boolean disallow) {
+            if (disallow) interceptLocks++;
+            disallowed = disallow;
+            super.requestDisallowInterceptTouchEvent(disallow);
         }
     }
 
@@ -223,7 +270,9 @@ public class TerminalViewMotionTest {
         // Attach while view is 0x0 so updateSize() skips JNI, then lay out to match 40x20.
         view.attachSession(session);
         view.mEmulator = emulator;
-        activity.setContentView(view, new ViewGroup.LayoutParams(400, 400));
+        TouchParent parent = new TouchParent(activity);
+        parent.addView(view, new FrameLayout.LayoutParams(400, 400));
+        activity.setContentView(parent, new ViewGroup.LayoutParams(400, 400));
         view.measure(
             View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY));
@@ -252,6 +301,372 @@ public class TerminalViewMotionTest {
         } finally {
             event.recycle();
         }
+    }
+
+    private static void finger(TerminalView view, long down, long elapsed, int action, float x, float y) {
+        sendMultiTouch(view, down, down + elapsed, action, new int[]{0}, new float[][]{{x, y}});
+    }
+
+    private static void emit(TerminalView view, String output) {
+        byte[] bytes = output.getBytes(StandardCharsets.UTF_8);
+        view.mEmulator.append(bytes, bytes.length);
+        view.onScreenUpdated();
+    }
+
+    private static void assertSwipeReleased(TerminalView view, GestureClient client) {
+        TerminalTouchController touch = view.mTouchController;
+        assertFalse(touch.mSessionSwipeDetector.isActive());
+        assertTrue(touch.mSessionSwipeDetector.consumedCurrentGesture());
+        assertEquals(0f, touch.getLastStartEdgePull(), 0f);
+        assertEquals(0f, touch.getLastEndEdgePull(), 0f);
+        assertEquals(0, view.getScrollX());
+        assertFalse(((TouchParent) view.getParent()).disallowed);
+        assertNull(touch.mFlingRunnable);
+        assertFalse(touch.isScrollingOrFlinging());
+        assertEquals(0, client.modifiedChecks);
+        assertEquals(0, client.taps);
+    }
+
+    @Test
+    @Config(sdk = {28, 33}, shadows = RecordingHaptics.class)
+    public void singleFingerThumbArcsStretchOppositeEdgesAndSwitchOnlyOnUpWithoutScrolling() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        Settings.System.putInt(view.getContext().getContentResolver(), Settings.System.HAPTIC_FEEDBACK_ENABLED, 1);
+        emit(view, "\033[40S");
+        view.setTopRow(-8);
+        assertEquals(-8, view.mTopRow);
+        TerminalTouchController touch = view.mTouchController;
+        TouchParent parent = (TouchParent) view.getParent();
+        Canvas canvas = new Canvas(Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888));
+        RecordingHaptics feedback = Shadow.extract(view);
+        float previousPull = 0f;
+        for (int sign : new int[]{1, -1}) {
+            int before = client.swipes;
+            long down = SystemClock.uptimeMillis();
+            finger(view, down, 0, MotionEvent.ACTION_DOWN, 200, 120);
+            finger(view, down, 16, MotionEvent.ACTION_MOVE, 200 + sign * 12, 124);
+            assertFalse(touch.isScrollingOrFlinging());
+            assertFalse(parent.disallowed);
+            finger(view, down, 32, MotionEvent.ACTION_MOVE, 200 + sign * 32, 132);
+            assertTrue(parent.disallowed);
+            assertEquals(before + 1, parent.interceptLocks);
+            assertTrue(feedback.haptics.isEmpty());
+            finger(view, down, 48, MotionEvent.ACTION_MOVE, 200 + sign * 75, 147);
+            float pull = sign > 0 ? touch.getLastStartEdgePull() : touch.getLastEndEdgePull();
+            assertTrue(pull > 0f);
+            assertEquals(0f, sign > 0 ? touch.getLastEndEdgePull() : touch.getLastStartEdgePull(), 0f);
+            if (sign < 0) assertEquals(previousPull, pull, 0f);
+            previousPull = pull;
+            view.draw(canvas);
+            assertEquals(0, view.getScrollX());
+            assertEquals(-8, view.mTopRow);
+            assertEquals(before, client.swipes);
+            finger(view, down, 64, MotionEvent.ACTION_MOVE, 200 + sign * 96, 155);
+            assertEquals(Arrays.asList(HapticFeedbackConstants.CLOCK_TICK), feedback.haptics);
+            finger(view, down, 80, MotionEvent.ACTION_UP, 200 + sign * 100, 156);
+            assertEquals(before + 1, client.swipes);
+            assertEquals(sign < 0, client.lastForward);
+            assertSwipeReleased(view, client);
+            ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+            assertEquals(-8, view.mTopRow);
+            assertFalse(view.isSelectingText());
+            feedback.haptics.clear();
+        }
+    }
+
+    @Test
+    public void upAloneCanSwitchSessionsWithoutTappingOrClickingTheTui() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        long down = SystemClock.uptimeMillis();
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 200, 120);
+        finger(view, down, 16, MotionEvent.ACTION_UP, 256, 124);
+        assertEquals(1, client.swipes);
+        assertFalse(client.lastForward);
+        assertSwipeReleased(view, client);
+
+        emit(view, "\033[?1000h\033[?1006h");
+        assertTrue(view.mEmulator.isMouseTrackingActive());
+        // At 48dp the flick needs velocity, even when DOWN and UP are the only samples.
+        down += 100;
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 200, 120);
+        finger(view, down, 16, MotionEvent.ACTION_UP, 152, 124);
+        assertEquals("", TerminalViewTestSession.drain(view.mTermSession));
+        assertEquals(2, client.swipes);
+        assertTrue(client.lastForward);
+        assertSwipeReleased(view, client);
+
+        // The same distance below 400dp/s springs back, but still owns the tap.
+        down += 100;
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 200, 120);
+        finger(view, down, 121, MotionEvent.ACTION_UP, 152, 124);
+        assertEquals(2, client.swipes);
+        assertSwipeReleased(view, client);
+        assertEquals("", TerminalViewTestSession.drain(view.mTermSession));
+    }
+
+    @Test
+    public void pendingHorizontalMotionOwnsLiftWithoutFlingingOrSwallowingRealTaps() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        emit(view, "\033[?1049h");
+        int slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
+        // Stay above tap slop but below capture (at least 1.5 times slop).
+        float x = 200 + slop * 1.25f;
+        long down = SystemClock.uptimeMillis();
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 200, 120);
+        finger(view, down, 16, MotionEvent.ACTION_MOVE, x, 124);
+        assertFalse(view.mTouchController.mSessionSwipeDetector.isCaptured());
+        assertTrue(view.mTouchController.mSessionSwipeDetector.shouldSuppressVerticalScroll());
+        assertFalse(view.mTouchController.isScrollingOrFlinging());
+        finger(view, down, 20, MotionEvent.ACTION_UP, x, 124);
+        assertSwipeReleased(view, client);
+        assertEquals(0, client.swipes);
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertEquals("", TerminalViewTestSession.drain(view.mTermSession));
+
+        down = SystemClock.uptimeMillis();
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 200, 120);
+        finger(view, down, 16, MotionEvent.ACTION_MOVE, 188, 118);
+        finger(view, down, 32, MotionEvent.ACTION_UP, 152, 115);
+        assertEquals(1, client.swipes);
+        assertSwipeReleased(view, client);
+
+        down += 100;
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 200, 120);
+        finger(view, down, 16, MotionEvent.ACTION_UP, 200 + slop, 120);
+        assertSwipeReleased(view, client);
+        down += 100;
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 200, 120);
+        finger(view, down, 16, MotionEvent.ACTION_UP, 200 + slop - 1, 120);
+        assertEquals(1, client.taps);
+        assertEquals(1, client.swipes);
+    }
+
+    @Test
+    public void alternateScreenGetsNoArrowsOrTrailingTapOnSpringBackFlickOrUnchangedSession() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        emit(view, "\033[?1049h");
+        assertTrue(view.mEmulator.isAlternateBufferActive());
+        for (int dx : new int[]{42, 52, 100}) {
+            long down = SystemClock.uptimeMillis();
+            finger(view, down, 0, MotionEvent.ACTION_DOWN, 220, 150);
+            finger(view, down, 10, MotionEvent.ACTION_MOVE, 208, 154);
+            assertFalse(view.mTouchController.isScrollingOrFlinging());
+            finger(view, down, 20, MotionEvent.ACTION_MOVE, 190, 161);
+            finger(view, down, 30, MotionEvent.ACTION_MOVE, 220 - dx, 150 + dx * 0.36f);
+            finger(view, down, 35, MotionEvent.ACTION_UP, 220 - dx, 150 + dx * 0.36f);
+            assertEquals(dx == 42 ? 0 : dx == 52 ? 1 : 2, client.swipes);
+            assertSwipeReleased(view, client);
+            // Exercise both possible platform callbacks after the real UP. No attachSession()
+            // occurs in this fixture, so no synthetic CANCEL can mask a leaked callback.
+            MotionEvent up = MotionEvent.obtain(down, down + 35, MotionEvent.ACTION_UP, 200, 180, 0);
+            try {
+                GestureAndScaleRecognizer.Listener listener = view.mTouchController.mGestureRecognizer.mListener;
+                assertTrue(listener.onSingleTapUp(up));
+                assertTrue(listener.onFling(up, -1200f, 450f));
+            } finally {
+                up.recycle();
+            }
+            assertSwipeReleased(view, client);
+            ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+            assertEquals("", TerminalViewTestSession.drain(view.mTermSession));
+        }
+        tap(view, 120f, 180f);
+        assertEquals(1, client.taps);
+    }
+
+    @Test
+    public void leftDrawerGutterDoesNotLockParentAndVerticalStartKeepsScrollingThroughDrift() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        TouchParent parent = (TouchParent) view.getParent();
+        long down = SystemClock.uptimeMillis();
+        // X alone qualifies for a fling. Y is stationary or drifting by just ±25px/s.
+        for (int dy : new int[]{0, -1, 1}) {
+            finger(view, down, 0, MotionEvent.ACTION_DOWN, 23, 100);
+            finger(view, down, 20, MotionEvent.ACTION_MOVE, 200, 100 + dy * 0.5f);
+            assertEquals(0, parent.interceptLocks);
+            assertEquals(0f, view.mTouchController.getLastStartEdgePull(), 0f);
+            finger(view, down, 40, MotionEvent.ACTION_UP, 250, 100 + dy);
+            assertEquals(0, client.swipes);
+            assertFalse(view.mTouchController.mSessionSwipeDetector.consumedCurrentGesture());
+            assertNull(view.mTouchController.mFlingRunnable);
+            down += 100;
+        }
+
+        emit(view, "\033[40S");
+        assertEquals("A horizontal edge flick must not hold the viewport against new output", 0, view.mTopRow);
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 80, 100);
+        finger(view, down, 20, MotionEvent.ACTION_MOVE, 80, 160);
+        int firstTop = view.mTopRow;
+        assertTrue(firstTop < 0);
+        assertFalse(view.mTouchController.mSessionSwipeDetector.isActive());
+        finger(view, down, 80, MotionEvent.ACTION_MOVE, 350, 210);
+        assertTrue("Vertical drag stopped at " + firstTop + " -> " + view.mTopRow + ", history="
+            + view.mEmulator.getScreen().getActiveTranscriptRows() + ", spacing=" + view.mRenderer.mFontLineSpacing,
+            view.mTopRow < firstTop);
+        finger(view, down, 180, MotionEvent.ACTION_UP, 360, 210);
+        assertEquals(0, parent.interceptLocks);
+        assertEquals(0, client.swipes);
+
+        down += 300;
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 24, 100);
+        finger(view, down, 20, MotionEvent.ACTION_MOVE, 150, 100);
+        assertEquals(1, parent.interceptLocks);
+        finger(view, down, 40, MotionEvent.ACTION_UP, 160, 100);
+        assertEquals(1, client.swipes);
+    }
+
+    @Test
+    public void addingSecondFingerAfterCaptureCancelsBothSwipesWithoutBreakingFreshMultiTouch() throws Exception {
+        PasteCountingSessionClient session = new PasteCountingSessionClient();
+        TerminalView view = createAttachedTouchView(session);
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        long down = SystemClock.uptimeMillis();
+        int second = 1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        int third = 2 << MotionEvent.ACTION_POINTER_INDEX_SHIFT;
+        int[] both = {0, 1};
+        float[][] start = {{100, 100}, {300, 100}};
+        float[][] moved = {{160, 100}, {360, 100}};
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 180, 100);
+        finger(view, down, 16, MotionEvent.ACTION_MOVE, 100, 100);
+        assertTrue(view.mTouchController.getLastEndEdgePull() > 0f);
+        sendMultiTouch(view, down, down + 25, MotionEvent.ACTION_POINTER_DOWN | second, both, start);
+        assertEquals(0f, view.mTouchController.getLastEndEdgePull(), 0f);
+        sendMultiTouch(view, down, down + 40, MotionEvent.ACTION_MOVE, both, moved);
+        sendMultiTouch(view, down, down + 60, MotionEvent.ACTION_POINTER_UP | second, both, moved);
+        finger(view, down, 80, MotionEvent.ACTION_UP, 160, 100);
+        assertSwipeReleased(view, client);
+        assertEquals(0, client.swipes);
+        assertEquals(0, session.pasteRequests);
+        twoFingerGesture(view, start);
+        twoFingerGesture(view, moved);
+        assertEquals(1, session.pasteRequests);
+        assertEquals(1, client.swipes);
+
+        down += 200;
+        int[] three = {0, 1, 2};
+        float[][] all = {{100, 100}, {300, 100}, {200, 200}};
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 100, 100);
+        sendMultiTouch(view, down, down + 10, MotionEvent.ACTION_POINTER_DOWN | second, both, start);
+        sendMultiTouch(view, down, down + 20, MotionEvent.ACTION_POINTER_DOWN | third, three, all);
+        sendMultiTouch(view, down, down + 30, MotionEvent.ACTION_POINTER_UP | third, three, all);
+        sendMultiTouch(view, down, down + 40, MotionEvent.ACTION_POINTER_UP | second, both, start);
+        finger(view, down, 50, MotionEvent.ACTION_UP, 100, 100);
+        assertEquals(1, client.drawerTaps);
+    }
+
+    @Test
+    public void mouseHoldOwnsHorizontalDragAfterStageOneIncludingPressAndReleaseFrames() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        Field width = TerminalRenderer.class.getDeclaredField("mFontWidth");
+        width.setAccessible(true);
+        width.setFloat(view.mRenderer, 10f);
+        emit(view, "\033[?1002h\033[?1006h");
+        float y = view.mRenderer.mFontLineSpacingAndAscent + 0.5f * view.mRenderer.getFontLineSpacing();
+        long down = SystemClock.uptimeMillis();
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 45, y);
+        assertTrue(view.mTouchController.mSessionSwipeDetector.isActive());
+        ShadowLooper.idleMainLooper(450, TimeUnit.MILLISECONDS);
+        assertTrue(view.mTouchController.mHoldDetector.consumedCurrentGesture());
+        assertFalse(view.mTouchController.mSessionSwipeDetector.isActive());
+        finger(view, down, 480, MotionEvent.ACTION_MOVE, 145, y);
+        finger(view, down, 500, MotionEvent.ACTION_MOVE, 215, y);
+        finger(view, down, 520, MotionEvent.ACTION_UP, 225, y);
+        assertEquals("\033[<0;5;1M\033[<32;15;1M\033[<32;22;1M\033[<0;23;1m", TerminalViewTestSession.drain(view.mTermSession));
+        assertEquals(0, client.swipes);
+        assertEquals(0f, view.mTouchController.getLastStartEdgePull(), 0f);
+        assertNull(view.mTouchController.mFlingRunnable);
+    }
+
+    @Test
+    @Config(shadows = RecordingHaptics.class)
+    public void detentRespectsHapticSettingAndFallsBackOnlyWhenClockTickFails() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        RecordingHaptics feedback = Shadow.extract(view);
+        feedback.acceptsTick = false;
+        view.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        for (int enabled : new int[]{0, 1}) {
+            Settings.System.putInt(view.getContext().getContentResolver(), Settings.System.HAPTIC_FEEDBACK_ENABLED, enabled);
+            long down = SystemClock.uptimeMillis();
+            finger(view, down, 0, MotionEvent.ACTION_DOWN, 100, 120);
+            finger(view, down, 20, MotionEvent.ACTION_MOVE, 170, 120);
+            assertEquals(0f, view.mTouchController.getLastStartEdgePull(), 0f);
+            finger(view, down, 40, MotionEvent.ACTION_CANCEL, 170, 120);
+            if (enabled == 0) assertTrue(feedback.haptics.isEmpty());
+        }
+        assertEquals(Arrays.asList(HapticFeedbackConstants.CLOCK_TICK, HapticFeedbackConstants.KEYBOARD_TAP), feedback.haptics);
+    }
+
+    @Test
+    public void synchronousSessionSwitchReleasesParentAndDoesNotForwardUpToNewTui() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        TerminalSession next = TerminalViewTestSession.create(40, 20);
+        byte[] mode = "\033[?1000h\033[?1006h".getBytes(StandardCharsets.UTF_8);
+        next.getEmulator().append(mode, mode.length);
+        view.setTerminalViewClient(new TermuxTerminalViewClientBase() {
+            @Override public boolean onSessionSwipe(boolean forward) {
+                assertTrue(forward);
+                assertFalse(((TouchParent) view.getParent()).disallowed);
+                assertEquals(0f, view.mTouchController.getLastEndEdgePull(), 0f);
+                return view.attachSession(next);
+            }
+        });
+        long down = SystemClock.uptimeMillis();
+        finger(view, down, 0, MotionEvent.ACTION_DOWN, 220, 150);
+        finger(view, down, 16, MotionEvent.ACTION_MOVE, 130, 180);
+        finger(view, down, 32, MotionEvent.ACTION_UP, 120, 185);
+        assertSame(next, view.getCurrentSession());
+        assertFalse(view.mTouchController.mSessionSwipeDetector.consumedCurrentGesture());
+        assertNull(view.mTouchController.mFlingRunnable);
+        assertEquals("", TerminalViewTestSession.drain(next));
+        tap(view, 1.5f * view.mRenderer.getFontWidth(),
+            view.mRenderer.mFontLineSpacingAndAscent + 0.5f * view.mRenderer.getFontLineSpacing());
+        assertEquals("\033[<0;2;1M\033[<0;2;1m", TerminalViewTestSession.drain(next));
+    }
+
+    @Test
+    public void cancelFocusLossReplacementAndDetachDiscardCapturedSwipe() throws Exception {
+        TerminalView view = createAttachedTouchView(new PasteCountingSessionClient());
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
+        TouchParent parent = (TouchParent) view.getParent();
+        TerminalTouchController touch = view.mTouchController;
+        for (int i = 0; i < 4; i++) {
+            long down = SystemClock.uptimeMillis() + i * 100L;
+            finger(view, down, 0, MotionEvent.ACTION_DOWN, 100, 120);
+            finger(view, down, 20, MotionEvent.ACTION_MOVE, 190, 120);
+            assertTrue(touch.getLastStartEdgePull() > 0f);
+            assertTrue(parent.disallowed);
+            switch (i) {
+                case 0: finger(view, down, 40, MotionEvent.ACTION_CANCEL, 190, 120); break;
+                case 1: view.onWindowFocusChanged(false); break;
+                case 2: view.attachSession(TerminalViewTestSession.create(40, 20)); break;
+                case 3: parent.removeView(view); break;
+            }
+            assertFalse(touch.mSessionSwipeDetector.isActive());
+            assertFalse(touch.mSessionSwipeDetector.consumedCurrentGesture());
+            assertEquals(0f, touch.getLastStartEdgePull(), 0f);
+            assertFalse(parent.disallowed);
+            if (i == 1 || i == 2) {
+                finger(view, down, 50, MotionEvent.ACTION_UP, 220, 120);
+                assertNull(touch.mFlingRunnable);
+            }
+            if (i == 1) view.onWindowFocusChanged(true);
+        }
+        assertEquals(0, client.swipes);
+        assertEquals(0, client.taps);
     }
 
     @Test
@@ -595,6 +1010,8 @@ public class TerminalViewMotionTest {
     public void singleFingerHoldAndMouseDragApplyFinalUpCoordinatesToSelection() throws Exception {
         PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
         TerminalView view = createAttachedTouchView(sessionClient);
+        GestureClient client = new GestureClient();
+        view.setTerminalViewClient(client);
         Field widthField = TerminalRenderer.class.getDeclaredField("mFontWidth");
         widthField.setAccessible(true);
         widthField.setFloat(view.mRenderer, 10f);
@@ -605,14 +1022,17 @@ public class TerminalViewMotionTest {
         float y = view.mRenderer.mFontLineSpacingAndAscent + 0.5f * view.mRenderer.getFontLineSpacing();
         long now = SystemClock.uptimeMillis();
 
-        // Single-finger hold on "alpha", MOVE onto "beta" (col 7), then lift directly at the end of "gamma" (col 15).
-        sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{1.5f * fw, y}});
+        // Hold on "alpha" outside the drawer gutter, drag horizontally to "beta" and lift on "gamma".
+        sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{3.5f * fw, y}});
+        assertTrue(view.mTouchController.mSessionSwipeDetector.isActive());
         ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
         assertTrue(view.mTouchController.mHoldDetector.isDraggingTextSelection());
-        sendMultiTouch(view, now, now + 520, MotionEvent.ACTION_MOVE, new int[]{0}, new float[][]{{7.5f * fw, y}});
+        assertFalse(view.mTouchController.mSessionSwipeDetector.isActive());
+        sendMultiTouch(view, now, now + 520, MotionEvent.ACTION_MOVE, new int[]{0}, new float[][]{{9.5f * fw, y}});
         sendMultiTouch(view, now, now + 540, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{15.5f * fw, y}});
         assertTrue(view.isSelectingText());
         assertEquals("alpha beta gamma", view.getSelectedText());
+        assertEquals(0, client.swipes);
         view.stopTextSelectionMode();
 
         // External mouse DOWN -> UP across slop with no intervening MOVE selects the spanned characters.
@@ -629,7 +1049,7 @@ public class TerminalViewMotionTest {
     }
 
     @Test
-    public void twoFingerSwipeIsIgnoredWhileSelectingText() throws Exception {
+    public void oneAndTwoFingerSessionSwipesAreIgnoredWhileSelectingText() throws Exception {
         PasteCountingSessionClient sessionClient = new PasteCountingSessionClient();
         TerminalView view = createAttachedTouchView(sessionClient);
         GestureClient client = new GestureClient();
@@ -642,6 +1062,15 @@ public class TerminalViewMotionTest {
         sendMultiTouch(view, now, now, MotionEvent.ACTION_DOWN, new int[]{0}, new float[][]{{15f, y}});
         ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
         sendMultiTouch(view, now, now + 520, MotionEvent.ACTION_UP, new int[]{0}, new float[][]{{15f, y}});
+        assertTrue(view.isSelectingText());
+
+        long next = now + 600;
+        finger(view, next, 0, MotionEvent.ACTION_DOWN, 120, 150);
+        assertFalse(view.mTouchController.mSessionSwipeDetector.isActive());
+        finger(view, next, 20, MotionEvent.ACTION_MOVE, 260, 150.5f);
+        finger(view, next, 40, MotionEvent.ACTION_UP, 270, 151);
+        assertEquals(0, client.swipes);
+        assertNull(view.mTouchController.mFlingRunnable);
         assertTrue(view.isSelectingText());
 
         int slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();

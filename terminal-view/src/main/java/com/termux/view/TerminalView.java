@@ -995,6 +995,12 @@ public final class TerminalView extends View {
     }
 
     @Override
+    public void draw(Canvas canvas) {
+        super.draw(canvas);
+        mTouchController.drawEdgeEffects(canvas);
+    }
+
+    @Override
     protected void onDraw(Canvas canvas) {
         if (mEmulator == null) {
             canvas.drawColor(0XFF000000);

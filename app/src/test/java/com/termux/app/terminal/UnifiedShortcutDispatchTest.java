@@ -10,13 +10,16 @@ import android.graphics.Color;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.widget.EditText;
 
 import androidx.drawerlayout.widget.DrawerLayout;
 
 import com.termux.R;
 import com.termux.app.TermuxActivity;
+import com.termux.app.terminal.io.TerminalToolbarViewPager;
 import com.termux.app.terminal.io.TermuxTerminalExtraKeys;
 import com.termux.shared.settings.properties.SharedProperties;
 import com.termux.shared.termux.extrakeys.ExtraKeysConstants;
@@ -28,6 +31,7 @@ import com.termux.shared.termux.settings.preferences.TermuxPreferenceConstants.T
 import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.settings.properties.TermuxPropertyConstants;
 import com.termux.shared.termux.terminal.TermuxTerminalSessionClientBase;
+import com.termux.shared.view.KeyboardUtils;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalViewTestSession;
@@ -43,6 +47,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -122,9 +127,16 @@ public class UnifiedShortcutDispatchTest {
         final List<String> actions = new ArrayList<>();
         boolean forceSelectingText;
         int copySelectionCount;
+        int cancelledKeyboardShows;
 
         RecordingViewClient(TermuxActivity activity, TermuxTerminalSessionActivityClient sessionClient) {
             super(activity, sessionClient);
+        }
+
+        @Override
+        public void cancelPendingShowSoftKeyboard() {
+            cancelledKeyboardShows++;
+            super.cancelPendingShowSoftKeyboard();
         }
 
         @Override
@@ -534,8 +546,109 @@ public class UnifiedShortcutDispatchTest {
         assertEquals("prev", sessionClient.events.get(1));
         assertEquals("rename", sessionClient.events.get(2));
 
-        // Sanity check: MAP_SESSION_SHORTCUTS covers all 24 configurable actions.
-        assertEquals(24, TermuxPropertyConstants.MAP_SESSION_SHORTCUTS.size());
+        assertEquals(25, TermuxPropertyConstants.MAP_SESSION_SHORTCUTS.size());
+        assertEquals(Integer.valueOf(25), TermuxPropertyConstants.MAP_SESSION_SHORTCUTS.get("shortcut.toggle-text-input"));
+        assertTrue(TermuxPropertyConstants.TERMUX_APP_PROPERTIES_LIST.contains("shortcut.toggle-text-input"));
+    }
+
+    private TerminalToolbarViewPager installDraftToolbar() throws Exception {
+        applyProperties("shortcut.toggle-text-input = f8\nshortcut.next-session = f7\nextra-keys = [['TEXT_INPUT']]\n");
+        TermuxTerminalExtraKeys keys = new TermuxTerminalExtraKeys(activity, terminalView, viewClient, sessionClient);
+        ReflectionHelpers.setField(activity, "mTermuxTerminalExtraKeys", keys);
+        TerminalToolbarViewPager pager = new TerminalToolbarViewPager(activity);
+        pager.setId(R.id.terminal_toolbar_view_pager);
+        drawerLayout.addView(pager);
+        TerminalToolbarViewPager.PageAdapter adapter = new TerminalToolbarViewPager.PageAdapter(activity, "draft");
+        pager.setAdapter(adapter);
+        pager.addOnPageChangeListener(new TerminalToolbarViewPager.OnPageChangeListener(activity, pager));
+        // Populate explicitly as the test activity has no window traversal.
+        extraKeysView = (ExtraKeysView) adapter.instantiateItem(pager, 0);
+        adapter.instantiateItem(pager, 1);
+        terminalView.requestFocus();
+        return pager;
+    }
+
+    @Test
+    public void textInputExtraKeyAndShortcutToggleTheSameDraftIncludingWhileItHasFocus() throws Exception {
+        TerminalToolbarViewPager pager = installDraftToolbar();
+        EditText input = pager.findViewById(R.id.terminal_toolbar_text_input);
+        assertEquals("✎", activity.getTermuxTerminalExtraKeys().getExtraKeysInfo().getMatrix()[0][0].getDisplay());
+        assertTrue(extraKeysView.getChildAt(0).performClick());
+        assertTrue(activity.isTerminalToolbarTextInputViewSelected());
+        assertTrue(input.hasFocus());
+        input.setText("edited draft");
+
+        // The focused EditText no longer routes key events through TerminalView.
+        // ShadowActivity keeps its own currentFocus instead of querying the window.
+        Shadows.shadowOf(activity).setCurrentFocus(input);
+        activity.dispatchKeyEvent(keyDown(KeyEvent.KEYCODE_F7, 0));
+        assertTrue(sessionClient.events.isEmpty());
+        KeyEvent toggle = keyDown(KeyEvent.KEYCODE_F8, 0);
+        assertTrue(activity.dispatchKeyEvent(toggle));
+        assertEquals(0, pager.getCurrentItem());
+        assertTrue(terminalView.hasFocus());
+
+        // Repeat events from the same held key now target TerminalView, not the draft.
+        for (int repeat = 1; repeat <= 2; repeat++) {
+            KeyEvent held = KeyEvent.changeTimeRepeat(toggle, 500L + repeat * 50L, repeat);
+            assertTrue(terminalView.onKeyDown(KeyEvent.KEYCODE_F8, held));
+            assertEquals(0, pager.getCurrentItem());
+            assertTrue(terminalView.hasFocus());
+        }
+        assertEquals("", TerminalViewTestSession.drain(session));
+
+        assertTrue(terminalView.onKeyDown(KeyEvent.KEYCODE_F8, keyDown(KeyEvent.KEYCODE_F8, 0)));
+        assertEquals(1, pager.getCurrentItem());
+        assertTrue(input.hasFocus());
+        assertTrue(extraKeysView.getChildAt(0).performClick());
+        assertEquals(0, pager.getCurrentItem());
+        assertEquals("edited draft", input.getText().toString());
+        assertEquals("", TerminalViewTestSession.drain(session));
+    }
+
+    @Test
+    public void hiddenToolbarOpensDirectlyOnDraftEvenIfItWasAlreadyOnPageOne() throws Exception {
+        TerminalToolbarViewPager pager = installDraftToolbar();
+        EditText input = pager.findViewById(R.id.terminal_toolbar_text_input);
+        TermuxAppSharedPreferences prefs = activity.getPreferences();
+        for (int page : new int[]{0, 1}) {
+            assertEquals(page, pager.getCurrentItem());
+            pager.setVisibility(View.GONE);
+            prefs.setShowTerminalToolbar(page == 1); // An already enabled preference must stay enabled.
+            terminalView.requestFocus();
+            KeyboardUtils.setDisableSoftKeyboardFlags(activity);
+            assertFalse(activity.isTerminalToolbarTextInputViewSelected());
+            int cancels = viewClient.cancelledKeyboardShows;
+            if (page == 0) {
+                assertTrue(terminalView.onKeyDown(KeyEvent.KEYCODE_F8, keyDown(KeyEvent.KEYCODE_F8, 0)));
+            } else {
+                activity.getTermuxTerminalExtraKeys().onTerminalExtraKeyButtonClick(null, "TEXT_INPUT",
+                    false, false, false, false);
+            }
+            assertTrue(prefs.shouldShowTerminalToolbar());
+            assertTrue(activity.isTerminalToolbarTextInputViewSelected());
+            assertTrue(input.hasFocus());
+            assertFalse(KeyboardUtils.areDisableSoftKeyboardFlagsSet(activity));
+            assertEquals(cancels + 1, viewClient.cancelledKeyboardShows);
+            assertEquals("draft", input.getText().toString());
+        }
+        assertEquals("", TerminalViewTestSession.drain(session));
+    }
+
+    @Test
+    public void textInputActionDeclinesWithoutPagerOrAdapterAndLeavesLatchedModifierIntact() throws Exception {
+        applyProperties("shortcut.toggle-text-input = ctrl+t\n");
+        assertFalse(activity.toggleTerminalToolbarTextInput());
+        latchExtraKey(SpecialButton.CTRL);
+        KeyEvent repeat = new KeyEvent(0, 500, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_T, 1, 0);
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_T, repeat, session));
+        assertTrue(isExtraKeyActive(SpecialButton.CTRL));
+        TerminalToolbarViewPager pager = new TerminalToolbarViewPager(activity);
+        pager.setId(R.id.terminal_toolbar_view_pager);
+        drawerLayout.addView(pager);
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_T, repeat, session));
+        assertFalse(viewClient.onKeyDown(KeyEvent.KEYCODE_T, keyDown(KeyEvent.KEYCODE_T, 0), session));
+        assertTrue(isExtraKeyActive(SpecialButton.CTRL));
     }
 
     @Test
